@@ -10,7 +10,7 @@ The diagram covers only the optional AI analyst ([analyst.md](../analyst.md)). I
 
 The diagram reads left to right, from where data starts to where it ends up:
 
-1. **Origins.** Text from scanned sites (in the Internet band at the bottom), which reaches the scanner as raw tool output and as the HTTP headers that version-watch jobs read. Next come the admin's chat question, typed in the browser; the settings that pick the provider and model; the provider API key; and the fixed instructions and tool definitions bundled in the brain's code. Notes a person accepted in earlier runs come back in through the loop drawn over the top.
+1. **Origins.** Text from scanned sites (in the Internet band at the bottom), which reaches the scanner as raw tool output and as the HTTP headers that version-watch jobs read. Next come the admin's chat question, typed in the browser; the settings that pick the provider and model; the provider API key, or for Vertex AI the service account key file; and the fixed instructions and tool definitions bundled in the brain's code. Notes a person accepted in earlier runs come back in through the loop drawn over the top.
 2. **Changes made before the model.** Each change sits on the row of the data it changes:
    - Ingest minimizes the evidence and redacts secrets before anything reaches the scan database.
    - The scanner publishes a snapshot copy, and `latest.json` names its SHA-256.
@@ -20,7 +20,7 @@ The diagram reads left to right, from where data starts to where it ends up:
    - Metadata-only mode, when on, leaves out the notes and every untrusted part.
    - Outbound redaction runs on each free-text segment on its own: the question, each note, each untrusted part, and each corrective note.
    - The consent statement must be confirmed before any run, and the limits are checked at every step.
-3. **The model.** The analyst loop builds each step's prompt and sends it through the model client to the one provider set in `MOMUS_ANALYST_PROVIDER`. The key travels on red arrows only: from where it is stored into the client, then on to the provider with each request. The test providers `mock` and `susceptible` are in-process stand-ins that work only in lab mode (`MOMUS_LAB=1`).
+3. **The model.** The analyst loop builds each step's prompt and sends it through the model client to the one provider set in `MOMUS_ANALYST_PROVIDER`. The key travels on red arrows only: from where it is stored into the client, then on to the provider with each request. For Vertex AI the key file only signs a token request to Google's token endpoint, and the short-lived access token it returns goes to the provider instead. The test providers `mock` and `susceptible` are in-process stand-ins that work only in lab mode (`MOMUS_LAB=1`).
 4. **Outputs and their checks.** The validator checks the answer against its schema. It drops any item that names a finding, host, or run missing from the run's own snapshot, keeps at most `MOMUS_ANALYST_MAX_PROPOSALS` proposals, and records each drop. What remains is a brief or chat answer, plus proposals stored as pending.
 5. **Human decision and resting place.** A person accepts or rejects each proposal on its own page. An accept is bound to the evidence fingerprint and snapshot SHA-256 that page showed. A mark or note lands in the app database. Accepted notes feed later runs (flow 5). Everything reaches the browser as escaped plain text.
 6. **The record.** The run record and the audit log, described [below](#what-each-run-keeps).
@@ -51,11 +51,11 @@ In the dark export, Excalidraw's dark theme shifts every color, so the same role
 
 ## Trust boundaries and what crosses each
 
-- **Internet.** The scanned sites: whoever controls a site controls its page text, banners, DNS values, and headers. That text enters only through the scanner (flows 1 and 3). The model provider is the one service the brain sends analyst requests to (flow 7). The request carries the prompt and the key; the answer comes back on the same red arrow.
+- **Internet.** The scanned sites: whoever controls a site controls its page text, banners, DNS values, and headers. That text enters only through the scanner (flows 1 and 3). The model provider is the one service the brain sends analyst requests to (flow 7). The request carries the prompt and the key (for Vertex AI, an access token); the answer comes back on the same red arrow.
 - **Scanner container.** Ingest turns raw tool output into minimized, redacted records in the scan database. The version-watch job writes its results. Out of the scanner go only files in `published/`. The scanner never receives the brain's `.env`, and so never receives the analyst's key. It is on its own network (`scanner_egress`).
 - **published/.** The scanner writes and the brain reads, read-only: the snapshot with `latest.json` (flow 2), and the version-watch result files (flow 3).
 - **Your browser (asks).** The admin's chat question enters through the analyst page: signed in, with the anti-forgery check, and limited to 2,000 characters (flow 4).
-- **Brain container.** Everything between the shared folder and the browser: the readers, the tools, the outbound safeguards, the loop, the model client, the validator, the run record, the accept check, and the app database. Settings come from `.env`. The key comes from `MOMUS_ANALYST_API_KEY` or from the file named in `MOMUS_ANALYST_API_KEY_FILE`.
+- **Brain container.** Everything between the shared folder and the browser: the readers, the tools, the outbound safeguards, the loop, the model client, the validator, the run record, the accept check, and the app database. Settings come from `.env`. The key comes from `MOMUS_ANALYST_API_KEY` or from the file named in `MOMUS_ANALYST_API_KEY_FILE`; for Vertex AI, the service account key file comes from the file named in `MOMUS_ANALYST_CREDENTIALS_FILE`, given as a Docker secret.
 - **Your browser (reads and decides).** Out of the brain: the brief, chat answers, proposals, and the run record, all as escaped plain text under a strict content security policy (flow 10). Into the brain: one accept or reject per proposal (flow 11).
 
 ## Numbered flows
@@ -65,8 +65,8 @@ In the dark export, Excalidraw's dark theme shifts every color, so the same role
 3. **Version-watch results.** They are read through the brain's bounded reader (`brain/app/published.py`). The only text in them that came from a target, each host's `server` header, goes to the untrusted part.
 4. **The chat question.** The analyst page passes it on, it is redacted on its own, and it is placed in the task as a JSON string.
 5. **Accepted notes.** Notes a person accepted are read in later runs: in each prompt (newest first, up to `MOMUS_ANALYST_MEMORY_CHARS`), and through the `accepted_notes` tool. Metadata-only mode leaves them out.
-6. **Consent.** The settings named in `MOMUS_ANALYST_PROVIDER`, `MOMUS_ANALYST_MODEL`, `MOMUS_ANALYST_REGION`, `MOMUS_ANALYST_METADATA_ONLY`, and `MOMUS_ANALYST_AUTO_BRIEF` (and the proxy, when set) make up the statement of what is sent and to whom. An admin confirms it on the Settings page. Its SHA-256 is stored, and any change asks again. No run starts without it (`brain/app/analyst/consent.py`).
-7. **Each step's prompt.** The loop sends the fixed instructions, the task, the notes, the tool list, and the transcript so far to the model client, which sends it with the key to the provider. The limits are checked before each step: steps, output tokens per call, tokens per run, tokens per UTC day, and wall-clock time. Only one run goes at a time (`brain/app/analyst/runner.py`).
+6. **Consent.** The settings named in `MOMUS_ANALYST_PROVIDER`, `MOMUS_ANALYST_MODEL`, `MOMUS_ANALYST_REGION`, `MOMUS_ANALYST_PROJECT` (Vertex AI), `MOMUS_ANALYST_METADATA_ONLY`, and `MOMUS_ANALYST_AUTO_BRIEF` (and the proxy, when set) make up the statement of what is sent and to whom. An admin confirms it on the Settings page. Its SHA-256 is stored, and any change asks again. No run starts without it (`brain/app/analyst/consent.py`).
+7. **Each step's prompt.** The loop sends the fixed instructions, the task, the notes, the tool list, and the transcript so far to the model client, which sends it with the key (for Vertex AI, an access token) to the provider. The limits are checked before each step: steps, output tokens per call, tokens per run, tokens per UTC day, and wall-clock time. Only one run goes at a time (`brain/app/analyst/runner.py`).
 8. **The answer.** The validator checks it (`brain/app/analyst/proposals.py`). Kept items become the brief or chat answer and the pending proposals. Each proposal is stored with the finding's evidence fingerprint, the finding's last run, and the snapshot SHA-256.
 9. **The run record.** It is written at the start, after every step, and at the end.
 10. **Pages.** The brief, answers, proposals, and record reach the browser as escaped plain text. The counts on a brief come from the application's own query of the snapshot, never from the model.
@@ -87,7 +87,7 @@ All of this is in the app database, written by the code named:
 
 - **Raw scan tool output.** It stays on the scanner's disk. Only ingest's minimized, redacted records reach the scan database, the snapshot, and so the tools.
 - **The tool results as sent.** The record keeps each call's tool, arguments, and result size, not the result. Prompts and responses are kept only in debug mode, as above.
-- **The provider key in any stored place.** It is held in memory only. It is never written to the app database, the run record, the audit log, a log line, or an error message: provider errors are fixed sentences. The consent statement names the provider, not the key.
+- **The provider key in any stored place.** It is held in memory only, as are the Vertex AI key file's content and its access token. It is never written to the app database, the run record, the audit log, a log line, or an error message: provider errors are fixed sentences. The consent statement names the provider, not the key.
 - **Any path from the scanner to the provider.** The scanner does not get the key and has no arrow to the model. The provider is reached only by the brain's model client.
 - **The model's text as markup or as a record change.** It is never rendered as HTML, and it never becomes a mark or note without a person's accept.
 
@@ -95,8 +95,8 @@ All of this is in the app database, written by the code named:
 
 - The API routes under `/api/v1/analyst`, which give the same data and decisions as the pages, under the same checks.
 - How a run is started: on request, or for each new snapshot when `MOMUS_ANALYST_AUTO_BRIEF=1`. Also not drawn: the run-start checks (provider usable, consent current, redaction module loaded, a verified snapshot, budget left) and the cleanup of interrupted or abandoned runs.
-- The optional egress proxy `MOMUS_ANALYST_PROXY`, and the AWS credential endpoints Bedrock's default credential chain may contact when no key is set.
-- The provider check tool `brain/tools/smoke_provider.py`.
+- The optional egress proxy `MOMUS_ANALYST_PROXY`, the AWS credential endpoints Bedrock's default credential chain may contact when no key is set, and Google's token endpoint `oauth2.googleapis.com`, which Vertex AI's model client asks for an access token with a request signed with the key file.
+- The provider check tool `brain/tools/smoke_provider.py`, and Check connection on the Settings page: one minimal request, no scan data.
 - The `existing_marks` tool's reads of manual marks. A mark accepted from a proposal is not returned to later runs.
 
 ## Editing and re-exporting
