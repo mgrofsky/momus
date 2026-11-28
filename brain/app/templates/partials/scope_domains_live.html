@@ -1,4 +1,4 @@
-<div id="scope-domains-live"{% if d.refresh %} hx-get="/scope/live" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+<div id="scope-domains-live"{% if d.refresh %} hx-get="/scope/live" hx-trigger="every 3s" hx-swap="outerHTML"{% if live_hash %} hx-headers='{"X-Momus-Live": "{{ live_hash }}"}'{% endif %}{% endif %}>
 {% if d.notice %}<p class="flash err" role="alert">{{ d.notice }}</p>{% endif %}
 {% if d.domains %}
 <div class="scroll"><table><thead><tr><th>Name</th><th>Ownership statement</th><th>Scanner's verification</th><th>TXT record</th><th></th></tr></thead><tbody>
@@ -7,7 +7,7 @@
 <td>"{{ x.statement }}" — {{ x.attested_by }}, <span class="nowrap">{{ x.attested_at|t }}</span></td>
 <td>{% if x.kind == "lab" %}not checked: lab targets are only scanned in lab mode, on the lab network{% elif x.published %}<strong>{{ x.published.state or "unknown" }}</strong>{% if x.published.last_result %} (last result: {{ x.published.last_result }}){% endif %}; last check <span class="nowrap">{{ x.published.last_checked_at|t }}</span>{% if x.published.token_reset %}; the token changed ({{ x.published.token_reset }}){% endif %}{% else %}waiting for the scanner{% endif %}{% if x.held_back %}<br><strong>Held back:</strong> {{ x.held_back }}{% endif %}</td>
 <td>{% if x.kind == "lab" %}-{% elif x.published and x.published.txt_name %}{% if x.published.state == "verified" %}<code>{{ x.published.txt_name }}. IN TXT "{{ x.published.txt_value }}"</code>{% else %}shown below the table{% endif %}{% else %}The scanner has not published this record yet; a scope-sync job makes it, and this page updates on its own when it arrives.{% endif %}</td>
-<td><form method="post" action="/scope/domains/remove" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="name" value="{{ x.name }}"><button class="secondary small">Remove</button></form></td>
+<td><form method="post" action="/scope/domains/remove" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="name" value="{{ x.name }}"><button class="secondary small" id="scope-remove-{{ x.name }}">Remove</button></form></td>
 </tr>{% endfor %}</tbody></table></div>
 {% for x in d.domains %}{% if x.kind != "lab" and x.published and x.published.txt_name and x.published.state != "verified" %}
 <h3>DNS record to publish for <code>{{ x.name }}</code></h3>

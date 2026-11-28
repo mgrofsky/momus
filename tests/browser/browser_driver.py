@@ -484,6 +484,156 @@ def still_figures(page, tries=6):
     return None, "the lanes kept changing between samples"
 
 
+# No flicker (step 22a). Installed before any page script in the watcher contexts only. From the window's load event on
+# (live.js has drawn by then, and the first poll is 2 s away) it looks at the job page on every DOM mutation and on
+# every animation frame: a lane, the running lane's packets or the "now" panel without its SVG figure is an empty slot;
+# the lanes table's width and height and each lane row's height are recorded per view of the lanes (the Phase, State,
+# Tool, Progress and Started texts: what a poll may legitimately change; the ticking Duration is left out). Every poll
+# of the lanes is recorded as [HTTP status, whether the lane states changed]. On the Runs page it counts the Jobs
+# list's polls.
+FLICKER_JS = r"""
+(() => {
+  const W = window.__flick = { obs: 0, empty: 0, by: { frame: [0, 0], mutation: [0, 0] }, notes: [], geo: {}, polls: [] };
+  const lanes = () => [...document.querySelectorAll('#job-live tr.lane')];
+  const states = () => lanes().map(r => r.getAttribute('data-state')).join(',');
+  const view = () => lanes().map(r => [...r.cells].slice(0, 5).map(c => c.innerText.trim()).join('|')).join('\n');
+  const half = (v) => Math.round(v * 2) / 2;
+  function look(kind) {
+    const live = document.getElementById('job-live');
+    if (!live) return;
+    W.obs++;
+    W.by[kind][0]++;
+    const miss = [];
+    for (const r of lanes()) {
+      if (!r.querySelector('.lane-fig svg')) miss.push('lane ' + r.getAttribute('data-key'));
+      if (r.getAttribute('data-state') === 'running' && !r.querySelector('.lane-packets svg')) miss.push('packets ' + r.getAttribute('data-key'));
+    }
+    if (!document.querySelector('.now-fig svg')) miss.push('now panel');
+    if (miss.length) {
+      W.empty++;
+      W.by[kind][1]++;
+      if (W.notes.length < 4) W.notes.push(kind + ': ' + miss.slice(0, 3).join(', '));
+    }
+    const t = live.querySelector('table.lanes');
+    if (!t) return;
+    const b = t.getBoundingClientRect();
+    const g = [half(b.width), half(b.height)].concat(lanes().map(r => half(r.getBoundingClientRect().height))).join(',');
+    const m = W.geo[view()] || (W.geo[view()] = {});
+    m[g] = (m[g] || 0) + 1;
+  }
+  function frame() { look('frame'); requestAnimationFrame(frame); }
+  window.addEventListener('load', () => {
+    if (/^\/runs\/[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(location.pathname)) {
+      new MutationObserver(() => look('mutation')).observe(document.body, { subtree: true, childList: true, characterData: true });
+      requestAnimationFrame(frame);
+    }
+    // htmx:beforeOnLoad fires on the polled element before any swap (htmx:afterRequest fires after it, on the old,
+    // detached element, so it never reaches the body when the part was replaced)
+    document.body.addEventListener('htmx:beforeOnLoad', (e) => {
+      const elt = e.detail.elt;
+      if (!elt || (elt.id !== 'job-live' && elt.id !== 'jobs-live')) return;
+      const status = e.detail.xhr ? e.detail.xhr.status : 0;
+      const id = elt.id, was = states();
+      window.setTimeout(() => W.polls.push([id, status, id === 'job-live' && was !== states()]), 100);
+    });
+  });
+})();
+"""
+
+
+def flicker_watch(browser, base, state, jid):
+    """Open the watcher tabs while the full job is queued: the job page at desktop width (motion on, the 'Reduce motion'
+    button focused), the job page with reduced motion, and the Runs page at narrow width with its Jobs table scrolled
+    sideways and the job's link focused. They collect on their own while the rest of the test runs (no waiting here);
+    flicker_results reads them at the end."""
+    tabs = {}
+    for name, opts, url in (("motion", {"viewport": {"width": 1440, "height": 900}}, f"/runs/{jid}"),
+                            ("reduced", {"viewport": {"width": 1440, "height": 900}, "reduced_motion": "reduce"}, f"/runs/{jid}"),
+                            ("runs", {"viewport": {"width": WIDTHS["narrow"][0], "height": WIDTHS["narrow"][1]}}, "/runs")):
+        c = browser.new_context(storage_state=state, **opts)
+        c.add_init_script(FLICKER_JS)
+        w = Watch(c, base)
+        p = c.new_page()
+        p.set_default_timeout(15_000)
+        p.goto(base + url)
+        p.wait_for_load_state("load")
+        tabs[name] = (c, w, p)
+    p = tabs["motion"][2]
+    p.locator(".live-motion").focus()
+    tabs["motion_focus"] = p.evaluate("() => [document.activeElement === document.querySelector('.live-motion'), window.__flick.polls.length]")
+    p = tabs["runs"][2]
+    tabs["runs_set"] = p.evaluate("""(jid) => {
+      const box = document.querySelector('#jobs-live .scroll'), link = document.querySelector('#jobs-live a.row-open[href="/runs/' + jid + '"]');
+      if (!box || !link) return [null, null, false, 0, 'no Jobs table or no link for the job'];
+      const room = box.scrollWidth - box.clientWidth;
+      box.scrollLeft = Math.floor(room / 2);
+      link.focus({ preventScroll: true });
+      return [box.scrollLeft, room, document.activeElement === link, window.__flick.polls.length, ''];
+    }""", jid)
+    return tabs
+
+
+def flicker_results(tabs, jid):
+    """The no-flicker checks, read from the watcher tabs once the full job is final."""
+    c, w, p = tabs["motion"]
+    f = p.evaluate("() => window.__flick")
+    polls = [x for x in f["polls"] if x[0] == "job-live"]
+    n204 = [x for x in polls if x[1] == 204 and not x[2]]
+    n200 = [x for x in polls if x[1] == 200 and x[2]]
+    counts = f"{len(polls)} polls: {sum(1 for x in polls if x[1] == 204)} answered 204, {sum(1 for x in polls if x[1] == 200)} answered 200"
+    check(f"browser 3f the job page was watched across at least five polls of its lanes while the job ran ({len(polls)})",
+          len(polls) >= 5, counts)
+    check("browser 3f no observation (on every DOM mutation and every frame) finds a lane, the running lane's packets or the "
+          "now panel without its figure", f["obs"] > 0 and f["empty"] == 0,
+          f"{f['empty']} of {f['obs']} observations had an empty slot (frames {f['by']['frame'][1]} of {f['by']['frame'][0]}, "
+          f"mutations {f['by']['mutation'][1]} of {f['by']['mutation'][0]}); first: {f['notes']}")
+    moved, row_d, box_d = 0, 0.0, 0.0
+    for sizes in f["geo"].values():
+        if len(sizes) > 1:
+            moved += 1
+            cols = list(zip(*[[float(v) for v in k.split(",")] for k in sizes]))
+            box_d = max([box_d] + [max(c) - min(c) for c in cols[:2]])
+            row_d = max([row_d] + [max(c) - min(c) for c in cols[2:]])
+    check("browser 3f the lanes table's box and each lane row's height do not change while the lane states and counters "
+          "stay the same", f["geo"] and moved == 0,
+          f"{moved} of {len(f['geo'])} lane views changed size between observations; largest row-height change {row_d:g}px, "
+          f"largest table width/height change {box_d:g}px")
+    check("browser 3f a poll that finds nothing changed answers 204 and swaps nothing", n204, counts)
+    check("browser 3f a poll after a phase change answers 200 and swaps in the new lanes", n200, counts)
+    focus, at = tabs["motion_focus"]
+    now = p.evaluate("() => [document.activeElement === document.querySelector('.live-motion'), window.__flick.polls.length]")
+    check(f"browser 3f the focused 'Reduce motion' button keeps focus across the polls ({now[1] - at})",
+          focus and now[0] and now[1] - at >= 2, f"focused at start {focus}, still focused {now[0]}")
+    page_clean(w, "browser 3f job page watcher (motion)")
+    c.close()
+
+    c, w, p = tabs["reduced"]
+    f = p.evaluate("() => window.__flick")
+    polls = [x for x in f["polls"] if x[0] == "job-live"]
+    check(f"browser 3f with reduced motion no observation finds a lane or the now panel without its figure ({len(polls)} polls)",
+          len(polls) >= 5 and f["obs"] > 0 and f["empty"] == 0,
+          f"{f['empty']} of {f['obs']} observations had an empty slot; first: {f['notes']}")
+    page_clean(w, "browser 3f job page watcher (reduced motion)")
+    c.close()
+
+    c, w, p = tabs["runs"]
+    left, room, focused, at, why = tabs["runs_set"]
+    now = p.evaluate("""(jid) => {
+      const box = document.querySelector('#jobs-live .scroll') || document.querySelector('.scroll');
+      const a = document.activeElement;
+      return [box ? box.scrollLeft : null, window.__flick.polls.filter(x => x[0] === 'jobs-live').length,
+              Boolean(a && a.matches && a.matches('a.row-open[href="/runs/' + jid + '"]')),
+              window.__flick.polls.filter(x => x[0] === 'jobs-live').map(x => x[1]).join(' ')]; }""", jid)
+    polls = now[1] - at
+    check(f"browser 3f the Runs page's Jobs table, scrolled sideways at narrow width, keeps its scroll position across the polls ({polls})",
+          not why and room and room > 0 and left and left > 0 and now[0] == left and polls >= 2,
+          f"{why}scrollLeft {left} of {room} before, {now[0]} after; poll statuses {now[3]}")
+    check(f"browser 3f a focused job link in the Jobs table keeps focus across the polls ({polls})",
+          focused and now[2] and polls >= 2, f"focused at start {focused}, still focused {now[2]}")
+    page_clean(w, "browser 3f Runs page watcher (narrow)")
+    c.close()
+
+
 def live_checks(page, ctx, base, jid, watch, shots):
     """The live run view of the full job, while it runs and when it ends. page shows the Runs page after queueing."""
     status = page.locator(".flash[role=status]").filter(has_text="A job is in progress")
@@ -491,6 +641,7 @@ def live_checks(page, ctx, base, jid, watch, shots):
           status.locator(f'a[href="/runs/{jid}"]').count() == 1, status.all_inner_texts())
     browser = ctx.browser
     state = ctx.storage_state()
+    tabs = flicker_watch(browser, base, state, jid)
     live = ctx.new_page()
     live.set_default_timeout(15_000)
     live.goto(f"{base}/runs/{jid}")
@@ -556,6 +707,10 @@ def live_checks(page, ctx, base, jid, watch, shots):
             text, now_h, _, box_h = np_.evaluate(PANEL_JS)
             check("browser 3l with JavaScript off the now panel shows its text and no empty figure box",
                   text.startswith("Running:") and now_h == 0 and box_h == 0, f"{text!r} box {box_h}px")
+            boxes = np_.evaluate("""() => [...document.querySelectorAll('#job-live .lane-fig, #job-live .lane-packets')]
+              .map(s => { const b = s.getBoundingClientRect(); return b.width * b.height; }).filter(a => a > 0).length""")
+            check("browser 3l with JavaScript off no lane shows an empty figure box (the slots are absent or zero-size)",
+                  boxes == 0 and np_.locator("#job-live tr.lane").count() > 0, f"{boxes} slots with a size")
             njs.close()
             for wname, (w, h) in WIDTHS.items():
                 for theme in THEMES:
@@ -601,6 +756,7 @@ def live_checks(page, ctx, base, jid, watch, shots):
     check("browser 3l pressing it again turns motion back on", live.locator(".live-motion").get_attribute("aria-pressed") == "false")
     page_clean(watch, "browser 3l live page")
     live.close()
+    flicker_results(tabs, jid)
 
 
 def flows(page, ctx, base, token, watch, shots=""):

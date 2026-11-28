@@ -148,7 +148,7 @@ def test_unknown_and_invalid_ids_and_signed_out_requests(admin, anon, published)
 
 def test_runs_page_links_the_running_job_to_its_live_page(admin, published):
     runs = admin.get("/runs").text
-    assert '<a href="/runs/live-1">recon:2-resolve</a>' in runs
+    assert '<a href="/runs/live-1" id="job-phase-live-1">recon:2-resolve</a>' in runs   # the id keeps focus across a refresh
     assert 'href="/runs/full-2">' not in runs.replace('class="row-open" href="/runs/full-2"', "")   # finished: no phase link
     assert 'hx-trigger="every 5s"' in runs          # the Runs page's own poll stays as it was
 

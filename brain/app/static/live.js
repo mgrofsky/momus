@@ -1,12 +1,18 @@
-/* The live run view's figures (the job page). After each refresh of the lanes it reads every lane's state and kind
-   from data- attributes and draws one small figure per lane as inline SVG: a hooded scout who waits, works at the
+/* The live run view's figures (the job page). On load and after each refresh of the lanes that changed something
+   (htmx:afterSwap, in the same task as the swap, so no frame ever shows a slot without its figure; an unchanged poll is
+   answered 204 and swaps nothing) it reads every lane's state and kind from data- attributes and draws one small figure
+   per lane as inline SVG: a hooded scout who waits, works at the
    phase (looks, listens, knocks on ports, reads a certificate, checks a list), is done, sits a phase out (skipped),
    or has failed. Decoration only: every state is in the table as text, the figure is aria-hidden, and nothing here
    builds HTML or reads text from the page except the fixed data- values below. The "now" panel above the lanes gets the
    current lane's figure, large; the running lane gets a few packets moving toward its counters, and a counter that
    changed since the last refresh is briefly emphasized (a class, no layout change). One requestAnimationFrame clock poses
    every figure; it never runs when reduced motion is asked for (by the system or by the page's button), while the
-   tab is hidden, or once the job is final. Colors come from the stylesheet's classes. */
+   tab is hidden, or once the job is final. Colors come from the stylesheet's classes. The figure slots take room only
+   once this script has marked <html> with live-figs, so without scripts there is no empty box. A running lane's time
+   and the now panel's "elapsed" are ticked here once a second from the seconds the server rendered (data-elapsed,
+   data-now-elapsed): the poll's hash leaves the clock out, and the server's text is the value at load for a reader
+   without scripts. */
 (() => {
   'use strict';
 
@@ -27,6 +33,8 @@
   let counts = null;     // lane key -> counter text at the last refresh, to emphasize a number that changed
   let frame = 0;
   let final = true;
+  let times = [];        // [node, seconds at the last refresh, performance.now() then] for each ticking time
+  let nowTime = null;    // the now panel's detail: [text without the time, seconds, performance.now() then]
 
   const reduced = () => saved || Boolean(media && media.matches);
 
@@ -194,13 +202,46 @@
     }
   }
 
-  // ---- after every refresh of the lanes
+  // ---- the running times: the same words as the server's live.words
+  const pad = (n) => String(n).padStart(2, '0');
+  function words(s) {
+    if (s < 60) return `${s} s`;
+    if (s < 3600) return `${Math.floor(s / 60)} min ${pad(s % 60)} s`;
+    return `${Math.floor(s / 3600)} h ${pad(Math.floor(s % 3600 / 60))} min`;
+  }
+
+  const seconds = (v) => (/^[0-9]{1,9}$/.test(v || '') ? Number(v) : null);
+
+  function nowText(at) {
+    if (!nowTime) return null;
+    const [base, s, t0] = nowTime;
+    return [base, `elapsed ${words(s + Math.floor((at - t0) / 1000))}`].filter(Boolean).join(', ');
+  }
+
+  function tickTimes() {
+    const at = performance.now();
+    for (const [node, s, t0] of times) {
+      const text = words(s + Math.floor((at - t0) / 1000));
+      if (node.textContent !== text) node.textContent = text;
+    }
+    const detail = document.getElementById('now-detail');
+    const text = nowText(at);
+    if (detail && text && detail.textContent !== text) detail.textContent = text;
+  }
+
+  // ---- on load and after every refresh of the lanes that changed something
   function draw() {
     const live = document.getElementById('job-live');
     if (!live) return;
     final = live.getAttribute('data-final') !== 'no';
+    const at = performance.now();
     figures = [];
     packets = [];
+    times = [];
+    for (const node of live.querySelectorAll('.lane-elapsed')) {
+      const s = seconds(node.getAttribute('data-elapsed'));
+      if (s !== null && !final) times.push([node, s, at]);
+    }
     const seen = new Map();
     for (const [index, row] of live.querySelectorAll('tr.lane').entries()) {
       const slot = row.querySelector('.lane-fig');
@@ -230,9 +271,9 @@
     // the "now" panel: the current lane's figure, large, in the pose the server named
     const slot = document.querySelector('.now-fig');
     const kind = live.getAttribute('data-now-kind');
-    const pose = live.getAttribute('data-now-pose');
-    if (slot && KINDS.includes(kind) && STATES.includes(pose)) {
-      const f = build(kind, pose, 20);
+    const nowPose = live.getAttribute('data-now-pose');
+    if (slot && KINDS.includes(kind) && STATES.includes(nowPose)) {
+      const f = build(kind, nowPose, 20);
       slot.replaceChildren(f.svg);
       figures.push(f);
     }
@@ -240,8 +281,16 @@
     const text = live.getAttribute('data-status') || '';
     if (status && text && status.textContent !== text) status.textContent = text;   // changes only when the words do
     const detail = document.getElementById('now-detail');
-    const more = live.getAttribute('data-now-detail') || '';
+    const elapsed = seconds(live.getAttribute('data-now-elapsed'));
+    nowTime = elapsed !== null && !final ? [live.getAttribute('data-now-detail') || '', elapsed, at] : null;
+    const more = nowText(at) || live.getAttribute('data-now-detail') || '';
     if (detail && more && detail.textContent !== more) detail.textContent = more;
+    tickTimes();
+    // pose the new figures now, from the same clock the animation uses (a fixed seed per lane), so the swap shows them
+    // in mid-motion and not in a default pose for a frame
+    const t = moving() ? at / 1000 : null;
+    for (const f of figures) pose(f, t);
+    for (const p of packets) posePackets(p, t);
     clock();
   }
 
@@ -270,10 +319,13 @@
   }
 
   function start() {
+    document.documentElement.classList.add('live-figs');        // the slots take their fixed size from here on
     bindButton();
     draw();
-    document.body.addEventListener('htmx:afterSettle', draw);   // the lanes are the page's only refreshed part
+    // the lanes are the page's only refreshed part; afterSwap runs right after the swap, before the browser paints
+    document.body.addEventListener('htmx:afterSwap', (e) => { if (e.target && e.target.id === 'job-live') draw(); });
     document.addEventListener('visibilitychange', clock);
+    window.setInterval(tickTimes, 1000);
   }
 
   if (document.readyState === 'loading') {

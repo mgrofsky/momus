@@ -1,12 +1,12 @@
-<div id="jobs-live" hx-get="/runs/live?jobs_page={{ d.jobs_page or 1 }}" hx-trigger="every 5s" hx-swap="outerHTML">
+<div id="jobs-live" hx-get="/runs/live?jobs_page={{ d.jobs_page or 1 }}" hx-trigger="every 5s" hx-swap="outerHTML"{% if live_hash %} hx-headers='{"X-Momus-Live": "{{ live_hash }}"}'{% endif %}>
 {% if d.jobs %}
 <div class="scroll"><table>
 <thead><tr><th>Job</th><th>Type</th><th>State</th><th>Phase / reason</th><th>Queued</th><th>Ended</th><th class="num">Reports</th></tr></thead>
 <tbody>{% for j in d.jobs %}{% set linked = j.job_id is job_id %}<tr{% if linked %} class="row-link"{% endif %}>
-<td class="clip">{% if linked %}<a class="row-open" href="/runs/{{ j.job_id|urlencode }}"><code>{{ j.job_id }}</code></a>{% else %}<code>{{ j.job_id }}</code>{% endif %}</td>
+<td class="clip">{% if linked %}<a class="row-open" href="/runs/{{ j.job_id|urlencode }}" id="job-open-{{ j.job_id }}"><code>{{ j.job_id }}</code></a>{% else %}<code>{{ j.job_id }}</code>{% endif %}</td>
 <td class="nowrap">{{ j.type or "-" }}{% if j.lab %} (lab){% endif %}</td>
 <td><span class="state s-{{ j.state }}">{{ "written, not yet picked up" if j.state == "written" else j.state }}</span></td>
-<td class="clip">{% if linked and j.state in ("queued", "running") %}<a href="/runs/{{ j.job_id|urlencode }}">{{ j.phase or j.state }}</a>{% else %}{{ j.phase or j.reason or "" }}{% endif %}</td>
+<td class="clip">{% if linked and j.state in ("queued", "running") %}<a href="/runs/{{ j.job_id|urlencode }}" id="job-phase-{{ j.job_id }}">{{ j.phase or j.state }}</a>{% else %}{{ j.phase or j.reason or "" }}{% endif %}</td>
 <td class="nowrap">{{ j.queued_at|t }}</td><td class="nowrap">{{ j.ended_at|t if j.ended_at else "" }}</td>
 <td class="num nowrap">{% if j.reports %}{{ j.reports|length }} file{{ "" if j.reports|length == 1 else "s" }}{% else %}-{% endif %}</td>
 </tr>{% endfor %}</tbody></table></div>

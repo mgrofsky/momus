@@ -57,17 +57,27 @@ def _time(v):
     return t if t.tzinfo else None
 
 
-def duration(start, end, now):
-    """'45 s', '3 min 05 s', '2 h 07 min', or None when the start is unknown or after the end."""
+def seconds(start, end, now):
+    """Whole seconds from start to end (or to now), or None when the start is unknown or after the end."""
     a, b = _time(start), (_time(end) if end else now)
     if a is None or b is None or b < a:
         return None
-    s = int((b - a).total_seconds())
+    return int((b - a).total_seconds())
+
+
+def words(s):
+    """'45 s', '3 min 05 s', '2 h 07 min'. live.js ticks a running time with the same rule (its words function)."""
     if s < 60:
         return f"{s} s"
     if s < 3600:
         return f"{s // 60} min {s % 60:02d} s"
     return f"{s // 3600} h {s % 3600 // 60:02d} min"
+
+
+def duration(start, end, now):
+    """seconds() in words, or None."""
+    s = seconds(start, end, now)
+    return None if s is None else words(s)
 
 
 def counts_text(lane):
@@ -109,10 +119,17 @@ def now_panel(j, lanes, current, now):
         pose = "done" if state == "done" else "failed"
         kind = (failed or (ran[-1] if ran else None) or {"figure": "check"})["figure"]
     parts = totals_text((j.get("progress") or {}).get("counts") or {})
-    took = duration(j.get("started_at"), j.get("ended_at") if state not in LIVE_STATES else None, now)
-    if took and state not in ("written", "queued"):
-        parts.append(("took " if state not in LIVE_STATES else "elapsed ") + took)
-    return {"kind": kind, "pose": pose, "detail": ", ".join(parts) or "No counters yet."}
+    took = seconds(j.get("started_at"), j.get("ended_at") if state not in LIVE_STATES else None, now)
+    elapsed, base = None, None
+    if took is not None and state not in ("written", "queued"):
+        if state in LIVE_STATES:
+            elapsed = took          # still running: the page's script ticks it on from this value
+        base = ", ".join(parts)
+        parts.append(("took " if state not in LIVE_STATES else "elapsed ") + words(took))
+    detail = ", ".join(parts) or "No counters yet."
+    # base: the detail without the running time, for the script to add its own ticking value to (the poll's hash
+    # leaves the clock out, so a poll in which only the clock moved changes nothing on screen)
+    return {"kind": kind, "pose": pose, "detail": detail, "elapsed": elapsed, "base": base if elapsed is not None else detail}
 
 
 def status_line(state, current):
@@ -141,6 +158,8 @@ def view(j, scope_names, now=None):
             "tool": TOOL_NAMES.get(tool, tool) if tool else None,
             "counts": counts_text(x), "started_at": x.get("started_at"),
             "duration": duration(x.get("started_at"), x.get("ended_at"), now) if x["state"] in ("running", "done", "failed") else None,
+            # a running lane's time so far, in seconds: the page shows it in words at render and its script ticks it on
+            "elapsed": seconds(x.get("started_at"), None, now) if x["state"] == "running" else None,
         })
     state = j.get("state")
     current = next((x for x in lanes if x["state"] == "running"), None) if state == "running" else None

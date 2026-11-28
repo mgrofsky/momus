@@ -41,12 +41,14 @@ def register(app, render, back, flash_url):
     # ---------------------------------------------------------------- pages
     @app.get("/analyst", response_class=HTMLResponse, include_in_schema=False)
     def analyst_page(request: Request, c: Ctx = Depends(get_ctx)):
-        from ..pages import flash
-        return render(c, "analyst.html", nav="analyst", d=views.page(c, request.query_params.get("runs_page")), f=flash(request))
+        from ..pages import flash, live_hash
+        d = views.page(c, request.query_params.get("runs_page"))
+        return render(c, "analyst.html", nav="analyst", d=d, f=flash(request), live_hash=live_hash(c, "partials/analyst_live.html", s=d["state"]))
 
     @app.get(LIVE_PATH, response_class=HTMLResponse, include_in_schema=False)
     def analyst_live(c: Ctx = Depends(get_ctx)):
-        return render(c, "partials/analyst_live.html", s=views.state(c))
+        from ..pages import render_live
+        return render_live(c, "partials/analyst_live.html", s=views.state(c))
 
     @app.get("/analyst/runs/{agent_run_id}", response_class=HTMLResponse, include_in_schema=False)
     def analyst_run(agent_run_id: int = RUN_ID, c: Ctx = Depends(get_ctx)):

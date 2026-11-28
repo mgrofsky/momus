@@ -32,7 +32,7 @@ class _Scan(html.parser.HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag == "script":
             src = dict(attrs).get("src")
-            if src not in ("/static/vendor/htmx-2.0.7.min.js", "/static/sidebar.js", "/static/live.js"):
+            if src not in ("/static/vendor/htmx-2.0.7.min.js", "/static/sidebar.js", "/static/poll.js", "/static/live.js"):
                 self.problems.append(f"script tag {attrs}")
         # the one image the app shows: the data flow diagram on /docs/data-flows, a fixed file served by the brain
         if tag == "img" and dict(attrs).get("src") in DIAGRAM_SRCS:

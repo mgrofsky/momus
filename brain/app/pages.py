@@ -1,10 +1,12 @@
 """Server-rendered pages. Every value is escaped by the templates (autoescape on, no |safe anywhere)."""
+import hashlib
+import hmac
 import os
 import re
 import urllib.parse
 
 from fastapi import Depends, Form, Path, Request
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from starlette.exceptions import HTTPException
 
 from . import audit, auth, flash as flashm, markdown, marks as marksm, published, scope as scopem, services, watches as watchesm
@@ -18,12 +20,41 @@ WATCH = Path(..., pattern=r"^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$")
 NVD_VERSION = Path(..., pattern=r"^[0-9][0-9.]{0,18}[0-9a-z]$")     # then app/nvd/parse.VERSION_RE (fullmatch)
 
 
-def render(c: Ctx, name, nav=None, status=200, **kw):
+def _html(c: Ctx, name, nav=None, **kw):
     tpl = c.app.state.env.get_template(name)
     from .jobs import lab_disagreement
-    html = tpl.render(user=c.user, csrf=(c.session or {}).get("csrf"), nav=nav, lab=c.lab, lab_cidr=c.settings.lab_cidr,
+    return tpl.render(user=c.user, csrf=(c.session or {}).get("csrf"), nav=nav, lab=c.lab, lab_cidr=c.settings.lab_cidr,
                       lab_warning=lab_disagreement(c.settings, c.scanner) if c.user else None, **kw)
-    return HTMLResponse(html, status_code=status)
+
+
+def render(c: Ctx, name, nav=None, status=200, **kw):
+    return HTMLResponse(_html(c, name, nav=nav, **kw), status_code=status)
+
+
+# A polled fragment carries a short hash of its own content (in hx-headers, so htmx sends it back as this header on the
+# next poll); when the fragment the brain would send has the same hash, the answer is 204 No Content and htmx swaps
+# nothing. The hash is over the fragment rendered with hashing=True: no hash attribute, and no running clock (a
+# template shows a ticking time only when hashing is false, and the page's script ticks it). The value a browser sends
+# back is accepted only in the exact form emitted here and is never echoed or logged; anything else means "send it".
+LIVE_HEADER = "x-momus-live"
+LIVE_HASH_RE = re.compile(r"[0-9a-f]{16}")
+
+
+def live_hash(c: Ctx, name, **kw):
+    """The hash of a polled fragment's content: what render_live compares, and what a page that includes the fragment
+    puts in its first copy (live_hash=...), so the first poll after a page load already answers 204."""
+    html = _html(c, name, hashing=True, **kw)
+    return hashlib.sha256(html.encode("utf-8")).hexdigest()[:16]
+
+
+def render_live(c: Ctx, name, **kw):
+    """A polled fragment, or 204 when the poll's X-Momus-Live header holds the hash of what would be sent. One line per
+    route: return render_live(c, "partials/<fragment>.html", ...)."""
+    h = live_hash(c, name, **kw)
+    sent = c.request.headers.get(LIVE_HEADER) or ""
+    if LIVE_HASH_RE.fullmatch(sent) and hmac.compare_digest(sent, h):
+        return Response(status_code=204)
+    return render(c, name, live_hash=h, **kw)
 
 
 def _clear(resp, settings, name):
@@ -214,11 +245,13 @@ def register(app):
     def runs_page(request: Request, c: Ctx = Depends(get_ctx)):
         from . import jobs
         q = request.query_params
-        return render(c, "runs.html", nav="runs", d=services.runs(c, q.get("runs_page"), q.get("jobs_page")), q=jobs.queue_info(c), f=flash(request))
+        d = services.runs(c, q.get("runs_page"), q.get("jobs_page"))
+        return render(c, "runs.html", nav="runs", d=d, q=jobs.queue_info(c), f=flash(request),
+                      live_hash=live_hash(c, "partials/jobs_table.html", d=d))
 
     @app.get("/runs/live", response_class=HTMLResponse, include_in_schema=False)
     def runs_live(request: Request, c: Ctx = Depends(get_ctx)):
-        return render(c, "partials/jobs_table.html", d=services.runs(c, 1, request.query_params.get("jobs_page")))
+        return render_live(c, "partials/jobs_table.html", d=services.runs(c, 1, request.query_params.get("jobs_page")))
 
     # after /runs/live, which the id pattern would also match
     @app.get("/runs/{job_id}", response_class=HTMLResponse, include_in_schema=False)
@@ -226,14 +259,14 @@ def register(app):
         d = services.job(c, job_id)          # None for anything that is not a job id (published.is_id) or an unknown job
         if not d:
             raise HTTPException(404, "No such job.")
-        return render(c, "job.html", nav="runs", j=d)
+        return render(c, "job.html", nav="runs", j=d, live_hash=live_hash(c, "partials/job_live.html", j=d))
 
     @app.get("/runs/{job_id}/live", response_class=HTMLResponse, include_in_schema=False)
     def job_live(job_id: str, c: Ctx = Depends(get_ctx)):
         d = services.job(c, job_id)          # the live lanes of the job page, for its own refresh
         if not d:
             raise HTTPException(404, "No such job.")
-        return render(c, "partials/job_live.html", j=d)
+        return render_live(c, "partials/job_live.html", j=d)
 
     @app.get("/runs/{run_id}/files/{name}", include_in_schema=False)
     def report_download(run_id: str = RUN, name: str = Path(..., pattern=r"^[a-z0-9][a-z0-9_.-]{1,200}$"), c: Ctx = Depends(get_ctx)):
@@ -493,12 +526,14 @@ def register(app):
     @app.get("/scope", response_class=HTMLResponse, include_in_schema=False)
     def scope_page(request: Request, c: Ctx = Depends(get_ctx)):
         from . import jobs
-        return render(c, "scope.html", nav="scope", d=services.scope_page(c), q=jobs.queue_info(c), f=flash(request))
+        d = services.scope_page(c)
+        return render(c, "scope.html", nav="scope", d=d, q=jobs.queue_info(c), f=flash(request),
+                      live_hash=live_hash(c, "partials/scope_domains_live.html", d=d))
 
     @app.get("/scope/live", response_class=HTMLResponse, include_in_schema=False)
     def scope_live(c: Ctx = Depends(get_ctx)):
         """The domains card's live part only (polled by the Scope page while it waits on the scanner)."""
-        return render(c, "partials/scope_domains_live.html", d=services.scope_page(c))
+        return render_live(c, "partials/scope_domains_live.html", d=services.scope_page(c))
 
     @app.post("/scope/entries", include_in_schema=False)
     def scope_entry(kind: str = Form(""), value: str = Form(""), action: str = Form("add"), c: Ctx = Depends(get_ctx)):
