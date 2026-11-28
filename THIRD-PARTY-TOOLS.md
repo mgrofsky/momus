@@ -172,13 +172,13 @@ Packages required by those:
 | cffi | 2.1.1 | cryptography | MIT-0 | licenses/LICENSE |
 | charset-normalizer | 3.5.3 | requests | MIT | licenses/LICENSE |
 | click | 8.5.1 | uvicorn | BSD-3-Clause | licenses/LICENSE.txt |
-| cryptography | 50.0.2 | google-auth | Apache-2.0 OR BSD-3-Clause | licenses/LICENSE, licenses/LICENSE.APACHE, licenses/LICENSE.BSD |
+| cryptography | 50.0.2 | google-auth; Analyst: Vertex AI token signing (`brain/app/llm/vertex_client.py`) | Apache-2.0 OR BSD-3-Clause | licenses/LICENSE, licenses/LICENSE.APACHE, licenses/LICENSE.BSD |
 | distro | 1.9.0 | google-genai | Apache License, Version 2.0 | LICENSE |
 | docstring-parser | 0.18.0 | anthropic | MIT | licenses/LICENSE.md |
 | google-auth | 2.63.1 | google-genai | Apache 2.0 | licenses/LICENSE |
 | h11 | 0.16.0 | uvicorn | MIT | licenses/LICENSE.txt |
 | httpcore2 | 2.16.2 | httpx2 | BSD-3-Clause | licenses/LICENSE.md |
-| httpx2 | 2.16.2 | anthropic, openai, google-genai | BSD-3-Clause | licenses/LICENSE.md |
+| httpx2 | 2.16.2 | anthropic, openai, google-genai; Analyst: Vertex AI (`brain/app/llm/vertex_client.py`) | BSD-3-Clause | licenses/LICENSE.md |
 | idna | 3.20 | anyio | BSD-3-Clause | licenses/LICENSE.md |
 | jiter | 0.19.0 | anthropic, openai | MIT | licenses/LICENSE |
 | jmespath | 1.1.0 | boto3, botocore | MIT | LICENSE |

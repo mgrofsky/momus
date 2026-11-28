@@ -17,7 +17,9 @@ updates:
 
   # Base images. One grouped pull request for all of them, so the brain, the seeder, the browser bridge and the
   # tools image keep the same python digest. The scanner's FROM line carries a digest without a tag, so Dependabot
-  # cannot tell which tag to follow there; update it as docs/base-image.md describes.
+  # cannot tell which tag to follow there; update it as docs/base-image.md describes. tests/browser is updated by
+  # hand: its image ships the browsers for one Playwright version, and tests/browser/requirements.txt pins the
+  # Playwright package at that same version, so the two move together.
   - package-ecosystem: "docker"
     directories:
       - "/scanner"
@@ -25,7 +27,6 @@ updates:
       - "/seeder"
       - "/demo/target"
       - "/demo/proxy"
-      - "/tests/browser"
       - "/tests/security"
     schedule:
       interval: "weekly"

@@ -22,8 +22,14 @@ EXACT = (
     "NETRC",
     # Google: keys, endpoints, Vertex and mTLS switches, application default credentials
     "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_VERTEX_BASE_URL", "GOOGLE_APPLICATION_CREDENTIALS",
-    "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_API_USE_MTLS_ENDPOINT", "GOOGLE_API_USE_CLIENT_CERTIFICATE",
-    "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES",
+    "GOOGLE_API_USE_MTLS_ENDPOINT", "GOOGLE_API_USE_CLIENT_CERTIFICATE",
+    # google-auth (environment_vars.py and the modules that read it): the metadata-check switch, the legacy project,
+    # client certificates, bound and shared tokens, the regional access boundary lookup, the App Engine switch. The
+    # metadata server, project, external-account, gcloud and google-auth names are removed by prefix (PREFIXES). The
+    # Vertex adapter uses none of them; they are removed so that no library in this process can be pointed elsewhere.
+    "NO_GCE_CHECK", "GCLOUD_PROJECT", "GOOGLE_API_CERTIFICATE_CONFIG", "GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN",
+    "GOOGLE_API_PREVENT_AGENT_TOKEN_SHARING_FOR_GCP_SERVICES",
+    "GOOGLE_SDK_EXPERIMENTAL_PYTHON_REGIONAL_ACCESS_BOUNDARY_LOOKUP_ENABLED", "APPENGINE_RUNTIME",
     # botocore: plugins loaded from the environment, extra data folders, endpoint overrides and variants, client-side
     # monitoring (UDP), and behavior switches the client config sets explicitly
     "BOTOCORE_EXPERIMENTAL__PLUGINS", "BOTO_EXPERIMENTAL__ADD_PROXY_HOST_HEADER", "BOTO_EXPERIMENTAL__NO_EMPTY_CONTINUE",
@@ -40,6 +46,11 @@ PREFIXES = (
     "GOOGLE_GENAI_",         # record and replay mode, HTTP client choice, default headers, debug, API version, Vertex switches
     "AWS_ENDPOINT_URL",      # AWS_ENDPOINT_URL and every AWS_ENDPOINT_URL_<SERVICE>
     "AWS_CSM_",              # client-side monitoring
+    "GCE_METADATA_",         # google-auth: the metadata server's host, root, address, timeout, retries and mTLS mode
+    "GOOGLE_CLOUD_",         # project, location, quota project, universe domain
+    "GOOGLE_EXTERNAL_ACCOUNT_",  # external-account (workload identity) switches, executables included
+    "CLOUDSDK_",             # gcloud: CLOUDSDK_CONFIG (the folder application default credentials are read from) and the rest
+    "GOOGLE_AUTH_",          # google-auth switches: GOOGLE_AUTH_TRUST_BOUNDARY_ENABLED, GOOGLE_AUTH_WEBAUTHN_PLUGIN
 )
 
 

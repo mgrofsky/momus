@@ -327,9 +327,9 @@
    "id": "z-prov",
    "type": "rectangle",
    "x": 2730,
-   "y": 470,
+   "y": 240,
    "width": 330,
-   "height": 280,
+   "height": 510,
    "angle": 0,
    "strokeColor": "#b45309",
    "backgroundColor": "#fffbeb",
@@ -356,7 +356,7 @@
    "id": "z-prov-tab",
    "type": "rectangle",
    "x": 2744,
-   "y": 482,
+   "y": 252,
    "width": 287.20000000000005,
    "height": 36,
    "angle": 0,
@@ -392,7 +392,7 @@
    "id": "z-prov-tab-t",
    "type": "text",
    "x": 2758.0,
-   "y": 488.75,
+   "y": 258.75,
    "width": 259.20000000000005,
    "height": 22.5,
    "angle": 0,
@@ -2448,6 +2448,14 @@
     {
      "type": "arrow",
      "id": "f12e"
+    },
+    {
+     "type": "arrow",
+     "id": "f12t"
+    },
+    {
+     "type": "arrow",
+     "id": "vkey-a"
     }
    ],
    "updated": 1,
@@ -2457,10 +2465,10 @@
   {
    "id": "c-t",
    "type": "text",
-   "x": 2342.0,
-   "y": 542.5,
-   "width": 216.0,
-   "height": 180.0,
+   "x": 2331.2,
+   "y": 531.25,
+   "width": 237.6,
+   "height": 202.5,
    "angle": 0,
    "strokeColor": "#0f172a",
    "backgroundColor": "transparent",
@@ -2482,13 +2490,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "Model client\nSDK clients built\nexplicitly: key,\naddress, HTTP client\npassed in; proxy and\nendpoint variables\nremoved at start;\nno redirects",
+   "text": "Model client\nSDK clients, or a REST\nclient for Vertex AI,\nbuilt explicitly: key,\naddress, HTTP client\npassed in; proxy and\nendpoint variables\nremoved at start;\nno redirects",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "c",
-   "originalText": "Model client\nSDK clients built\nexplicitly: key,\naddress, HTTP client\npassed in; proxy and\nendpoint variables\nremoved at start;\nno redirects",
+   "originalText": "Model client\nSDK clients, or a REST\nclient for Vertex AI,\nbuilt explicitly: key,\naddress, HTTP client\npassed in; proxy and\nendpoint variables\nremoved at start;\nno redirects",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -2609,10 +2617,10 @@
   {
    "id": "prov-t",
    "type": "text",
-   "x": 2786.6,
-   "y": 590.0,
-   "width": 226.8,
-   "height": 90.0,
+   "x": 2781.2,
+   "y": 578.75,
+   "width": 237.6,
+   "height": 112.5,
    "angle": 0,
    "strokeColor": "#0f172a",
    "backgroundColor": "transparent",
@@ -2634,13 +2642,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "The one provider set:\nAnthropic, OpenAI,\nGoogle Gemini API,\nor Amazon Bedrock",
+   "text": "The one provider set:\nAnthropic, OpenAI,\nGoogle Gemini API,\nAmazon Bedrock, or\nGoogle Cloud Vertex AI",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "prov",
-   "originalText": "The one provider set:\nAnthropic, OpenAI,\nGoogle Gemini API,\nor Amazon Bedrock",
+   "originalText": "The one provider set:\nAnthropic, OpenAI,\nGoogle Gemini API,\nAmazon Bedrock, or\nGoogle Cloud Vertex AI",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -3743,6 +3751,484 @@
    "verticalAlign": "middle",
    "containerId": "nvd-pages",
    "originalText": "candidate CVEs,\nreview state",
+   "lineHeight": 1.25,
+   "autoResize": true
+  },
+  {
+   "id": "gtoken",
+   "type": "rectangle",
+   "x": 2770,
+   "y": 300,
+   "width": 260,
+   "height": 110,
+   "angle": 0,
+   "strokeColor": "#b45309",
+   "backgroundColor": "#fef3c7",
+   "fillStyle": "solid",
+   "strokeWidth": 2,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [
+    "g-z-prov"
+   ],
+   "frameId": null,
+   "roundness": {
+    "type": 3
+   },
+   "seed": 13878954,
+   "version": 1,
+   "versionNonce": 149863952,
+   "isDeleted": false,
+   "boundElements": [
+    {
+     "type": "text",
+     "id": "gtoken-t"
+    },
+    {
+     "type": "arrow",
+     "id": "f12t"
+    }
+   ],
+   "updated": 1,
+   "link": null,
+   "locked": false
+  },
+  {
+   "id": "gtoken-t",
+   "type": "text",
+   "x": 2781.2,
+   "y": 321.25,
+   "width": 237.6,
+   "height": 67.5,
+   "angle": 0,
+   "strokeColor": "#0f172a",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 1,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [
+    "g-z-prov"
+   ],
+   "frameId": null,
+   "roundness": null,
+   "seed": 247492670,
+   "version": 1,
+   "versionNonce": 226244993,
+   "isDeleted": false,
+   "boundElements": null,
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "text": "Google token endpoint:\noauth2.googleapis.com\n(Vertex AI only)",
+   "fontSize": 18,
+   "fontFamily": 8,
+   "textAlign": "center",
+   "verticalAlign": "middle",
+   "containerId": "gtoken",
+   "originalText": "Google token endpoint:\noauth2.googleapis.com\n(Vertex AI only)",
+   "lineHeight": 1.25,
+   "autoResize": true
+  },
+  {
+   "id": "vertex-note",
+   "type": "text",
+   "x": 2765.6,
+   "y": 467.5,
+   "width": 268.8,
+   "height": 35.0,
+   "angle": 0,
+   "strokeColor": "#334155",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 1,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [
+    "g-z-prov"
+   ],
+   "frameId": null,
+   "roundness": null,
+   "seed": 174083052,
+   "version": 1,
+   "versionNonce": 207881395,
+   "isDeleted": false,
+   "boundElements": null,
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "text": "Vertex AI, location global:\nprocessing region not controlled",
+   "fontSize": 14,
+   "fontFamily": 8,
+   "textAlign": "left",
+   "verticalAlign": "top",
+   "containerId": null,
+   "originalText": "Vertex AI, location global:\nprocessing region not controlled",
+   "lineHeight": 1.25,
+   "autoResize": true
+  },
+  {
+   "id": "vkey",
+   "type": "rectangle",
+   "x": 1830,
+   "y": 300,
+   "width": 330,
+   "height": 110,
+   "angle": 0,
+   "strokeColor": "#dc2626",
+   "backgroundColor": "#fee2e2",
+   "fillStyle": "solid",
+   "strokeWidth": 2,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [
+    "g-z-brain"
+   ],
+   "frameId": null,
+   "roundness": {
+    "type": 3
+   },
+   "seed": 43239814,
+   "version": 1,
+   "versionNonce": 267651740,
+   "isDeleted": false,
+   "boundElements": [
+    {
+     "type": "text",
+     "id": "vkey-t"
+    },
+    {
+     "type": "arrow",
+     "id": "vkey-a"
+    }
+   ],
+   "updated": 1,
+   "link": null,
+   "locked": false
+  },
+  {
+   "id": "vkey-t",
+   "type": "text",
+   "x": 1849.2,
+   "y": 321.25,
+   "width": 291.59999999999997,
+   "height": 67.5,
+   "angle": 0,
+   "strokeColor": "#0f172a",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 1,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [
+    "g-z-brain"
+   ],
+   "frameId": null,
+   "roundness": null,
+   "seed": 219193700,
+   "version": 1,
+   "versionNonce": 44402674,
+   "isDeleted": false,
+   "boundElements": null,
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "text": "Vertex AI key file: service\naccount key, Docker secret;\nnever sent, never logged",
+   "fontSize": 18,
+   "fontFamily": 8,
+   "textAlign": "center",
+   "verticalAlign": "middle",
+   "containerId": "vkey",
+   "originalText": "Vertex AI key file: service\naccount key, Docker secret;\nnever sent, never logged",
+   "lineHeight": 1.25,
+   "autoResize": true
+  },
+  {
+   "id": "check-note",
+   "type": "text",
+   "x": 2328.2,
+   "y": 800,
+   "width": 243.6,
+   "height": 35.0,
+   "angle": 0,
+   "strokeColor": "#334155",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 1,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [
+    "g-z-brain"
+   ],
+   "frameId": null,
+   "roundness": null,
+   "seed": 200306957,
+   "version": 1,
+   "versionNonce": 129629161,
+   "isDeleted": false,
+   "boundElements": null,
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "text": "Check connection: one minimal\nrequest, no scan data",
+   "fontSize": 14,
+   "fontFamily": 8,
+   "textAlign": "left",
+   "verticalAlign": "top",
+   "containerId": null,
+   "originalText": "Check connection: one minimal\nrequest, no scan data",
+   "lineHeight": 1.25,
+   "autoResize": true
+  },
+  {
+   "id": "f12t",
+   "type": "arrow",
+   "x": 2584,
+   "y": 530,
+   "width": 182,
+   "height": 175,
+   "angle": 0,
+   "strokeColor": "#dc2626",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 2,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": null,
+   "seed": 206909207,
+   "version": 1,
+   "versionNonce": 24983223,
+   "isDeleted": false,
+   "boundElements": [
+    {
+     "type": "text",
+     "id": "f12t-t"
+    }
+   ],
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     86,
+     0
+    ],
+    [
+     86,
+     -175
+    ],
+    [
+     182,
+     -175
+    ]
+   ],
+   "lastCommittedPoint": null,
+   "startArrowhead": "triangle",
+   "endArrowhead": "triangle",
+   "elbowed": true,
+   "startBinding": {
+    "elementId": "c",
+    "focus": 0,
+    "gap": 4,
+    "fixedPoint": [
+     1.0153846153846153,
+     0.15254237288135594
+    ]
+   },
+   "endBinding": {
+    "elementId": "gtoken",
+    "focus": 0,
+    "gap": 4,
+    "fixedPoint": [
+     -0.015384615384615385,
+     0.5
+    ]
+   },
+   "fixedSegments": [
+    {
+     "start": [
+      86,
+      0
+     ],
+     "end": [
+      86,
+      -175
+     ],
+     "index": 2
+    }
+   ],
+   "startIsSpecial": false,
+   "endIsSpecial": false
+  },
+  {
+   "id": "f12t-t",
+   "type": "text",
+   "x": 2628.0,
+   "y": 407.5,
+   "width": 84.0,
+   "height": 70.0,
+   "angle": 0,
+   "strokeColor": "#dc2626",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 1,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": null,
+   "seed": 136782146,
+   "version": 1,
+   "versionNonce": 151772889,
+   "isDeleted": false,
+   "boundElements": null,
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "text": "signed\nrequest;\naccess\ntoken back",
+   "fontSize": 14,
+   "fontFamily": 8,
+   "textAlign": "center",
+   "verticalAlign": "middle",
+   "containerId": "f12t",
+   "originalText": "signed\nrequest;\naccess\ntoken back",
+   "lineHeight": 1.25,
+   "autoResize": true
+  },
+  {
+   "id": "vkey-a",
+   "type": "arrow",
+   "x": 2110,
+   "y": 414,
+   "width": 255,
+   "height": 67,
+   "angle": 0,
+   "strokeColor": "#dc2626",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 2,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": null,
+   "seed": 184788055,
+   "version": 1,
+   "versionNonce": 53215604,
+   "isDeleted": false,
+   "boundElements": [
+    {
+     "type": "text",
+     "id": "vkey-a-t"
+    }
+   ],
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     33
+    ],
+    [
+     255,
+     33
+    ],
+    [
+     255,
+     67
+    ]
+   ],
+   "lastCommittedPoint": null,
+   "startArrowhead": null,
+   "endArrowhead": "triangle",
+   "elbowed": true,
+   "startBinding": {
+    "elementId": "vkey",
+    "focus": 0,
+    "gap": 4,
+    "fixedPoint": [
+     0.8484848484848485,
+     1.0363636363636364
+    ]
+   },
+   "endBinding": {
+    "elementId": "c",
+    "focus": 0,
+    "gap": 4,
+    "fixedPoint": [
+     0.17307692307692307,
+     -0.013559322033898305
+    ]
+   },
+   "fixedSegments": [
+    {
+     "start": [
+      0,
+      33
+     ],
+     "end": [
+      255,
+      33
+     ],
+     "index": 2
+    }
+   ],
+   "startIsSpecial": false,
+   "endIsSpecial": false
+  },
+  {
+   "id": "vkey-a-t",
+   "type": "text",
+   "x": 2161.9,
+   "y": 438.25,
+   "width": 151.2,
+   "height": 17.5,
+   "angle": 0,
+   "strokeColor": "#dc2626",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 1,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": null,
+   "seed": 244985424,
+   "version": 1,
+   "versionNonce": 109090909,
+   "isDeleted": false,
+   "boundElements": null,
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "text": "key file, by value",
+   "fontSize": 14,
+   "fontFamily": 8,
+   "textAlign": "center",
+   "verticalAlign": "middle",
+   "containerId": "vkey-a",
+   "originalText": "key file, by value",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -8164,10 +8650,10 @@
   {
    "id": "f12e-t",
    "type": "text",
-   "x": 2624.6,
-   "y": 617.5,
-   "width": 100.80000000000001,
-   "height": 35.0,
+   "x": 2628.8,
+   "y": 608.75,
+   "width": 92.39999999999999,
+   "height": 52.5,
    "angle": 0,
    "strokeColor": "#dc2626",
    "backgroundColor": "transparent",
@@ -8187,13 +8673,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "prompt, key;\nanswer",
+   "text": "prompt, key\nor token;\nanswer",
    "fontSize": 14,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "f12e",
-   "originalText": "prompt, key;\nanswer",
+   "originalText": "prompt, key\nor token;\nanswer",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -14416,9 +14902,9 @@
    "id": "flows",
    "type": "rectangle",
    "x": 3120,
-   "y": 1855.0,
+   "y": 1810.0,
    "width": 440,
-   "height": 1170.0,
+   "height": 1215.0,
    "angle": 0,
    "strokeColor": "#334155",
    "backgroundColor": "#ffffff",
@@ -14445,7 +14931,7 @@
    "id": "flows-tab",
    "type": "rectangle",
    "x": 3134,
-   "y": 1867.0,
+   "y": 1822.0,
    "width": 179.20000000000002,
    "height": 36,
    "angle": 0,
@@ -14481,7 +14967,7 @@
    "id": "flows-tab-t",
    "type": "text",
    "x": 3148.0,
-   "y": 1873.75,
+   "y": 1828.75,
    "width": 151.20000000000002,
    "height": 22.5,
    "angle": 0,
@@ -14519,9 +15005,9 @@
    "id": "flows-list",
    "type": "text",
    "x": 3140,
-   "y": 1919.0,
+   "y": 1874.0,
    "width": 345.59999999999997,
-   "height": 1080.0,
+   "height": 1125.0,
    "angle": 0,
    "strokeColor": "#0f172a",
    "backgroundColor": "transparent",
@@ -14543,13 +15029,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "1   Sign-in: password, then a\n    session cookie\n\n2   Scope and the ownership\n    statement entered\n\n3   Job file to the scanner: a\n    scope-sync job first\n\n4   DNS proof: TXT query to the\n    domain's nameservers\n\n5   Inventory job: discovery,\n    DNS, and HTTP and TLS\n    probes to every live host\n\n6   Approval of one inventory\n\n7   Full scan: probes to the\n    approved targets only\n\n8   Evidence minimized and\n    redacted into the scan DB\n\n9   Snapshot published with\n    its SHA-256\n\n10  Brain copies the snapshot\n    and checks its hash\n\n11  Result pages to the browser,\n    every value escaped\n\n12  Analyst run to the provider,\n    after consent\n\n13  Proposal accepted by a\n    person, then a stored mark\n\n14  Version watch, from the\n    scheduler as a job\n\n15  Seeding: names from your DNS\n    services, back to the gate\n\n16  NVD lookups (optional):\n    product + version, or CVE\n    ids, after an admin confirms",
+   "text": "1   Sign-in: password, then a\n    session cookie\n\n2   Scope and the ownership\n    statement entered\n\n3   Job file to the scanner: a\n    scope-sync job first\n\n4   DNS proof: TXT query to the\n    domain's nameservers\n\n5   Inventory job: discovery,\n    DNS, and HTTP and TLS\n    probes to every live host\n\n6   Approval of one inventory\n\n7   Full scan: probes to the\n    approved targets only\n\n8   Evidence minimized and\n    redacted into the scan DB\n\n9   Snapshot published with\n    its SHA-256\n\n10  Brain copies the snapshot\n    and checks its hash\n\n11  Result pages to the browser,\n    every value escaped\n\n12  Analyst run to the provider,\n    after consent; Check\n    connection: one minimal\n    request, no scan data\n\n13  Proposal accepted by a\n    person, then a stored mark\n\n14  Version watch, from the\n    scheduler as a job\n\n15  Seeding: names from your DNS\n    services, back to the gate\n\n16  NVD lookups (optional):\n    product + version, or CVE\n    ids, after an admin confirms",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "left",
    "verticalAlign": "top",
    "containerId": null,
-   "originalText": "1   Sign-in: password, then a\n    session cookie\n\n2   Scope and the ownership\n    statement entered\n\n3   Job file to the scanner: a\n    scope-sync job first\n\n4   DNS proof: TXT query to the\n    domain's nameservers\n\n5   Inventory job: discovery,\n    DNS, and HTTP and TLS\n    probes to every live host\n\n6   Approval of one inventory\n\n7   Full scan: probes to the\n    approved targets only\n\n8   Evidence minimized and\n    redacted into the scan DB\n\n9   Snapshot published with\n    its SHA-256\n\n10  Brain copies the snapshot\n    and checks its hash\n\n11  Result pages to the browser,\n    every value escaped\n\n12  Analyst run to the provider,\n    after consent\n\n13  Proposal accepted by a\n    person, then a stored mark\n\n14  Version watch, from the\n    scheduler as a job\n\n15  Seeding: names from your DNS\n    services, back to the gate\n\n16  NVD lookups (optional):\n    product + version, or CVE\n    ids, after an admin confirms",
+   "originalText": "1   Sign-in: password, then a\n    session cookie\n\n2   Scope and the ownership\n    statement entered\n\n3   Job file to the scanner: a\n    scope-sync job first\n\n4   DNS proof: TXT query to the\n    domain's nameservers\n\n5   Inventory job: discovery,\n    DNS, and HTTP and TLS\n    probes to every live host\n\n6   Approval of one inventory\n\n7   Full scan: probes to the\n    approved targets only\n\n8   Evidence minimized and\n    redacted into the scan DB\n\n9   Snapshot published with\n    its SHA-256\n\n10  Brain copies the snapshot\n    and checks its hash\n\n11  Result pages to the browser,\n    every value escaped\n\n12  Analyst run to the provider,\n    after consent; Check\n    connection: one minimal\n    request, no scan data\n\n13  Proposal accepted by a\n    person, then a stored mark\n\n14  Version watch, from the\n    scheduler as a job\n\n15  Seeding: names from your DNS\n    services, back to the gate\n\n16  NVD lookups (optional):\n    product + version, or CVE\n    ids, after an admin confirms",
    "lineHeight": 1.25,
    "autoResize": true
   }

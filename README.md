@@ -99,7 +99,7 @@ Then, in this order:
 - [Threat model](docs/threat-model.md): each attacker, what the design stops, and what each can still do.
 - [Data flows](docs/data-flows.md): everything that leaves the machine, to whom, and how to turn it off.
 - [Findings and evidence](docs/findings-and-evidence.md): what is stored, redaction and its limits, retention, scores, and marks.
-- [The analyst](docs/analyst.md): what the AI analyst can and cannot do, and how to configure a provider.
+- [The analyst](docs/analyst.md): what the AI analyst can and cannot do, and how to configure a provider (Anthropic, OpenAI, the Gemini API, Amazon Bedrock, or Vertex AI).
 - [Version watch](docs/version-watch.md): tracking product versions against the fixed releases you name.
 - [Configuration](docs/configuration.md): every setting of every container.
 - [Operations](docs/operations.md): first start, backups, upgrades, a reverse proxy, and troubleshooting.

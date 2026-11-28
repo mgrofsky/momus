@@ -172,6 +172,8 @@ listed SHA-256); nothing about the images is sent anywhere.
 
 ## Dependabot
 
-`.github/dependabot.yml` opens weekly grouped pull requests for the actions and the base images. It does not manage
-the Python requirements files: they are kept by hand as [CONTRIBUTING.md](../CONTRIBUTING.md) ("Updating Python
-packages") describes, and pip-audit (above) checks their pins for known vulnerabilities instead.
+`.github/dependabot.yml` opens weekly grouped pull requests for the actions and the base images. The Python
+requirements files are kept by hand as [CONTRIBUTING.md](../CONTRIBUTING.md) ("Updating Python packages") describes,
+and pip-audit (above) checks their pins for known vulnerabilities. The browser-test image (`tests/browser/Dockerfile`)
+is also updated by hand, together with the Playwright package in `tests/browser/requirements.txt`: the image ships
+the browsers for one Playwright version, and the package must be that version.

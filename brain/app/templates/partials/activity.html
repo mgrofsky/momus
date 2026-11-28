@@ -1,0 +1,11 @@
+{#- The activity strip's refreshed part (base.html draws the strip; /activity/live sends this part alone). While a job is
+    active it polls every 4 s and names its job; when no job is active it is an empty, zero-size element that polls every
+    20 s. The same bytes on every page: what a page does when the job ends is on the strip around it (data-refresh). -#}
+{% if a %}
+<div id="activity-live" class="activity-live" hx-get="/activity/live?job={{ a.job_id|urlencode }}" hx-trigger="every {{ '20s' if a.ended else '4s' }}" hx-swap="outerHTML"{% if live_hash %} hx-headers='{"X-Momus-Live": "{{ live_hash }}"}'{% endif %} data-job="{{ a.job_id }}" data-scan="{{ 'yes' if a.scan else 'no' }}" data-ended="{{ 'yes' if a.ended else 'no' }}" data-status="{{ a.status }}" data-kind="{{ a.kind }}" data-pose="{{ a.pose }}">
+<span class="activity-details">{% if a.counts %}<span class="activity-counts">{{ a.counts }}</span>{% endif %}{% if a.elapsed is not none %}<span class="activity-time">elapsed <span class="activity-elapsed"{% if not hashing %} data-elapsed="{{ a.elapsed }}">{{ a.elapsed_words }}{% else %}>{% endif %}</span></span>{% endif %}{% if a.note_auto %}<span class="activity-note when-auto">{{ a.note_auto }}</span>{% endif %}<span class="activity-note{% if a.note_auto %} when-manual{% endif %}">{{ a.note }}</span>{% if a.reload %} <a href="" class="when-manual" id="activity-reload">Reload</a>{% endif %}</span>
+<a class="activity-open" href="/runs/{{ a.job_id|urlencode }}" id="activity-open">Open job</a>
+</div>
+{% else %}
+<div id="activity-live" class="activity-live" hx-get="/activity/live" hx-trigger="every 20s" hx-swap="outerHTML"{% if live_hash %} hx-headers='{"X-Momus-Live": "{{ live_hash }}"}'{% endif %}></div>
+{% endif %}

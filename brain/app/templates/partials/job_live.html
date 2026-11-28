@@ -1,5 +1,5 @@
 {%- set v = j.live -%}
-<div id="job-live" class="job-live"{% if not v.final %} hx-get="/runs/{{ j.job_id|urlencode }}/live" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %} data-status="{{ v.status }}" data-final="{{ 'yes' if v.final else 'no' }}" data-now-kind="{{ v.now.kind }}" data-now-pose="{{ v.now.pose }}" data-now-detail="{{ v.now.detail }}">
+<div id="job-live" class="job-live"{% if not v.final %} hx-get="/runs/{{ j.job_id|urlencode }}/live" hx-trigger="every 2s" hx-swap="outerHTML"{% if live_hash %} hx-headers='{"X-Momus-Live": "{{ live_hash }}"}'{% endif %}{% endif %} data-status="{{ v.status }}" data-final="{{ 'yes' if v.final else 'no' }}" data-now-kind="{{ v.now.kind }}" data-now-pose="{{ v.now.pose }}" data-now-detail="{{ v.now.base }}"{% if v.now.elapsed is not none and not hashing %} data-now-elapsed="{{ v.now.elapsed }}"{% endif %}>
 {% if v.lanes %}
 <div class="scroll"><table class="lanes">
 <thead><tr><th>Phase</th><th>State</th><th>Tool</th><th>Progress</th><th>Started</th><th class="num">Duration</th></tr></thead>
@@ -9,7 +9,7 @@
 <td class="nowrap">{{ l.tool or "-" }}</td>
 <td class="nowrap lane-progress">{% if l.state == "running" %}<span class="lane-packets"></span>{% endif %}<span class="lane-count">{{ l.counts or "-" }}</span></td>
 <td class="nowrap">{{ l.started_at|t if l.started_at else "-" }}</td>
-<td class="num nowrap">{{ l.duration or "-" }}</td>
+<td class="num nowrap">{% if l.elapsed is not none %}<span class="lane-elapsed"{% if not hashing %} data-elapsed="{{ l.elapsed }}">{{ l.duration }}{% else %}>{% endif %}</span>{% else %}{{ l.duration or "-" }}{% endif %}</td>
 </tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="note">{% if j.state in ("written", "queued") %}No progress yet: the scanner has not started this job.{% else %}No progress was published for this job (a scanner from before live progress ran it).{% endif %}</p>{% endif %}
 {% if v.domains %}

@@ -5,9 +5,34 @@ import json
 
 from .. import marks as marksm, queries
 from ..llm import factory
-from . import consent, proposals, runner
+from . import check, consent, proposals, runner
 
 RUNS_PER_PAGE = 20
+
+# The set-up table on the Analyst page (no provider) and the Settings page: the settings each provider needs, where its
+# credential goes, and the hosts the brain contacts. doc is the heading id of its section in docs/analyst.md.
+SETUP = (
+    {"provider": "anthropic", "name": "Anthropic", "doc": "anthropic",
+     "settings": ("MOMUS_ANALYST_PROVIDER=anthropic", "MOMUS_ANALYST_MODEL"),
+     "credential": "an API key in the file named by MOMUS_ANALYST_API_KEY_FILE (or MOMUS_ANALYST_API_KEY)",
+     "hosts": ("api.anthropic.com",)},
+    {"provider": "openai", "name": "OpenAI", "doc": "openai",
+     "settings": ("MOMUS_ANALYST_PROVIDER=openai", "MOMUS_ANALYST_MODEL"),
+     "credential": "an API key in the file named by MOMUS_ANALYST_API_KEY_FILE (or MOMUS_ANALYST_API_KEY)",
+     "hosts": ("api.openai.com",)},
+    {"provider": "gemini", "name": "Gemini API", "doc": "gemini-api",
+     "settings": ("MOMUS_ANALYST_PROVIDER=gemini", "MOMUS_ANALYST_MODEL"),
+     "credential": "an API key in the file named by MOMUS_ANALYST_API_KEY_FILE (or MOMUS_ANALYST_API_KEY)",
+     "hosts": ("generativelanguage.googleapis.com",)},
+    {"provider": "bedrock", "name": "Amazon Bedrock", "doc": "amazon-bedrock",
+     "settings": ("MOMUS_ANALYST_PROVIDER=bedrock", "MOMUS_ANALYST_MODEL", "MOMUS_ANALYST_REGION"),
+     "credential": "a Bedrock API key in the file named by MOMUS_ANALYST_API_KEY_FILE, or none: the default AWS credential chain",
+     "hosts": ("bedrock-runtime.<region>.amazonaws.com", "bedrock.<region>.amazonaws.com")},
+    {"provider": "vertex", "name": "Vertex AI", "doc": "vertex-ai",
+     "settings": ("MOMUS_ANALYST_PROVIDER=vertex", "MOMUS_ANALYST_MODEL", "MOMUS_ANALYST_PROJECT", "MOMUS_ANALYST_REGION"),
+     "credential": "a service account key file (JSON) named by MOMUS_ANALYST_CREDENTIALS_FILE",
+     "hosts": ("<region>-aiplatform.googleapis.com (aiplatform.googleapis.com for global)", "oauth2.googleapis.com")},
+)
 
 
 def _j(v, default):
@@ -108,11 +133,19 @@ def proposal_detail(c, pid):
     return out
 
 
+CREDENTIALS_STATE = {"": "not set", "ok": "read (its content is never shown)", "unreadable": "could not be read",
+                     "too-large": "larger than 16 KiB"}
+
+
 def settings_info(c):
     """The Settings page's analyst section (read-only configuration, usage today, and the confirmation)."""
     s = c.settings
     return {"provider": s.analyst_provider, "provider_label": factory.label(s), "model": s.analyst_model or None,
             "region": s.analyst_region or None, "key": ("set (" + s.analyst_key_source + ")") if s.analyst_key else "not set",
+            "project": (s.analyst_project or None) if s.analyst_provider == "vertex" else None,
+            "credentials_file": CREDENTIALS_STATE.get(s.analyst_credentials_state, "not set") if s.analyst_provider == "vertex" else None,
+            "ready": factory.problem(s) is None,
+            "check_sends": check.SENDS.get(s.analyst_provider, ""), "check_when": check.WHEN,
             "problem": factory.problem(s), "limits": runner.limits(s), "auto_brief": s.analyst_auto_brief,
             "debug": s.analyst_debug and not s.lab, "debug_requested": s.analyst_debug, "memory_chars": s.analyst_memory_chars,
             "tokens_today": runner.tokens_today(c.db), "runs_today": c.db.execute(

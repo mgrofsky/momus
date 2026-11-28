@@ -8,13 +8,19 @@ form of tests/e2e/ui_driver.py; exit 1 if any FAIL.
 
 Every page the test opens, in the flows and in the sweep, is watched for console errors, uncaught exceptions, failed
 or 4xx/5xx same-origin requests, and content-security-policy violations. The one request failure allowed is an
-aborted request for a live part (/runs/live, /scope/live, /analyst/live, a job's /runs/<id>/live) when the page
-navigates away mid-poll.
+aborted request for a live part (/runs/live, /scope/live, /analyst/live, /activity/live, a job's /runs/<id>/live) when
+the page navigates away mid-poll.
 
 The live run view (the job page during the full run) is watched in its own tab: its lanes must change without a reload
 and end done or skipped, each lane has an aria-hidden SVG figure, the figures move (and do not with reduced motion,
 asked by the browser or by the page's "Reduce motion" button, which is kept across a reload), and with JavaScript off
 the same lanes and states are in the table.
+The activity strip (every signed-in page) is watched during the full run on Overview and Findings (motion and reduced
+motion) and on Scope with text typed into the add-domain field: its status words change without a reload, unchanged
+polls answer 204, its figure slot is never empty and the page below it never moves, and when the job ends Findings
+swaps in its new findings once with no navigation while Scope keeps the typed text and offers a Reload link. A page
+whose session cookie is gone moves itself to the sign-in page at its next poll. With answers served by the test, a job
+followed straight away by another fetches the page's data once per job, and a hidden page's strip sends no poll.
 """
 import argparse
 import os
@@ -31,7 +37,7 @@ USER = "browser-admin"
 PASSWORD = "browser lab password 1"
 TARGETS = ("target.demo.test", "notice.demo.test")
 PROOF_DOMAIN = "proof.example.test"
-LIVE_PATHS = ("/runs/live", "/scope/live", "/analyst/live")
+LIVE_PATHS = ("/runs/live", "/scope/live", "/analyst/live", "/activity/live")
 JOB_LIVE_RE = re.compile(r"/runs/[a-z0-9][a-z0-9-]{0,62}[a-z0-9]/live")
 
 # The sweep: every page in the sidebar (the three /docs pages among them), one asset page, one job page, and one
@@ -393,6 +399,42 @@ def page_clean(watch, name):
     return check(f"{name}: no console error, page error, failed same-origin request or CSP violation", not p, p[:5])
 
 
+ICON_LINKS = ("/static/favicon.svg", "/static/favicon-32.png", "/static/apple-touch-icon.png")
+ICON_TYPES = {"/static/favicon.svg": ("image/svg+xml",), "/static/favicon-32.png": ("image/png",),
+              "/static/apple-touch-icon.png": ("image/png",), "/favicon.ico": ("image/x-icon", "image/vnd.microsoft.icon")}
+
+
+def favicon_checks(page, base, name, shots=""):
+    """The page's icon links point at the three files; each, and /favicon.ico, answers 200 with its type and a body."""
+    hrefs = page.eval_on_selector_all('head link[rel="icon"], head link[rel="apple-touch-icon"]',
+                                      "els => els.map(e => new URL(e.href).pathname)")
+    check(f"{name} favicon: the head links the SVG icon, the 32 px PNG and the touch icon", sorted(hrefs) == sorted(ICON_LINKS), hrefs)
+    bad = []
+    for path, types in ICON_TYPES.items():
+        r = page.request.get(base + path, max_redirects=0)
+        ctype = (r.headers.get("content-type") or "").split(";")[0].strip()
+        if r.status != 200 or ctype not in types or not r.body():
+            bad.append((path, r.status, ctype))
+    check(f"{name} favicon: each icon file and /favicon.ico answers 200 with its type and a body", not bad, bad)
+    if shots:
+        # a picture for a person to look at: the icon at 16 and 32 px on light and dark backgrounds, drawn in a separate
+        # browser context (no page of the brain, so none of its checks apply) from the bytes the brain served
+        import base64
+        data = {src: base64.b64encode(page.request.get(base + src).body()).decode()
+                for src in ("/static/favicon.svg", "/static/favicon-32.png")}
+        kinds = {"/static/favicon.svg": "image/svg+xml", "/static/favicon-32.png": "image/png"}
+        cells = "".join(f'<div style="background:{bg};padding:12px;display:inline-block">'
+                        + "".join(f'<img src="data:{kinds[src]};base64,{b64}" width="{n}" height="{n}" style="margin:6px">'
+                                  for src, b64 in data.items() for n in (16, 32)) + "</div>"
+                        for bg in ("#ffffff", "#f1f3f4", "#202124", "#000000"))
+        other = page.context.browser.new_context(viewport={"width": 600, "height": 120})
+        sp = other.new_page()
+        sp.set_content(f"<body style='margin:0'>{cells}</body>")
+        sp.wait_for_load_state("load")
+        sp.screenshot(path=os.path.join(shots, "favicon-16-32-light-dark.png"), full_page=True)
+        other.close()
+
+
 def nav(page, label):
     """Open a page from the sidebar (desktop) as a person would."""
     with page.expect_navigation():
@@ -484,6 +526,422 @@ def still_figures(page, tries=6):
     return None, "the lanes kept changing between samples"
 
 
+# No flicker (step 22a). Installed before any page script in the watcher contexts only. From the window's load event on
+# (live.js has drawn by then, and the first poll is 2 s away) it looks at the job page on every DOM mutation and on
+# every animation frame: a lane, the running lane's packets or the "now" panel without its SVG figure is an empty slot;
+# the lanes table's width and height and each lane row's height are recorded per view of the lanes (the Phase, State,
+# Tool, Progress and Started texts: what a poll may legitimately change; the ticking Duration is left out). Every poll
+# of the lanes is recorded as [HTTP status, whether the lane states changed]. On the Runs page it counts the Jobs
+# list's polls.
+FLICKER_JS = r"""
+(() => {
+  const W = window.__flick = { obs: 0, empty: 0, by: { frame: [0, 0], mutation: [0, 0] }, notes: [], geo: {}, polls: [] };
+  const lanes = () => [...document.querySelectorAll('#job-live tr.lane')];
+  const states = () => lanes().map(r => r.getAttribute('data-state')).join(',');
+  const view = () => lanes().map(r => [...r.cells].slice(0, 5).map(c => c.innerText.trim()).join('|')).join('\n');
+  const half = (v) => Math.round(v * 2) / 2;
+  function look(kind) {
+    const live = document.getElementById('job-live');
+    if (!live) return;
+    W.obs++;
+    W.by[kind][0]++;
+    const miss = [];
+    for (const r of lanes()) {
+      if (!r.querySelector('.lane-fig svg')) miss.push('lane ' + r.getAttribute('data-key'));
+      if (r.getAttribute('data-state') === 'running' && !r.querySelector('.lane-packets svg')) miss.push('packets ' + r.getAttribute('data-key'));
+    }
+    if (!document.querySelector('.now-fig svg')) miss.push('now panel');
+    if (miss.length) {
+      W.empty++;
+      W.by[kind][1]++;
+      if (W.notes.length < 4) W.notes.push(kind + ': ' + miss.slice(0, 3).join(', '));
+    }
+    const t = live.querySelector('table.lanes');
+    if (!t) return;
+    const b = t.getBoundingClientRect();
+    const g = [half(b.width), half(b.height)].concat(lanes().map(r => half(r.getBoundingClientRect().height))).join(',');
+    const m = W.geo[view()] || (W.geo[view()] = {});
+    m[g] = (m[g] || 0) + 1;
+  }
+  function frame() { look('frame'); requestAnimationFrame(frame); }
+  window.addEventListener('load', () => {
+    if (/^\/runs\/[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(location.pathname)) {
+      new MutationObserver(() => look('mutation')).observe(document.body, { subtree: true, childList: true, characterData: true });
+      requestAnimationFrame(frame);
+    }
+    // htmx:beforeOnLoad fires on the polled element before any swap (htmx:afterRequest fires after it, on the old,
+    // detached element, so it never reaches the body when the part was replaced)
+    document.body.addEventListener('htmx:beforeOnLoad', (e) => {
+      const elt = e.detail.elt;
+      if (!elt || (elt.id !== 'job-live' && elt.id !== 'jobs-live')) return;
+      const status = e.detail.xhr ? e.detail.xhr.status : 0;
+      const id = elt.id, was = states();
+      window.setTimeout(() => W.polls.push([id, status, id === 'job-live' && was !== states()]), 100);
+    });
+  });
+})();
+"""
+
+
+def flicker_watch(browser, base, state, jid):
+    """Open the watcher tabs while the full job is queued: the job page at desktop width (motion on, the 'Reduce motion'
+    button focused), the job page with reduced motion, and the Runs page at narrow width with its Jobs table scrolled
+    sideways and the job's link focused. They collect on their own while the rest of the test runs (no waiting here);
+    flicker_results reads them at the end."""
+    tabs = {}
+    for name, opts, url in (("motion", {"viewport": {"width": 1440, "height": 900}}, f"/runs/{jid}"),
+                            ("reduced", {"viewport": {"width": 1440, "height": 900}, "reduced_motion": "reduce"}, f"/runs/{jid}"),
+                            ("runs", {"viewport": {"width": WIDTHS["narrow"][0], "height": WIDTHS["narrow"][1]}}, "/runs")):
+        c = browser.new_context(storage_state=state, **opts)
+        c.add_init_script(FLICKER_JS)
+        w = Watch(c, base)
+        p = c.new_page()
+        p.set_default_timeout(15_000)
+        p.goto(base + url)
+        p.wait_for_load_state("load")
+        tabs[name] = (c, w, p)
+    p = tabs["motion"][2]
+    p.locator(".live-motion").focus()
+    tabs["motion_focus"] = p.evaluate("() => [document.activeElement === document.querySelector('.live-motion'), window.__flick.polls.length]")
+    p = tabs["runs"][2]
+    tabs["runs_set"] = p.evaluate("""(jid) => {
+      const box = document.querySelector('#jobs-live .scroll'), link = document.querySelector('#jobs-live a.row-open[href="/runs/' + jid + '"]');
+      if (!box || !link) return [null, null, false, 0, 'no Jobs table or no link for the job'];
+      const room = box.scrollWidth - box.clientWidth;
+      box.scrollLeft = Math.floor(room / 2);
+      link.focus({ preventScroll: true });
+      return [box.scrollLeft, room, document.activeElement === link, window.__flick.polls.length, ''];
+    }""", jid)
+    return tabs
+
+
+def flicker_results(tabs, jid):
+    """The no-flicker checks, read from the watcher tabs once the full job is final."""
+    c, w, p = tabs["motion"]
+    f = p.evaluate("() => window.__flick")
+    polls = [x for x in f["polls"] if x[0] == "job-live"]
+    n204 = [x for x in polls if x[1] == 204 and not x[2]]
+    n200 = [x for x in polls if x[1] == 200 and x[2]]
+    counts = f"{len(polls)} polls: {sum(1 for x in polls if x[1] == 204)} answered 204, {sum(1 for x in polls if x[1] == 200)} answered 200"
+    check(f"browser 3f the job page was watched across at least five polls of its lanes while the job ran ({len(polls)})",
+          len(polls) >= 5, counts)
+    check("browser 3f no observation (on every DOM mutation and every frame) finds a lane, the running lane's packets or the "
+          "now panel without its figure", f["obs"] > 0 and f["empty"] == 0,
+          f"{f['empty']} of {f['obs']} observations had an empty slot (frames {f['by']['frame'][1]} of {f['by']['frame'][0]}, "
+          f"mutations {f['by']['mutation'][1]} of {f['by']['mutation'][0]}); first: {f['notes']}")
+    moved, row_d, box_d = 0, 0.0, 0.0
+    for sizes in f["geo"].values():
+        if len(sizes) > 1:
+            moved += 1
+            cols = list(zip(*[[float(v) for v in k.split(",")] for k in sizes]))
+            box_d = max([box_d] + [max(c) - min(c) for c in cols[:2]])
+            row_d = max([row_d] + [max(c) - min(c) for c in cols[2:]])
+    check("browser 3f the lanes table's box and each lane row's height do not change while the lane states and counters "
+          "stay the same", f["geo"] and moved == 0,
+          f"{moved} of {len(f['geo'])} lane views changed size between observations; largest row-height change {row_d:g}px, "
+          f"largest table width/height change {box_d:g}px")
+    check("browser 3f a poll that finds nothing changed answers 204 and swaps nothing", n204, counts)
+    check("browser 3f a poll after a phase change answers 200 and swaps in the new lanes", n200, counts)
+    focus, at = tabs["motion_focus"]
+    now = p.evaluate("() => [document.activeElement === document.querySelector('.live-motion'), window.__flick.polls.length]")
+    check(f"browser 3f the focused 'Reduce motion' button keeps focus across the polls ({now[1] - at})",
+          focus and now[0] and now[1] - at >= 2, f"focused at start {focus}, still focused {now[0]}")
+    page_clean(w, "browser 3f job page watcher (motion)")
+    c.close()
+
+    c, w, p = tabs["reduced"]
+    f = p.evaluate("() => window.__flick")
+    polls = [x for x in f["polls"] if x[0] == "job-live"]
+    check(f"browser 3f with reduced motion no observation finds a lane or the now panel without its figure ({len(polls)} polls)",
+          len(polls) >= 5 and f["obs"] > 0 and f["empty"] == 0,
+          f"{f['empty']} of {f['obs']} observations had an empty slot; first: {f['notes']}")
+    page_clean(w, "browser 3f job page watcher (reduced motion)")
+    c.close()
+
+    c, w, p = tabs["runs"]
+    left, room, focused, at, why = tabs["runs_set"]
+    now = p.evaluate("""(jid) => {
+      const box = document.querySelector('#jobs-live .scroll') || document.querySelector('.scroll');
+      const a = document.activeElement;
+      return [box ? box.scrollLeft : null, window.__flick.polls.filter(x => x[0] === 'jobs-live').length,
+              Boolean(a && a.matches && a.matches('a.row-open[href="/runs/' + jid + '"]')),
+              window.__flick.polls.filter(x => x[0] === 'jobs-live').map(x => x[1]).join(' ')]; }""", jid)
+    polls = now[1] - at
+    check(f"browser 3f the Runs page's Jobs table, scrolled sideways at narrow width, keeps its scroll position across the polls ({polls})",
+          not why and room and room > 0 and left and left > 0 and now[0] == left and polls >= 2,
+          f"{why}scrollLeft {left} of {room} before, {now[0]} after; poll statuses {now[3]}")
+    check(f"browser 3f a focused job link in the Jobs table keeps focus across the polls ({polls})",
+          focused and now[2] and polls >= 2, f"focused at start {focused}, still focused {now[2]}")
+    page_clean(w, "browser 3f Runs page watcher (narrow)")
+    c.close()
+
+
+# The activity strip (step 22b). Installed before any page script in the strip watcher contexts. From the window's load
+# event on it looks at the strip on every DOM mutation and every animation frame: while the strip names a job, a figure
+# slot without its SVG is an empty slot, and the top of <main> (the page below the strip) is recorded, which must keep
+# one value. Every distinct status sentence is recorded in order, and every poll of the strip as [HTTP status, the job
+# it names afterwards].
+STRIP_JS = r"""
+(() => {
+  const W = window.__strip = { obs: 0, empty: 0, notes: [], tops: {}, texts: [], polls: [] };
+  function look(kind) {
+    const bar = document.getElementById('activity');
+    const part = document.getElementById('activity-live');
+    if (!bar || !part || !part.hasAttribute('data-job')) return;
+    W.obs++;
+    if (!bar.querySelector('.activity-fig svg')) {
+      W.empty++;
+      if (W.notes.length < 4) W.notes.push(kind + ': ' + (part.getAttribute('data-status') || ''));
+    }
+    const main = document.getElementById('main-content');
+    if (main) {
+      const top = Math.round((main.getBoundingClientRect().top + window.scrollY) * 2) / 2;
+      W.tops[top] = (W.tops[top] || 0) + 1;
+    }
+    const s = document.getElementById('activity-status');
+    const t = s ? s.textContent : '';
+    if (t && W.texts[W.texts.length - 1] !== t) W.texts.push(t);
+  }
+  function frame() { look('frame'); requestAnimationFrame(frame); }
+  window.addEventListener('load', () => {
+    new MutationObserver(() => look('mutation')).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+    requestAnimationFrame(frame);
+    document.body.addEventListener('htmx:beforeOnLoad', (e) => {
+      const elt = e.detail.elt;
+      if (!elt || elt.id !== 'activity-live') return;
+      const status = e.detail.xhr ? e.detail.xhr.status : 0;
+      window.setTimeout(() => {
+        const p = document.getElementById('activity-live');
+        W.polls.push([status, p ? p.getAttribute('data-job') || '' : '', p ? p.getAttribute('data-ended') || '' : '']);
+      }, 100);
+    });
+  });
+})();
+"""
+STRIP_FIG_JS = """() => { const svg = document.querySelector('#activity .activity-fig svg');
+  return svg ? [...svg.querySelectorAll('[transform]')].map(g => g.getAttribute('transform')).join('|') : null; }"""
+STRIP_BOX_JS = """() => { const bar = document.getElementById('activity'), h1 = document.querySelector('main h1'),
+  top = document.querySelector('header.topbar'), fig = document.querySelector('#activity .activity-fig svg');
+  const b = bar ? bar.getBoundingClientRect() : null;
+  return { status: (document.getElementById('activity-status') || {}).textContent || '', height: b ? b.height : 0,
+           h1: h1 ? h1.getBoundingClientRect().top - top.getBoundingClientRect().bottom : null,
+           fig: fig ? fig.getBoundingClientRect().height : 0, text: bar ? bar.innerText.replace(/\\s+/g, ' ').trim() : '' }; }"""
+FINDING_LINKS_JS = "() => document.querySelectorAll('main a[href^=\"/findings/\"]').length"
+
+
+def strip_watch(browser, base, state):
+    """Open the strip watcher tabs while the full job is queued: Overview and Findings at desktop width, Findings with
+    reduced motion, and Scope with text typed into the add-domain field (focus left in it)."""
+    tabs = {}
+    for name, opts, url in (("overview", {}, "/"), ("findings", {}, "/findings"),
+                            ("reduced", {"reduced_motion": "reduce"}, "/findings"), ("scope", {}, "/scope")):
+        c = browser.new_context(storage_state=state, viewport={"width": 1440, "height": 900}, **opts)
+        c.add_init_script(STRIP_JS)
+        w = Watch(c, base)
+        p = c.new_page()
+        p.set_default_timeout(15_000)
+        gets = []
+        p.on("request", lambda r, gets=gets, path=url: gets.append(r.url) if urllib.parse.urlsplit(r.url).path == path
+             and r.resource_type != "document" else None)
+        p.goto(base + url)
+        p.wait_for_load_state("load")
+        navs = track_navigations(p)
+        tabs[name] = (c, w, p, navs, gets)
+    p = tabs["findings"][2]
+    tabs["findings_before"] = p.evaluate(FINDING_LINKS_JS)
+    p = tabs["scope"][2]
+    field = p.locator('form[action="/scope/domains"]').get_by_label("Domain", exact=True)
+    field.fill("typed.example.test")
+    field.focus()
+    return tabs
+
+
+def strip_running(browser, base, state, jid, shots):
+    """Mid-run: Overview and Findings at both widths in both themes show the strip naming the running phase, on one line
+    on desktop and three on narrow, pushing the page title down by no more than its own height; and a page whose
+    session cookie is gone moves itself to the sign-in page at the strip's next poll."""
+    for key, path in (("overview", "/"), ("findings", "/findings")):
+        for wname, (w, h) in WIDTHS.items():
+            for theme in THEMES:
+                sctx = browser.new_context(viewport={"width": w, "height": h}, color_scheme=theme, storage_state=state)
+                swatch = Watch(sctx, base)
+                sp = sctx.new_page()
+                sp.goto(base + path)
+                sp.wait_for_timeout(600)
+                b = sp.evaluate(STRIP_BOX_JS)
+                lines = 1 if wname == "desktop" else 3
+                check(f"browser 3s strip on {key} while running, {wname} {theme}: it names the job and its phase in words "
+                      f"({b['status']!r})", b["status"].startswith("Full run running") or b["status"].startswith("Full run queued"), b["text"])
+                check(f"browser 3s strip on {key} while running, {wname} {theme}: {lines} line{'s' if lines > 1 else ''} high "
+                      f"({b['height']:g}px), its figure drawn, the page title below it by no more than its height",
+                      0 < b["height"] <= 18 * lines + 14 and b["fig"] >= 16 and b["h1"] is not None and b["h1"] <= b["height"] + 32,
+                      b)
+                sw, cw = sp.evaluate("() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+                check(f"browser 3s strip on {key} while running, {wname} {theme}: no sideways scroll", sw <= cw, f"{sw} > {cw}")
+                if shots:
+                    sp.screenshot(path=os.path.join(shots, f"strip-running-{key}-{wname}-{theme}.png"), full_page=False)
+                page_clean(swatch, f"browser 3s strip on {key} while running, {wname} {theme}")
+                sctx.close()
+    # no session: the strip's poll is answered 401 with HX-Redirect, and htmx moves the whole page to the sign-in page
+    for path in ("/findings", f"/runs/{jid}"):
+        octx = browser.new_context(viewport={"width": 1440, "height": 900}, storage_state=state)
+        Watch(octx, base)           # the 401 that ends the session is expected here: this watch is not checked
+        op = octx.new_page()
+        op.goto(base + path)
+        op.wait_for_load_state("load")
+        octx.clear_cookies()
+        try:
+            op.wait_for_url(re.compile(r".*/login(\?.*)?$"), timeout=20_000)
+        except PWTimeout:
+            pass
+        at = urllib.parse.urlsplit(op.url).path
+        check(f"browser 3s with the session cookie gone, {path} moves itself to the sign-in page at its next poll (no sign-in "
+              "form swapped into a part of the old page)", at == "/login" and op.locator("#activity").count() == 0
+              and op.locator("form[action='/login']").count() == 1, op.url)
+        octx.close()
+
+
+def strip_results(tabs, shots):
+    """The strip checks, read from the watcher tabs once the full job is final."""
+    c, w, p, navs, gets = tabs["findings"]
+    deadline = time.time() + 30
+    while time.time() < deadline and p.evaluate(FINDING_LINKS_JS) == 0:
+        p.wait_for_timeout(1000)
+    after = p.evaluate(FINDING_LINKS_JS)
+    still, why = survived(p, navs)
+    check(f"browser 3s when the job ends, Findings shows the new findings without a reload ({tabs['findings_before']} "
+          f"finding links before, {after} after)", tabs["findings_before"] == 0 and after > 0 and still, why)
+    check(f"browser 3s exactly one page load happened on Findings: no navigation, and the page's data was fetched once ({len(gets)})",
+          still and len(gets) == 1, f"{why} background GETs {gets}")
+    for name in ("overview", "findings", "reduced"):
+        c, w, p, navs, gets = tabs[name]
+        deadline = time.time() + 15          # each tab learns of the end at its own next poll (every 4 s)
+        while time.time() < deadline and p.evaluate("() => (window.__strip.texts.slice(-1)[0] || '')") != "Full run ended: done.":
+            p.wait_for_timeout(500)
+        f = p.evaluate("() => window.__strip")
+        n204 = [x for x in f["polls"] if x[0] == 204]
+        tops = f["tops"]
+        check(f"browser 3s strip on {name}: its status words changed without a reload as the phases moved ({len(f['texts'])} "
+              "distinct)", len(f["texts"]) >= 3 and survived(p, navs)[0], f["texts"][:6])
+        check(f"browser 3s strip on {name}: the last words say the job ended ({f['texts'][-1:]})",
+              f["texts"] and f["texts"][-1] == "Full run ended: done.",
+              f"{f['texts'][-3:]} polls {f['polls'][-6:]} of {len(f['polls'])}")
+        check(f"browser 3s strip on {name}: an unchanged poll answers 204 ({len(n204)} of {len(f['polls'])})", n204,
+              [x[0] for x in f["polls"]][:30])
+        check(f"browser 3s strip on {name}: no observation (every DOM mutation and frame) finds its figure slot empty",
+              f["obs"] > 0 and f["empty"] == 0, f"{f['empty']} of {f['obs']}; first: {f['notes']}")
+        check(f"browser 3s strip on {name}: the page below the strip never moved while the strip was shown",
+              len(tops) == 1, tops)
+        if name == "overview":
+            ended = p.evaluate(STRIP_BOX_JS)
+            check("browser 3s strip on overview after the end: it says the data below was refreshed, and offers no Reload link",
+                  "refreshed to include its results" in ended["text"] and not p.locator("#activity-reload").is_visible(), ended["text"])
+            if shots:       # after this tab's checks: a narrow viewport gives the strip its three-line height
+                for wname, (wd, ht) in WIDTHS.items():
+                    for theme in THEMES:
+                        p.set_viewport_size({"width": wd, "height": ht})
+                        p.emulate_media(color_scheme=theme)
+                        p.wait_for_timeout(200)
+                        p.screenshot(path=os.path.join(shots, f"strip-ended-overview-{wname}-{theme}.png"), full_page=False)
+        page_clean(w, f"browser 3s strip watcher ({name})")
+    c, w, p, navs, gets = tabs["findings"]
+    if shots:       # after the checks above: a narrow viewport gives the strip its two-line height
+        for wname, (wd, ht) in WIDTHS.items():
+            for theme in THEMES:
+                p.set_viewport_size({"width": wd, "height": ht})
+                p.emulate_media(color_scheme=theme)
+                p.wait_for_timeout(200)
+                p.screenshot(path=os.path.join(shots, f"strip-ended-findings-{wname}-{theme}.png"), full_page=False)
+        p.set_viewport_size({"width": 1440, "height": 900})
+        p.emulate_media(color_scheme="light")
+    c, w, p, navs, gets = tabs["reduced"]
+    a = p.evaluate(STRIP_FIG_JS)
+    check("browser 3s strip with reduced motion: its figure is drawn, still", a is not None)
+    c, w, p, navs, gets = tabs["scope"]
+    deadline = time.time() + 15
+    while time.time() < deadline and p.locator("#activity-status").inner_text() != "Full run ended: done.":
+        p.wait_for_timeout(500)
+    still, why = survived(p, navs)
+    field = p.locator('form[action="/scope/domains"]').get_by_label("Domain", exact=True)
+    check("browser 3s on Scope, with text typed into the add-domain field, the job's end does not reload the page and the "
+          "text is still there", still and field.input_value() == "typed.example.test" and not gets, f"{why} gets={gets}")
+    check("browser 3s on Scope the strip says the job ended and offers a Reload link",
+          p.locator("#activity-status").inner_text() == "Full run ended: done." and p.locator("#activity-reload").is_visible(),
+          p.locator("#activity").inner_text())
+    if shots:
+        p.evaluate("() => window.scrollTo(0, 0)")
+        p.screenshot(path=os.path.join(shots, "strip-ended-scope-desktop-light.png"), full_page=False)
+    page_clean(w, "browser 3s strip watcher (scope)")
+    for name in ("overview", "findings", "reduced", "scope"):
+        tabs[name][0].close()
+
+
+def strip_motion(tabs):
+    """While the job runs: the strip's figure moves on Findings, and holds still with reduced motion."""
+    out = []
+    for name in ("findings", "reduced"):
+        p = tabs[name][2]
+        moved = None
+        for _ in range(6):
+            a = p.evaluate(STRIP_FIG_JS)
+            p.wait_for_timeout(900)
+            b = p.evaluate(STRIP_FIG_JS)
+            if a is not None and b is not None and p.evaluate("() => document.getElementById('activity-live').getAttribute('data-pose')") == "running":
+                moved = a != b
+                break
+        out.append(moved)
+    check("browser 3s the strip's figure moves while the job runs", out[0] is True, out)
+    check("browser 3s with reduced motion the strip's figure holds still", out[1] is False, out)
+
+
+def stub_part(jid, ended):
+    """A refreshed part of the strip as /activity/live sends it, for a scan job (served by the test, not the brain)."""
+    return (f'<div id="activity-live" class="activity-live" hx-get="/activity/live?job={jid}" hx-trigger="every 1s" '
+            f'hx-swap="outerHTML" data-job="{jid}" data-scan="yes" data-ended="{"yes" if ended else "no"}" '
+            f'data-status="Full run {"ended: done" if ended else "running, between phases"}." data-kind="check" '
+            f'data-pose="{"done" if ended else "running"}"><span class="activity-details"><span class="activity-note">'
+            f'test</span></span><a class="activity-open" href="/runs/{jid}" id="activity-open">Open job</a></div>')
+
+
+def strip_stubbed(browser, base, state):
+    """With no job active, two pages whose strip polls are answered by the test: on a visible Findings page a scan job
+    is followed straight away by a second one, which then ends (the page's data is fetched once for each job, never a
+    third time, with no navigation); on a page whose document reports itself hidden, the strip sends no poll."""
+    seq = [stub_part("stub-first", False), stub_part("stub-second", False), stub_part("stub-second", True)]
+    vis = browser.new_context(storage_state=state, viewport={"width": 1440, "height": 900})
+    vwatch = Watch(vis, base)
+    vp = vis.new_page()
+    served, gets = [], []
+
+    def answer(route):
+        body = seq[min(len(served), len(seq) - 1)]
+        served.append(1)
+        route.fulfill(status=200, content_type="text/html; charset=utf-8", body=body)
+    vp.route(re.compile(r".*/activity/live.*"), answer)
+    vp.on("request", lambda r: gets.append(r.url) if urllib.parse.urlsplit(r.url).path == "/findings"
+          and r.resource_type != "document" else None)
+    hid = browser.new_context(storage_state=state, viewport={"width": 1440, "height": 900})
+    hid.add_init_script("Object.defineProperty(Document.prototype, 'hidden', { get: () => true });"
+                        "Object.defineProperty(Document.prototype, 'visibilityState', { get: () => 'hidden' });")
+    hwatch = Watch(hid, base)
+    hp = hid.new_page()
+    hidden_polls = []
+    hp.on("request", lambda r: hidden_polls.append(r.url) if urllib.parse.urlsplit(r.url).path == "/activity/live" else None)
+    vp.goto(base + "/findings")
+    hp.goto(base + "/findings")
+    navs = track_navigations(vp)
+    vp.wait_for_timeout(29_000)          # the first poll comes 20 s after the load, then one a second
+    still, why = survived(vp, navs)
+    check(f"browser 3s a scan job followed straight away by another, which then ends: the page's data is fetched once per job "
+          f"({len(gets)} fetches, {len(served)} polls) with no navigation", len(served) >= 5 and len(gets) == 2 and still,
+          f"{why} {gets}")
+    check(f"browser 3s a hidden page's strip sends no poll ({len(hidden_polls)} in 29 s)", not hidden_polls, hidden_polls[:3])
+    page_clean(vwatch, "browser 3s strip, stubbed job change")
+    page_clean(hwatch, "browser 3s strip, hidden page")
+    vis.close()
+    hid.close()
+
+
 def live_checks(page, ctx, base, jid, watch, shots):
     """The live run view of the full job, while it runs and when it ends. page shows the Runs page after queueing."""
     status = page.locator(".flash[role=status]").filter(has_text="A job is in progress")
@@ -491,6 +949,8 @@ def live_checks(page, ctx, base, jid, watch, shots):
           status.locator(f'a[href="/runs/{jid}"]').count() == 1, status.all_inner_texts())
     browser = ctx.browser
     state = ctx.storage_state()
+    tabs = flicker_watch(browser, base, state, jid)
+    strips = strip_watch(browser, base, state)
     live = ctx.new_page()
     live.set_default_timeout(15_000)
     live.goto(f"{base}/runs/{jid}")
@@ -526,6 +986,7 @@ def live_checks(page, ctx, base, jid, watch, shots):
             check("browser 3l the lane figures are at least 32 px tall on desktop", lane_h >= 32, f"{lane_h}px")
             moved, why = still_figures(live)
             check("browser 3l the figures move while the job runs", moved is True, why)
+            strip_motion(strips)
             rctx = browser.new_context(viewport={"width": 1440, "height": 900}, reduced_motion="reduce", storage_state=state)
             rwatch = Watch(rctx, base)
             rp = rctx.new_page()
@@ -556,6 +1017,10 @@ def live_checks(page, ctx, base, jid, watch, shots):
             text, now_h, _, box_h = np_.evaluate(PANEL_JS)
             check("browser 3l with JavaScript off the now panel shows its text and no empty figure box",
                   text.startswith("Running:") and now_h == 0 and box_h == 0, f"{text!r} box {box_h}px")
+            boxes = np_.evaluate("""() => [...document.querySelectorAll('#job-live .lane-fig, #job-live .lane-packets')]
+              .map(s => { const b = s.getBoundingClientRect(); return b.width * b.height; }).filter(a => a > 0).length""")
+            check("browser 3l with JavaScript off no lane shows an empty figure box (the slots are absent or zero-size)",
+                  boxes == 0 and np_.locator("#job-live tr.lane").count() > 0, f"{boxes} slots with a size")
             njs.close()
             for wname, (w, h) in WIDTHS.items():
                 for theme in THEMES:
@@ -573,6 +1038,7 @@ def live_checks(page, ctx, base, jid, watch, shots):
                         sp.screenshot(path=os.path.join(shots, f"live-running-{wname}-{theme}.png"), full_page=True)
                     page_clean(swatch, f"browser 3l live page while running, {wname} {theme}")
                     sctx.close()
+            strip_running(browser, base, state, jid, shots)
         live.wait_for_timeout(1500)
     end = live.evaluate(LANES_JS)
     if end != seen[-1]:
@@ -601,6 +1067,9 @@ def live_checks(page, ctx, base, jid, watch, shots):
     check("browser 3l pressing it again turns motion back on", live.locator(".live-motion").get_attribute("aria-pressed") == "false")
     page_clean(watch, "browser 3l live page")
     live.close()
+    flicker_results(tabs, jid)
+    strip_results(strips, shots)
+    strip_stubbed(browser, base, state)
 
 
 def flows(page, ctx, base, token, watch, shots=""):
@@ -609,6 +1078,7 @@ def flows(page, ctx, base, token, watch, shots=""):
     # 1. first account
     page.goto(base + "/bootstrap")
     check("browser 1 the first-run page opens", page.get_by_role("heading", name="First run: create the admin account").is_visible())
+    favicon_checks(page, base, "browser 1 first run (no session)")
     page.get_by_label("Bootstrap token").fill(token)
     page.get_by_label("Username").fill(USER)
     page.get_by_label(re.compile(r"^Password \(at least")).fill(PASSWORD)
@@ -618,6 +1088,7 @@ def flows(page, ctx, base, token, watch, shots=""):
         page.get_by_role("button", name="Create the admin account").click()
     check("browser 1 creating the admin lands signed in on the Scope page",
           urllib.parse.urlsplit(page.url).path == "/scope" and page.locator(".account-name").inner_text() == USER, page.url)
+    favicon_checks(page, base, "browser 1 signed in", shots)
     page_clean(watch, "browser 1 first run")
 
     # 2. scope: the lab targets, then a domain whose DNS proof record must appear without a reload
@@ -758,6 +1229,26 @@ def flows(page, ctx, base, token, watch, shots=""):
         check("browser 5 the finding's page shows its stored evidence", page.locator("main h1").is_visible() and evidence
               and evidence != "-", evidence[:200] or page.url)
     page_clean(watch, "browser 5 findings")
+
+    # 6. the analyst's Check connection on Settings, against the lab's mock provider (nothing leaves the brain)
+    nav(page, "Settings")
+    card = page.locator("section#analyst")
+    check("browser 6 Settings shows that the analyst is ready, the provider table and the Check connection button",
+          card.locator("#analyst-ready").inner_text().strip() == "yes" and card.locator("#analyst-providers").count() == 1
+          and card.get_by_role("button", name="Check connection").is_visible(), card.inner_text()[:300])
+    with page.expect_navigation():
+        card.get_by_role("button", name="Check connection").click()
+    line = page.locator("p.flash.ok")
+    check("browser 6 Check connection reports the fixed result for the mock provider",
+          line.count() == 1 and line.inner_text().strip() == "Check connection: the provider is reachable and the model is available.",
+          page.locator("p.flash").all_inner_texts())
+    with page.expect_navigation():
+        page.locator("section#analyst").get_by_role("button", name="Check connection").click()
+    line = page.locator("p.flash.err")
+    check("browser 6 a second click within 10 seconds is refused with the fixed sentence",
+          line.count() == 1 and line.inner_text().strip().startswith("A connection check ran less than 10 seconds ago."),
+          page.locator("p.flash").all_inner_texts())
+    page_clean(watch, "browser 6 check connection")
     return found
 
 

@@ -9,8 +9,9 @@ from pydantic import BaseModel, Field, StrictBool
 from starlette.exceptions import HTTPException
 
 from .. import marks as marksm
+from ..llm import factory
 from ..web import Ctx, get_ctx
-from . import consent, proposals, runner, views
+from . import check, consent, proposals, runner, views
 
 RUN_ID = Path(..., ge=1, le=10 ** 12)
 PROPOSAL_ID = Path(..., ge=1, le=10 ** 12)
@@ -24,6 +25,8 @@ class ChatIn(BaseModel):
 
 class ConsentIn(BaseModel):
     confirm: StrictBool = False
+    # the SHA-256 of the statement as GET /api/v1/settings returned it (analyst.statement_sha256)
+    statement_sha256: str = Field("", max_length=64)
 
 
 class DecisionIn(BaseModel):
@@ -41,12 +44,14 @@ def register(app, render, back, flash_url):
     # ---------------------------------------------------------------- pages
     @app.get("/analyst", response_class=HTMLResponse, include_in_schema=False)
     def analyst_page(request: Request, c: Ctx = Depends(get_ctx)):
-        from ..pages import flash
-        return render(c, "analyst.html", nav="analyst", d=views.page(c, request.query_params.get("runs_page")), f=flash(request))
+        from ..pages import flash, live_hash
+        d = views.page(c, request.query_params.get("runs_page"))
+        return render(c, "analyst.html", nav="analyst", d=d, setup=views.SETUP, f=flash(request), live_hash=live_hash(c, "partials/analyst_live.html", s=d["state"]))
 
     @app.get(LIVE_PATH, response_class=HTMLResponse, include_in_schema=False)
     def analyst_live(c: Ctx = Depends(get_ctx)):
-        return render(c, "partials/analyst_live.html", s=views.state(c))
+        from ..pages import render_live
+        return render_live(c, "partials/analyst_live.html", s=views.state(c))
 
     @app.get("/analyst/runs/{agent_run_id}", response_class=HTMLResponse, include_in_schema=False)
     def analyst_run(agent_run_id: int = RUN_ID, c: Ctx = Depends(get_ctx)):
@@ -120,6 +125,15 @@ def register(app, render, back, flash_url):
             return back(flash_url("/settings", err=str(e)))
         return back(flash_url("/settings", msg="Confirmed. The analyst can now be used."))
 
+    @app.post("/settings/analyst/check", include_in_schema=False)
+    def analyst_check(c: Ctx = Depends(get_ctx)):
+        try:
+            code = check.run(c.db, c.settings, c.user, c.address)
+        except check.Refused as e:
+            return back(flash_url("/settings", err=str(e)))
+        text = check.RESULTS[code]
+        return back(flash_url("/settings", **({"msg": text} if code in check.OK_RESULTS else {"err": text})))
+
     # ---------------------------------------------------------------- API
     @app.get(f"{V1}/analyst", summary="Analyst state, the latest brief, pending proposals, recent chats and runs")
     def api_analyst(c: Ctx = Depends(get_ctx)):
@@ -171,6 +185,8 @@ def register(app, render, back, flash_url):
     def api_consent(body: ConsentIn = Body(...), c: Ctx = Depends(get_ctx)):
         if not body.confirm:
             raise HTTPException(400, "Send {\"confirm\": true} to confirm the statement.")
+        if not factory.problem(c.settings) and body.statement_sha256 != consent.statement_sha(c.settings):
+            raise HTTPException(409, consent.E_CHANGED)                    # confirm only the statement the caller read
         try:
             consent.confirm(c.db, c.settings, c.user, c.address)
         except ValueError as e:

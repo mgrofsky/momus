@@ -145,6 +145,12 @@ with `MOMUS_TRUSTED_PROXY=172.30.81.10`. The proxy then reaches the brain at `br
 
 Put the UI behind a network control as well (a VPN, or an allow-list at the proxy or a firewall), not on the open internet.
 
+## Watching a job
+
+While a job is written, queued, or running, every signed-in page shows an activity strip below the top bar: the job type, its phase in words and the tool running, the run's host counts so far, the elapsed time, one sentence on when the pages' data changes, and a link to the job's page, where the live run view lists every phase. Overview, Findings, Assets, and Domains show only the published snapshot, which an inventory, full run, or recheck publishes at its "Publish the snapshot" step near its end (an inventory adds hosts but no findings; version-watch, DNS proof, retention, and template jobs change none of the four). When the strip's scan job ends, those four pages fetch their data once without a reload; other pages, where you may be typing, offer a Reload link instead.
+
+The strip refreshes itself every 4 seconds while a job is active. With no job active, a settled signed-in page sends one request to `/activity/live` every 20 seconds while its tab is visible, answered `204 No Content` until a job starts. These background requests, like the other live parts of pages, do not keep a session alive: a page left open is signed out after the idle timeout and moves itself to the sign-in page at its next request.
+
 ## When a scan finds nothing
 
 Check these, in order:
@@ -183,11 +189,13 @@ The analyst is off by default. Its settings, what it sends, and its limits are i
       -e MOMUS_ANALYST_API_KEY_FILE=/run/secrets/momus_analyst_api_key \
       --entrypoint python3 brain -B -m tools.smoke_provider
 
-For Bedrock the key is optional; without one, leave out the two lines that name the key file. It checks the model, runs one brief on built-in demo data in a temporary folder (two hosts, three findings, none of your data), and prints the outcome, each step, the token use, and the brief. The demo data and the prompts are sent to the provider. The key is never printed. Exit code 0 means the brief finished.
+For Bedrock the key is optional; without one, leave out the two lines that name the key file. For Vertex AI, put `MOMUS_ANALYST_PROJECT` and `MOMUS_ANALYST_REGION` in `.env` too, and mount the service account key file instead: `-v "$PWD/secrets/momus_analyst_vertex_key:/run/secrets/momus_analyst_vertex_key:ro"` and `-e MOMUS_ANALYST_CREDENTIALS_FILE=/run/secrets/momus_analyst_vertex_key`. It checks the model, runs one brief on built-in demo data in a temporary folder (two hosts, three findings, none of your data), and prints the outcome, each step, the token use, and the brief. The demo data and the prompts are sent to the provider. The key is never printed. Exit code 0 means the brief finished.
 
-Run the smoke test once after you configure a provider, before the first real brief.
+Run the smoke test once after you configure a provider, before the first real brief. In the running brain, **Check connection** on the Settings page makes one request with the configured provider (no scan data) and shows a fixed result.
 
-**Outbound traffic.** Once a provider is set, the brain connects to it from `brain_net`, an ordinary bridge network. Docker cannot limit a container's outbound traffic by destination, so nothing in Compose stops the brain from reaching other destinations. To enforce "the provider only", put an egress proxy or a host firewall rule in front of that network. Two settings limit what leaves:
+**The Vertex AI key file is a secret.** `MOMUS_ANALYST_PROVIDER=vertex` takes a Google Cloud service account key file (JSON) instead of an API key. Save it as `secrets/momus_analyst_vertex_key` beside `compose.yaml`, readable by uid 10001, uncomment the `momus_analyst_vertex_key` lines in `compose.yaml`, and set `MOMUS_ANALYST_CREDENTIALS_FILE=/run/secrets/momus_analyst_vertex_key`. Grant the service account `roles/aiplatform.user` only. The brain reads the file once at start-up: after you replace or rotate the key, restart the brain. To revoke it, delete the key in Google Cloud. Never commit the `secrets` folder.
+
+**Outbound traffic.** Once a provider is set, the brain connects to it from `brain_net` (for Vertex AI, to `oauth2.googleapis.com` and the region's `aiplatform.googleapis.com` host), an ordinary bridge network. Docker cannot limit a container's outbound traffic by destination, so nothing in Compose stops the brain from reaching other destinations. To enforce "the provider only", put an egress proxy or a host firewall rule in front of that network. Two settings limit what leaves:
 
 - `MOMUS_ANALYST_PROXY`: an egress proxy for the provider requests, `http://host:port` or `https://host:port`, with no user name, password, or path. An invalid value stops the analyst; it never falls back to a direct connection. The proxy sees which provider is contacted, not the content; TLS inspection by the proxy is not supported. The proxy is named in the statement an admin confirms on the Settings page.
 - `MOMUS_ANALYST_METADATA_ONLY=1`: sends no text taken from scanned sites, no accepted notes, and no reasons people typed for marks. Identifiers, host names, IP addresses, severities, scores, versions, and counts are still sent, as is a chat question as typed.

@@ -41,6 +41,11 @@ class AuthError(LLMError):
     kind, default = "auth", E_AUTH
 
 
+class NoAccess(AuthError):
+    """The credentials were accepted but lack the permission, or the API is not enabled (HTTP 403 where the adapter
+    can tell). Same kind and sentence as AuthError; only the connection check tells the two apart."""
+
+
 class RateLimited(LLMError):
     kind, default = "rate-limit", E_RATE
 
@@ -82,8 +87,18 @@ class Result:
         return f"Result(tokens_in={self.tokens_in}, tokens_out={self.tokens_out})"
 
 
-def _n(v):
-    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+MAX_TOKEN_COUNT = 1_000_000_000
+
+
+def clamp_tokens(v):
+    """A token count a provider reported, as a whole number from 0 to MAX_TOKEN_COUNT; anything else (negative, a
+    float, a string, a boolean, None) counts as 0. Every count an adapter returns or attaches passes through here."""
+    if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+        return 0
+    return min(v, MAX_TOKEN_COUNT)
+
+
+_n = clamp_tokens
 
 
 def status_of(exc):
@@ -135,6 +150,16 @@ def tokens_of(err):
     """The (input, output) tokens a failed answer used, clamped like Result's."""
     t = getattr(err, "tokens", None)
     return (_n(t[0]), _n(t[1])) if isinstance(t, tuple) and len(t) == 2 else (0, 0)
+
+
+def check_failed(cls, exc, by_code=None):
+    """The error for a failed model check, carrying the HTTP status (read from the SDK error's attributes, or from
+    by_code for an SDK whose 403 covers both cases) so the connection check can tell bad credentials (401) from
+    missing access (403)."""
+    e = cls()
+    code = (((getattr(exc, "response", None) or {}).get("Error") or {}).get("Code")) if by_code else None
+    e.http_status = by_code.get(code, status_of(exc)) if by_code and isinstance(code, str) else status_of(exc)
+    return e
 
 
 def log_failure(provider, exc):

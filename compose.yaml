@@ -59,6 +59,8 @@ services:
     # The analyst (off by default; docs/analyst.md). Its key can come from a Docker secret instead of .env:
     #   secrets: [momus_analyst_api_key]     with MOMUS_ANALYST_API_KEY_FILE=/run/secrets/momus_analyst_api_key in .env,
     #   and the top-level "secrets:" entry at the end of this file uncommented.
+    # Vertex AI (MOMUS_ANALYST_PROVIDER=vertex) takes a service account key file instead, the same way:
+    #   secrets: [momus_analyst_vertex_key]  with MOMUS_ANALYST_CREDENTIALS_FILE=/run/secrets/momus_analyst_vertex_key in .env.
     # Vulnerability lookups at NVD (off by default; docs/version-watch.md). Their optional key, the same way:
     #   secrets: [momus_nvd_api_key]         with MOMUS_NVD_API_KEY_FILE=/run/secrets/momus_nvd_api_key in .env.
     volumes:
@@ -156,6 +158,8 @@ volumes:
 # secrets:
 #   momus_analyst_api_key:
 #     file: ./secrets/momus_analyst_api_key
+#   momus_analyst_vertex_key:
+#     file: ./secrets/momus_analyst_vertex_key
 #   momus_nvd_api_key:
 #     file: ./secrets/momus_nvd_api_key
 #   momus_seed_pdns_api_key:

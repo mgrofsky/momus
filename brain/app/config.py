@@ -59,7 +59,7 @@ class Secret:
         return self._v
 
 
-ANALYST_PROVIDERS = ("none", "anthropic", "openai", "gemini", "bedrock", "mock", "susceptible")
+ANALYST_PROVIDERS = ("none", "anthropic", "openai", "gemini", "bedrock", "vertex", "mock", "susceptible")
 TEST_PROVIDERS = ("mock", "susceptible")
 MAX_KEY_FILE_BYTES = 16 * 1024
 
@@ -90,11 +90,16 @@ class Settings:
     snapshot_max_mb: int = 512
     docs_dir: str = field(default_factory=lambda: _docs_dir())
     # ---- the analyst (app/llm, app/analyst). Every value comes from MOMUS_ANALYST_* variables or a secret file only.
-    analyst_provider: str = "none"            # none (the default), anthropic, openai, gemini, bedrock; mock, susceptible (lab only)
+    analyst_provider: str = "none"            # none (the default), anthropic, openai, gemini, bedrock, vertex; mock, susceptible (lab only)
     analyst_model: str = ""                   # the provider's model id: configuration, never written into the code's logic
     analyst_key: Secret = field(default_factory=Secret, repr=False, compare=False)
     analyst_key_source: str = ""              # "MOMUS_ANALYST_API_KEY", "file", or "" (never the key itself)
-    analyst_region: str = ""                  # Bedrock only
+    analyst_region: str = ""                  # Bedrock (an AWS region) and Vertex AI (a Google Cloud region, or global)
+    analyst_project: str = ""                 # Vertex AI only: the Google Cloud project id
+    analyst_credentials: Secret = field(default_factory=Secret, repr=False, compare=False)   # Vertex AI: the key file's text
+    analyst_credentials_state: str = ""       # "" (not set), "ok" (read), "unreadable", "too-large" (never the content)
+    analyst_credentials_problem: str = ""     # the key check's fixed sentence when the file was given and refused, else ""
+    analyst_vertex_account: object = field(default=None, repr=False, compare=False)   # the parsed key (vertex_client.ServiceAccount)
     analyst_timeout_seconds: int = 120        # one provider request
     analyst_max_steps: int = 12               # model calls per run, corrective retries included
     analyst_max_tokens_per_call: int = 16000  # output tokens per call; reasoning tokens count against it on every provider
@@ -201,6 +206,8 @@ def _analyst(e):
         analyst_key=Secret(key),
         analyst_key_source=source,
         analyst_region=(e.get("MOMUS_ANALYST_REGION") or "").strip()[:40],
+        analyst_project=(e.get("MOMUS_ANALYST_PROJECT") or "").strip()[:40],
+        **_credentials((e.get("MOMUS_ANALYST_CREDENTIALS_FILE") or "").strip()),
         analyst_timeout_seconds=_int(e.get("MOMUS_ANALYST_TIMEOUT_SECONDS"), 120, 10, 600),
         analyst_max_steps=_int(e.get("MOMUS_ANALYST_MAX_STEPS"), 12, 1, 40),
         analyst_max_tokens_per_call=_int(e.get("MOMUS_ANALYST_MAX_TOKENS_PER_CALL"), 16000, 1024, 64000),
@@ -288,6 +295,47 @@ def _read_key_file(path):
         return data.decode("utf-8").strip().splitlines()[0].strip() if data.strip() else ""
     except (UnicodeDecodeError, IndexError):
         return ""
+
+
+def _credentials(path):
+    """MOMUS_ANALYST_CREDENTIALS_FILE (Vertex AI): the whole file, at most 16 KiB, read once at start-up from a regular
+    file that is not itself a symbolic link (O_NOFOLLOW covers the last path component only). It is checked and parsed
+    once, here (vertex_client.check_key): the parsed key and the fixed refusal sentence are kept, and factory.problem()
+    reads them. The path and the content are never shown or logged. There is no variable for the content itself."""
+    from .llm import vertex_client
+    if not path:
+        return {"analyst_credentials": Secret(""), "analyst_credentials_state": ""}
+    out = _read_credentials(path)
+    if out["analyst_credentials_state"] == "unreadable":
+        out["analyst_credentials_problem"] = vertex_client.E_KEY_UNREADABLE
+    elif out["analyst_credentials_state"] == "too-large":
+        out["analyst_credentials_problem"] = vertex_client.E_KEY_SIZE
+    else:
+        account, why = vertex_client.check_key(out["analyst_credentials"].reveal())
+        out["analyst_credentials_problem"], out["analyst_vertex_account"] = why or "", account
+    return out
+
+
+def _read_credentials(path):
+    import stat
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return {"analyst_credentials": Secret(""), "analyst_credentials_state": "unreadable"}
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                return {"analyst_credentials": Secret(""), "analyst_credentials_state": "unreadable"}
+            data = fh.read(MAX_KEY_FILE_BYTES + 1)
+    except OSError:
+        return {"analyst_credentials": Secret(""), "analyst_credentials_state": "unreadable"}
+    if len(data) > MAX_KEY_FILE_BYTES:
+        return {"analyst_credentials": Secret(""), "analyst_credentials_state": "too-large"}
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = "\ufffd"               # not UTF-8: kept as a value the key check refuses as not JSON
+    return {"analyst_credentials": Secret(text), "analyst_credentials_state": "ok"}
 
 
 def _address(v):

@@ -163,9 +163,9 @@ def runs(c, runs_page=1, jobs_page=1):
             "snapshot": snap_info(c), "scanner": heartbeat(c), "abandonable": [j["job_id"] for j in stuck]}
 
 
-def job(c, job_id):
-    """One job for its page: the scanner's status file (published.job_status, validated there), the brain's own record
-    of queuing it, and its report files. None when the id is not a job id, or when neither exists."""
+def job_record(c, job_id):
+    """One job: the scanner's status file (published.job_status, validated there) and the brain's own record of queuing
+    it. None when the id is not a job id, or when neither exists."""
     if not published.is_id(job_id):
         return None
     st = published.job_status(c.settings.published_dir, job_id)
@@ -183,10 +183,38 @@ def job(c, job_id):
     j["exit_codes"] = {k: v for k, v in (st.get("exit_codes") or {}).items() if COUNT_NAME_RE.fullmatch(k)}
     j["created_by"] = row["created_by"] if row else None
     j["trigger"] = row["trigger"] if row else None
-    j["domains"] = published.domain_counts(st) if st.get("type") in ("full", "recheck") and not st.get("no_status") else None
+    return j
+
+
+def job(c, job_id):
+    """One job for its page: job_record, its report files, and the live view. None when job_record is None."""
+    j = job_record(c, job_id)
+    if j is None:
+        return None
+    j["domains"] = published.domain_counts(j) if j.get("type") in ("full", "recheck") and not j.get("no_status") else None
     j["reports"] = published.report_files(c.settings.published_dir, j.get("run_id")) if j["state"] == "done" and j.get("run_id") else []
     j["live"] = live.view(j, {r["name"] for r in scopem.domains(c.db) if r["kind"] == "domain"})
     return j
+
+
+def _active(j):
+    return j is not None and j.get("state") not in live.ENDED_STATES
+
+
+def activity(c, watched=None):
+    """The activity strip (live.activity), or None when it is absent. watched: the job the strip showed when it polled
+    (any other value is ignored). While that job is active it stays on the strip; otherwise the job in flight
+    (jobs.in_flight, the same check that blocks queueing) is shown; when nothing is in flight, the watched job is shown
+    as ended, so the page learns that it ended. Reads only the status file and the brain's row of each job."""
+    from . import jobs
+    w = job_record(c, watched) if published.is_id(watched) else None
+    if _active(w):
+        return live.activity(w)
+    cur = jobs.in_flight(c.settings, c.scanner)
+    j = (w if cur == watched else job_record(c, cur)) if cur else None
+    if _active(j):
+        return live.activity(j)
+    return live.activity(w) if w is not None else None
 
 
 def _older_than(stamp, seconds):
