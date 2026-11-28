@@ -445,7 +445,8 @@ def test_the_page_states_what_the_probe_sends_and_links_the_docs(admin):
             "to any other path, and uses no other method and no request body. Hosts are probed only under domains whose DNS proof passed in that job. Hosts "
             "under a domain held back from active checks are still watched, because this probe is no more than the web inventory "
             "already sends.") in t
-    assert 'href="/docs/version-watch"' in t
+    # the helper sentence's own link (every page's sidebar now links /docs/version-watch too)
+    assert '<a href="/docs/version-watch">how verdicts are reached</a>' in t
     d = admin.get("/docs/version-watch")
     assert d.status_code == 200 and "docs/version-watch.md" in d.text
 

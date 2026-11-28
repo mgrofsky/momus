@@ -8,6 +8,7 @@ SAMPLE = {"key": "a1b2c3d4e5f6a7b8c9d0", "host": "target.demo.test", "run_id": "
           "watch_id": "php-cgi",       # fixtures.py publishes version-watch/php-cgi/
           "agent_run_id": "1", "proposal_id": "1", "job_id": "full-2"}
 PUBLIC = {"/login", "/bootstrap"}
+DIAGRAM_SRCS = ("/docs/diagrams/momus-dataflow-light.svg",)
 
 
 def routes(app):
@@ -32,7 +33,10 @@ class _Scan(html.parser.HTMLParser):
             src = dict(attrs).get("src")
             if src not in ("/static/vendor/htmx-2.0.7.min.js", "/static/sidebar.js"):
                 self.problems.append(f"script tag {attrs}")
-        if tag in ("img", "iframe", "object", "embed", "base", "meta") and tag != "meta":
+        # the one image the app shows: the data flow diagram on /docs/data-flows, a fixed file served by the brain
+        if tag == "img" and dict(attrs).get("src") in DIAGRAM_SRCS:
+            pass
+        elif tag in ("img", "iframe", "object", "embed", "base", "meta") and tag != "meta":
             self.problems.append(f"{tag} tag")
         if tag == "meta" and dict(attrs).get("http-equiv"):
             self.problems.append("meta http-equiv")

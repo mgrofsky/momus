@@ -4,10 +4,10 @@ import re
 import urllib.parse
 
 from fastapi import Depends, Form, Path, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
 from starlette.exceptions import HTTPException
 
-from . import audit, auth, flash as flashm, marks as marksm, published, scope as scopem, services, watches as watchesm
+from . import audit, auth, flash as flashm, markdown, marks as marksm, published, scope as scopem, services, watches as watchesm
 from .web import DOWNLOAD_CSP, Ctx, get_ctx, new_pre_token
 
 NEXT_RE = re.compile(r"^/(?!/)[A-Za-z0-9/_.\-?=&%]{0,300}$")
@@ -43,6 +43,19 @@ def flash(request):
     """The status line for this request, looked up in the fixed table; never the query string's own text."""
     return flashm.read(request)
 
+
+DIAGRAM_DARK = "momus-dataflow.svg"
+DIAGRAM_LIGHT = "momus-dataflow-light.svg"
+DIAGRAM_SIZE = (3580, 2871)          # the exports' own width and height attributes (tests check they match)
+DIAGRAM_ALT = ("Momus data flow diagram: your browser and the brain (the web application) on top, the scanner below it, "
+               "joined only by the jobs and published folders; the optional seeder under the scanner; the model provider "
+               "and the third-party services along the edges; red arrows mark the flows that carry a credential, and "
+               "numbered tabs mark the flows listed below.")
+# on the data flows page, the heading over the document itself, so its lead paragraphs do not read as part of the legend
+WHAT_IS_SENT = "What is sent, and how to turn it off"
+DIAGRAM_HEADERS = {"X-Content-Type-Options": "nosniff",
+                   "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src data:; sandbox",
+                   "Cross-Origin-Resource-Policy": "same-origin"}
 
 MAX_REPORT = 512 * 1024 * 1024
 CHUNK = 1024 * 1024
@@ -293,25 +306,70 @@ def register(app):
         older = {**{k: v for k, v in sel.items() if v}, "before": rows[-1]["id"]} if more and rows else None
         return render(c, "audit.html", nav="audit", rows=rows, actions=audit.ACTIONS, sel=sel, older=older, newest=bool(before))
 
-    def doc_page(c, name, title):
-        try:
-            with open(os.path.join(c.settings.docs_dir, name), encoding="utf-8") as fh:
-                text = fh.read()
-        except OSError:
-            text = f"docs/{name} is not in this image. Read it in the repository: docs/{name}"
-        return render(c, "doc.html", nav=None, title=title, text=text, source=f"docs/{name}")
+    def doc_page(c, name, title, nav, diagram=False):
+        """A documentation page rendered from its docs/ file by app/markdown.py (escaped, links rewritten by rule)."""
+        text, why = markdown.read_doc(os.path.join(c.settings.docs_dir, name))
+        kw = {"source": f"docs/{name}", "title": title, "missing": None, "toc": [], "blocks": [], "diagram": None,
+              "body_heading": None}
+        if text is None:
+            kw["missing"] = (f"docs/{name} is not in this image. Read it in the repository: docs/{name}" if why == "missing" else
+                             f"docs/{name} is too large to show here (over 512 KiB). Read it in the repository: docs/{name}")
+            return render(c, "doc.html", nav=nav, **kw)
+        slug = markdown.Slugger()
+        heading, blocks = markdown.document(text, slug)
+        kw.update(title=heading or title, blocks=blocks, toc=markdown.outline(blocks))
+        if diagram:
+            kw.update(_diagram_parts(c, slug), body_heading=WHAT_IS_SENT)
+            kw["toc"] = [("diagram", "Data flow diagram"), ("numbered-flows", "Numbered flows"),
+                         ("colors-and-lines", "Colors and lines"), ("what-is-sent", WHAT_IS_SENT)] + kw["toc"]
+        return render(c, "doc.html", nav=nav, **kw)
+
+    def _diagram_parts(c, slug):
+        """The diagram, and the numbered flows and color legend taken by heading from docs/diagrams/README.md."""
+        text, why = markdown.read_doc(os.path.join(c.settings.docs_dir, "diagrams", "README.md"))
+        blocks = markdown.parse(text, slug) if text is not None else []
+
+        def missing(what, heading):
+            if why == "missing":
+                return f"The {what} is not shown: docs/diagrams/README.md is not in this image."
+            if why:
+                return f"The {what} is not shown: docs/diagrams/README.md is over 512 KiB."
+            return f"The {what} is not shown: docs/diagrams/README.md has no section headed \"{heading}\"."
+        return {"diagram": {"dark": "/docs/diagrams/" + DIAGRAM_DARK, "light": "/docs/diagrams/" + DIAGRAM_LIGHT,
+                            "width": DIAGRAM_SIZE[0], "height": DIAGRAM_SIZE[1], "alt": DIAGRAM_ALT,
+                            "flows_missing": missing("list of numbered flows", "Numbered flows"),
+                            "legend_missing": missing("color legend", "Colors and lines")},
+                "flows": markdown.section(blocks, "Numbered flows"),
+                "legend": markdown.section(blocks, "Colors and lines")}
 
     @app.get("/docs/data-flows", response_class=HTMLResponse, include_in_schema=False)
     def data_flows(c: Ctx = Depends(get_ctx)):
-        return doc_page(c, "data-flows.md", "What leaves the machine during a scan")
+        return doc_page(c, "data-flows.md", "Data flows", "docs-data-flows", diagram=True)
 
     @app.get("/docs/version-watch", response_class=HTMLResponse, include_in_schema=False)
     def version_watch_doc(c: Ctx = Depends(get_ctx)):
-        return doc_page(c, "version-watch.md", "Version watch")
+        return doc_page(c, "version-watch.md", "Version watch", "docs-version-watch")
 
     @app.get("/docs/analyst", response_class=HTMLResponse, include_in_schema=False)
     def analyst_doc(c: Ctx = Depends(get_ctx)):
-        return doc_page(c, "analyst.md", "The analyst")
+        return doc_page(c, "analyst.md", "The analyst", "docs-analyst")
+
+    # The two data flow diagram exports, served from the docs folder by fixed name (no path parameter). Shown through
+    # <img> an SVG runs no script; opened directly, this policy still forbids script and allows only the file's own
+    # inline styles and its embedded (data:) font.
+    def diagram_file(c, name):
+        path = os.path.join(c.settings.docs_dir, "diagrams", name)
+        if not os.path.isfile(path):
+            raise HTTPException(404, "The diagram is not in this image. It is in the repository under docs/diagrams/.")
+        return FileResponse(path, media_type="image/svg+xml", headers=DIAGRAM_HEADERS)
+
+    @app.get("/docs/diagrams/" + DIAGRAM_DARK, include_in_schema=False)
+    def diagram_dark(c: Ctx = Depends(get_ctx)):
+        return diagram_file(c, DIAGRAM_DARK)
+
+    @app.get("/docs/diagrams/" + DIAGRAM_LIGHT, include_in_schema=False)
+    def diagram_light(c: Ctx = Depends(get_ctx)):
+        return diagram_file(c, DIAGRAM_LIGHT)
 
     # ---------------------------------------------------------------- schedules
     @app.get("/schedules", response_class=HTMLResponse, include_in_schema=False)

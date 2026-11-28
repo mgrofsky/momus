@@ -45,10 +45,12 @@ Then, on the **Settings** page, an admin confirms a plain statement of what will
 
 To check a provider by hand with your own key before using it in the app: Put `MOMUS_ANALYST_PROVIDER` and `MOMUS_ANALYST_MODEL` (and, for Bedrock, `MOMUS_ANALYST_REGION`) in `.env`; `docker compose run` gives the brain's settings from `.env` to this one-off container too. Leave `MOMUS_ANALYST_API_KEY` empty, because a key there is used instead of the file. Put the key in a file, `secrets/momus_analyst_api_key` beside `compose.yaml`, with an editor rather than `echo`, so that it never appears on a command line or in your shell history. The brain reads the first line of that file, and the file must be readable by the container's user (uid 10001). Never commit the `secrets` folder. Then run:
 
-    docker compose run --rm --no-deps \
-      -v "$PWD/secrets/momus_analyst_api_key:/run/secrets/momus_analyst_api_key:ro" \
-      -e MOMUS_ANALYST_API_KEY_FILE=/run/secrets/momus_analyst_api_key \
-      --entrypoint python3 brain -B -m tools.smoke_provider
+```
+docker compose run --rm --no-deps \
+  -v "$PWD/secrets/momus_analyst_api_key:/run/secrets/momus_analyst_api_key:ro" \
+  -e MOMUS_ANALYST_API_KEY_FILE=/run/secrets/momus_analyst_api_key \
+  --entrypoint python3 brain -B -m tools.smoke_provider
+```
 
 `tools/smoke_provider.py` checks the model, runs one brief on built-in demo data (no scan data of yours is sent), and prints the outcome and token use. It sends that demo data to the provider. The brain's network must allow the provider (next section).
 

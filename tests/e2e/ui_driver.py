@@ -145,7 +145,7 @@ def main():
         check(f"ui 2 lab target {t} added with the ownership statement", s == 303 and "err=" not in h.get("Location", ""), h.get("Location"))
     s, _, text = b.get("/scope")
     check("ui 2 the scope page states the ownership rule, the due-care limit and links the data flows",
-          "explicitly owns" in text and "due-care control, not a lock" in text and "/docs/data-flows" in text)
+          "explicitly owns" in text and "due-care control, not a lock" in text and 'href="/docs/data-flows">data flows</a>' in text)
 
     # 3. inventory job
     check("ui 3 no job in flight before the inventory (scope syncs finished)", wait_idle(b))

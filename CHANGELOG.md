@@ -12,6 +12,7 @@ All notable changes to this project are recorded in this file. The format follow
 - An animated scout mark in the application header and sidebar.
 - A localhost-only lab browser bridge, so the demo can be explored through the web UI without giving the scanner or brain an outbound network.
 - Browser tests (`tests/e2e/run_browser.sh`): the lab driven in Chromium, with every page checked at two widths in light and dark themes for script errors, failed requests, content-security-policy violations, and sideways scrolling.
+- The in-app documentation pages (data flows, version watch, the analyst) are rendered as HTML from their `docs/` files by a small built-in Markdown renderer that escapes all text and rewrites links by rule, with an "On this page" list and a Documentation group in the sidebar. The data flows page opens with the data flow diagram (the dark or light export, matching the theme), its numbered flows, and its color legend.
 
 ### Changed
 

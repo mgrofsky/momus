@@ -3,12 +3,14 @@
     ("Explore", [("overview", "Overview", "/"), ("findings", "Findings", "/findings"), ("assets", "Assets", "/assets"), ("domains", "Domains", "/domains")]),
     ("Operations", [("runs", "Runs", "/runs"), ("scope", "Scope", "/scope"), ("schedules", "Schedules", "/schedules"), ("version-watch", "Version watch", "/version-watch")]),
     ("Intelligence", [("analyst", "Analyst", "/analyst")]),
-    ("System", [("settings", "Settings", "/settings"), ("audit", "Audit log", "/audit")])
+    ("System", [("settings", "Settings", "/settings"), ("audit", "Audit log", "/audit")]),
+    ("Documentation", [("docs-data-flows", "Data flows", "/docs/data-flows"), ("docs-version-watch", "Version watch guide", "/docs/version-watch"),
+                       ("docs-analyst", "Analyst guide", "/docs/analyst")])
   ] %}
   <div class="nav-group">
     <span class="nav-label">{{ group }}</span>
     {% for key, label, href in entries %}
-    <a class="nav-link" href="{{ href }}" aria-label="{{ label }}" title="{{ label }}"{% if active == key %} aria-current="page"{% endif %}><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/static/nav-icons.svg#{{ key }}"></use></svg><span class="nav-text">{{ label }}</span></a>
+    <a class="nav-link" href="{{ href }}" aria-label="{{ label }}" title="{{ label }}"{% if active == key %} aria-current="page"{% endif %}><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/static/nav-icons.svg#{{ 'docs' if key.startswith('docs-') else key }}"></use></svg><span class="nav-text">{{ label }}</span></a>
     {% endfor %}
   </div>
   {% endfor %}

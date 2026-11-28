@@ -39,6 +39,8 @@ Items 1, 4, and 5 can start independently. Items 2 and 3 build on the tokens and
 
 ## 2. In-app documentation pages
 
+**Status.** Built, not yet released: see Unreleased in the [changelog](../CHANGELOG.md).
+
 **Problem.** The three help pages inside the brain (data flows, version watch, the analyst) show the repository's Markdown file as plain text. The data flow diagram in [docs/diagrams](diagrams/README.md) is never shown in the app.
 
 **Plan.**

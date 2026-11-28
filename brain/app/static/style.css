@@ -24,6 +24,7 @@
   --control-h:28px; --control-h-sm:24px;
   --main-max:1480px; --gutter:16px;
   --clip:36ch; --clip-wide:48ch;
+  --measure:80ch;   /* readable line length for documentation prose */
   /* colors (light) */
   --bg:#f5f7f6; --panel:#fff; --panel-soft:#f0f4f2; --hover:#e8efeb; --text:#142722; --muted:#55665f;
   --line:#dce5e0; --line-strong:#b9c9c0; --link:#176d60; --accent:#217b6c;
@@ -71,7 +72,6 @@ code,pre { font-family:var(--font-mono); font-size:var(--fs-small); }
 code { background:var(--code-bg); padding:0 var(--sp-xs); border-radius:var(--radius-control); }
 pre { max-height:480px; margin:0 0 var(--sp-m); padding:var(--sp-m); overflow:auto; border:1px solid var(--line);
   border-radius:var(--radius-card); background:var(--code-bg); white-space:pre-wrap; overflow-wrap:anywhere; }
-pre.doc { max-height:none; }
 .pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 .note { color:var(--muted); font-size:var(--fs-small); }
 .label { color:var(--muted); font-size:var(--fs-label); font-weight:var(--fw-strong); letter-spacing:var(--ls-label); text-transform:uppercase; }
@@ -262,6 +262,32 @@ details[open]:not(.mobile-menu) > summary { margin-bottom:var(--sp-s); }
 .change-strip h2 { margin:0 auto 0 0; }
 .change-stat { display:flex; gap:var(--sp-s); align-items:baseline; }
 .change-strip .note { flex-basis:100%; margin:0; }
+
+/* documentation pages (docs/*.md rendered by app/markdown.py): prose at a readable line length, tables full width */
+.doc > p,.doc > ul,.doc > ol,.doc > blockquote,.doc > pre,.doc > h2,.doc > h3,.doc > h4,.doc section > p,.doc section > ol,
+.doc section > ul,.doc-toc { max-width:var(--measure); }
+.doc p,.doc li,.doc blockquote { overflow-wrap:anywhere; }
+.doc h2 { margin-top:var(--sp-2xl); }
+.doc h4 { margin:var(--sp-m) 0 var(--sp-xs); font-size:var(--fs-body); font-weight:var(--fw-strong); }
+.doc li > ul,.doc li > ol { margin:var(--sp-xs) 0 0; }
+.doc pre { max-height:none; }
+.doc pre code { padding:0; background:none; border-radius:0; }
+.doc blockquote { margin:0 0 var(--sp-m); padding:var(--sp-s) var(--sp-m); border-left:3px solid var(--line-strong);
+  border-radius:0 var(--radius-control) var(--radius-control) 0; background:var(--panel-soft); }
+.doc blockquote > :last-child { margin-bottom:0; }
+.doc .scroll { max-height:none; }
+.doc td { min-width:14ch; }
+/* a name in a cell stays whole (the table scrolls in its wrapper instead); long names still wrap between words */
+.doc td code { white-space:normal; overflow-wrap:break-word; }
+.doc-source { margin-top:var(--sp-s-neg); }
+.doc-toc { margin:0 0 var(--sp-xl); padding:var(--sp-s) var(--sp-m); border:1px solid var(--line); border-radius:var(--radius-card);
+  background:var(--panel); }
+.doc-toc h2 { margin:0 0 var(--sp-xs); }
+.doc-toc ul { margin:0; }
+.diagram { margin:0 0 var(--sp-l); }
+.diagram-link { display:block; max-width:100%; }
+.diagram img { display:block; width:100%; max-width:100%; height:auto; border:1px solid var(--line); border-radius:var(--radius-card); }
+.diagram figcaption { margin-top:var(--sp-xs); }
 
 /* ---------------------------------------------------------------- collapsed sidebar */
 @media (max-width:1100px) {

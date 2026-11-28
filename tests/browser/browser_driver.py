@@ -27,8 +27,8 @@ TARGETS = ("target.demo.test", "notice.demo.test")
 PROOF_DOMAIN = "proof.example.test"
 LIVE_PATHS = ("/runs/live", "/scope/live", "/analyst/live")
 
-# The sweep: every page in the sidebar, one asset page, one finding page, and the three /docs pages. To cover a new
-# page, add one line. "sidebar" marks the pages that must match the sidebar's links exactly.
+# The sweep: every page in the sidebar (the three /docs pages among them), one asset page, one job page, and one
+# finding page. To cover a new page, add one line. "sidebar" marks the pages that must match the sidebar's links exactly.
 PAGES = [
     # key,                 path,                    sidebar
     ("overview",           "/",                     True),
@@ -45,9 +45,9 @@ PAGES = [
     ("asset",              "{asset}",               False),
     ("job",                "{job}",                 False),
     ("finding",            "{finding}",             False),
-    ("docs-data-flows",    "/docs/data-flows",      False),
-    ("docs-version-watch", "/docs/version-watch",   False),
-    ("docs-analyst",       "/docs/analyst",         False),
+    ("docs-data-flows",    "/docs/data-flows",      True),
+    ("docs-version-watch", "/docs/version-watch",   True),
+    ("docs-analyst",       "/docs/analyst",         True),
 ]
 WIDTHS = {"desktop": (1440, 900), "narrow": (390, 844)}
 THEMES = ("light", "dark")
@@ -58,6 +58,9 @@ LAYOUT_PAGES = ("assets", "scope", "runs")
 # Detail pages hold the full value: no table cell on them is clipped (long values wrap), while identifiers and dates
 # still stay on one line. List pages clip long values with an ellipsis.
 DETAIL_PAGES = ("asset", "finding", "job")
+# The documentation pages (docs/*.md rendered by the brain): type scale and contrast, the "On this page" list, and on
+# the data flows page the diagram.
+DOC_PAGES = ("docs-data-flows", "docs-version-watch", "docs-analyst")
 FONT_SIZES = (28, 20, 15, 13, 12, 11)
 FONT_WEIGHTS = ("400", "600")
 # table columns whose cells hold a host name, a job or run id, an address or a date: they must stay on one line
@@ -225,6 +228,51 @@ def detail_checks(page, name):
     lines = page.evaluate(ONE_LINE_JS, ONE_LINE_HEADERS)
     check(f"{name}: identifiers and dates stay on one line ({lines['checked']} checked)",
           lines["checked"] > 0 and not lines["problems"], lines["problems"] or "nothing checked")
+
+
+DIAGRAM_JS = """() => { const i = document.querySelector('.diagram img'); if (!i) return null;
+  const r = i.getBoundingClientRect();
+  return {complete: i.complete, natural: i.naturalWidth, width: r.width, height: r.height, src: i.currentSrc}; }"""
+TOC_JS = """(id) => { const h = document.getElementById(id); if (!h) return null;
+  const top = h.getBoundingClientRect().top;
+  const atEnd = Math.ceil(window.scrollY + window.innerHeight) >= document.documentElement.scrollHeight - 1;
+  return {top: top, scrollY: window.scrollY, atEnd: atEnd, hash: location.hash, inner: window.innerHeight}; }"""
+
+
+def doc_checks(page, name, key, theme):
+    """A documentation page: type scale and contrast; on the data flows page, the diagram is shown at a real size and
+    the export loaded matches the color scheme; an "On this page" link moves the page to its heading."""
+    bad = page.evaluate(TEXT_JS, [list(FONT_SIZES), list(FONT_WEIGHTS)])
+    check(f"{name}: every visible text is at one of the six type sizes and weight 400 or 600", not bad, bad)
+    con = page.evaluate(CONTRAST_JS)
+    check(f"{name}: all visible text has a contrast of at least 4.5:1 against its background ({con['checked']} texts)",
+          con["checked"] > 0 and not con["problems"], con["problems"])
+    if key == "docs-data-flows":
+        try:
+            page.wait_for_function("() => { const i = document.querySelector('.diagram img'); return i && i.complete && i.naturalWidth > 0; }",
+                                   timeout=10_000)
+        except PWTimeout:
+            pass
+        d = page.evaluate(DIAGRAM_JS) or {}
+        want = "/docs/diagrams/momus-dataflow.svg" if theme == "dark" else "/docs/diagrams/momus-dataflow-light.svg"
+        check(f"{name}: the data flow diagram is loaded and shown at a non-zero size",
+              d.get("complete") and d.get("natural", 0) > 0 and d.get("width", 0) > 0 and d.get("height", 0) > 0, d)
+        check(f"{name}: the diagram file loaded is the {theme} export (currentSrc)",
+              urllib.parse.urlsplit(d.get("src") or "").path == want, d.get("src"))
+    links = page.locator("nav.doc-toc a")
+    n = links.count()
+    if not n:
+        check(f"{name}: the page has an \"On this page\" list", False)
+        return
+    link = links.nth(n // 2)
+    frag = (link.get_attribute("href") or "").lstrip("#")
+    link.click()
+    page.wait_for_timeout(200)
+    t = page.evaluate(TOC_JS, frag) or {}
+    ok = (t.get("hash") == "#" + frag and t.get("scrollY", 0) > 0 and t.get("top") is not None
+          and -2 <= t["top"] <= (t["inner"] if t.get("atEnd") else 80))
+    check(f"{name}: the \"On this page\" link to #{frag} moves the page to its heading", ok, t)
+    page.evaluate("() => window.scrollTo(0, 0)")
 
 
 def outside_click_stays(page):
@@ -635,6 +683,8 @@ def sweep(browser, base, state, found, shots):
                     layout_checks(page, name, width_name)
                 if key in DETAIL_PAGES:
                     detail_checks(page, name)
+                if key in DOC_PAGES:
+                    doc_checks(page, name, key, theme)
                 if key in ("assets", "runs"):
                     row_click_checks(page, base, name, key, found)
                 if key == "assets":
