@@ -1,0 +1,13 @@
+# CodeQL configuration, used by the CodeQL jobs in .github/workflows/security.yml (the action's config-file) and by
+# tests/security/run_codeql.sh (the same file passed to the CLI).
+#
+# Query suite: security-extended. It runs every security query in the default suite plus the security queries with
+# lower precision or severity, and leaves out the maintainability and reliability queries that security-and-quality
+# adds: those are code-style findings, not weaknesses, and this check fails the run on every result.
+name: momus
+queries:
+  - uses: security-extended
+paths-ignore:
+  # htmx, vendored as its published minified release (pinned file, not edited here); its source is reviewed upstream,
+  # and a minified bundle gives findings that cannot be read or fixed in this repository
+  - brain/app/static/vendor

@@ -23,16 +23,16 @@ PLANTED = {
     "https_proxy": "http://env-proxy.invalid:9",
     "REQUESTS_CA_BUNDLE": "/nonexistent/planted-ca.pem", "SSL_CERT_FILE": "/nonexistent/planted-ca.pem",
     "SSL_CERT_DIR": "/nonexistent/planted-ca-dir", "CURL_CA_BUNDLE": "/nonexistent/planted-ca.pem", "AWS_CA_BUNDLE": "/nonexistent/planted-ca.pem",
-    "SSLKEYLOGFILE": "/tmp/planted-keylog.txt",
+    "SSLKEYLOGFILE": "/tmp/planted-keylog.txt",  # nosec B108 -- a planted variable the test proves the SDK never reads; no file is made
     "ANTHROPIC_CUSTOM_HEADERS": "X-Planted: anthropic", "OPENAI_CUSTOM_HEADERS": "X-Planted: openai",
     "GOOGLE_GENAI_DEFAULT_HEADERS": '{"X-Planted": "gemini"}',
     "ANTHROPIC_LOG": "debug", "OPENAI_LOG": "debug", "GOOGLE_GENAI_DEBUG": "1",
     "AWS_ENDPOINT_URL": "https://endpoint.invalid", "AWS_ENDPOINT_URL_BEDROCK_RUNTIME": "https://endpoint-runtime.invalid",
     "AWS_ENDPOINT_URL_BEDROCK": "https://endpoint-control.invalid",
     "GOOGLE_GENAI_API_VERSION": "v0planted", "GOOGLE_GENAI_CLIENT_MODE": "replay", "GOOGLE_GENAI_REPLAY_ID": "planted",
-    "GOOGLE_GENAI_REPLAYS_DIRECTORY": "/tmp/planted-replays", "GOOGLE_GENAI_HTTP_CLIENT": "httpx",
+    "GOOGLE_GENAI_REPLAYS_DIRECTORY": "/tmp/planted-replays", "GOOGLE_GENAI_HTTP_CLIENT": "httpx",  # nosec B108 -- a planted variable the test proves the SDK never reads; no file is made
     "ANTHROPIC_OPEN_TELEMETRY": "1", "ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE": "full",
-    "BOTOCORE_EXPERIMENTAL__PLUGINS": "planted=planted_module", "AWS_DATA_PATH": "/tmp/planted-data",
+    "BOTOCORE_EXPERIMENTAL__PLUGINS": "planted=planted_module", "AWS_DATA_PATH": "/tmp/planted-data",  # nosec B108 -- a planted variable the test proves the SDK never reads; no file is made
     "AWS_CSM_ENABLED": "true", "AWS_USE_FIPS_ENDPOINT": "true", "AWS_USE_DUALSTACK_ENDPOINT": "true",
 }
 
@@ -108,7 +108,7 @@ def probe(mode, proxy="", planted=None):
     planted = PLANTED if planted is None else planted
     env = {k: v for k, v in os.environ.items() if k not in planted}
     env.update(planted)
-    path = os.path.join(os.environ.get("TMPDIR", "/tmp"), "momus_sdk_probe.py")
+    path = os.path.join(os.environ.get("TMPDIR", "/tmp"), "momus_sdk_probe.py")  # nosec B108 -- the probe script goes in the test container's own tmpfs (TMPDIR)
     with open(path, "w") as fh:
         fh.write(PROBE)
     r = subprocess.run([sys.executable, "-I", "-B", path, mode, proxy, json.dumps(sorted(planted))], env=env, capture_output=True,

@@ -189,7 +189,7 @@ def _read(http, url, headers, out):
 def _close(http):
     try:
         http.close()
-    except Exception:
+    except Exception:  # nosec B110 -- best-effort close of the HTTP client; the lookup's result is already decided
         pass
 
 
@@ -208,7 +208,7 @@ def fetch(http, url, key=None, timeout=TIMEOUT_SECONDS):
     headers = {"apiKey": key} if key else None
     try:
         http.cookies.clear()               # no cookie is ever sent back (NVD's front end sets some)
-    except Exception:
+    except Exception:  # nosec B110 -- best-effort clearing of the client's cookie jar before the request (NVD's front end sets cookies; the jar is also cleared after each request)
         pass
     out = {}
     worker = threading.Thread(target=_read, args=(http, url, headers, out), name="momus-nvd-request", daemon=True)
@@ -221,7 +221,7 @@ def fetch(http, url, key=None, timeout=TIMEOUT_SECONDS):
         raise Failed("timeout")
     try:
         http.cookies.clear()
-    except Exception:
+    except Exception:  # nosec B110 -- best-effort clearing of the cookie jar after a request; the answer is already read
         pass
     if "fail" in out:
         raise Failed(*out["fail"])

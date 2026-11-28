@@ -83,4 +83,4 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+    ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()  # nosec B104 -- the lab browser bridge listens inside its container; Compose publishes it on 127.0.0.1 only

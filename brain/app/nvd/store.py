@@ -368,7 +368,7 @@ def step(settings, now=None, clock=time.time, sleep=time.sleep, transport=None):
             if http is not None:
                 try:
                     http.close()
-                except Exception:
+                except Exception:  # nosec B110 -- best-effort close of the HTTP client after the tick; failures are recorded by the lookup itself
                     pass
         store_answer(db, target, res, t, keep=limited(wanted(settings, db))[0])
         _after(db, True, clock)

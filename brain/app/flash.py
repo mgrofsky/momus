@@ -199,7 +199,8 @@ def table():
         exact, pats = {}, []
         for code, text in t.items():
             names = PLACEHOLDER.findall(text)
-            assert all(n in PARAMS for n in names), (code, names)
+            if not all(n in PARAMS for n in names):    # an explicit check, kept under python -O
+                raise AssertionError((code, names))
             if not names:
                 exact.setdefault(text, code)
                 continue

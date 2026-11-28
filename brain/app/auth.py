@@ -77,7 +77,7 @@ def reserved_username(u):
 def reserved_accounts(db):
     """Existing accounts whose name is a reserved actor name (reported at start-up, never changed)."""
     marks = ",".join("?" * len(RESERVED_USERNAMES))
-    return [r[0] for r in db.execute(f"SELECT username FROM users WHERE lower(username) IN ({marks}) ORDER BY id",
+    return [r[0] for r in db.execute(f"SELECT username FROM users WHERE lower(username) IN ({marks}) ORDER BY id",  # nosec B608 -- only placeholders are formatted in (one ? per reserved name); the names are bound
                                      RESERVED_USERNAMES)]
 
 
@@ -272,7 +272,7 @@ def limit_address(address):
 
 def _counted(db, settings, col, value, t):
     since = iso(t - LOOKBACK)
-    r = db.execute(f"SELECT COUNT(*), MAX(at) FROM login_attempts WHERE {col}=? AND (ok IS NULL OR ok=0) AND at>=?",
+    r = db.execute(f"SELECT COUNT(*), MAX(at) FROM login_attempts WHERE {col}=? AND (ok IS NULL OR ok=0) AND at>=?",  # nosec B608 -- col is one of two fixed column names (username, address) from the callers' loops; values are bound
                    (value, since)).fetchone()
     return r[0], r[1]
 

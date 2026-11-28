@@ -10,10 +10,17 @@
 # table headers, identifiers on one line, and text contrast. With MOMUS_NVD_LOOKUPS=1 in the lab brain it then drives
 # vulnerability lookups: confirm, a watch and its run, the failed state (no route out), one answer filled from a
 # recorded fixture by tests/e2e/nvd_seed.py, the watch and per-version pages, withdraw and confirm again, and sweeps
-# those two pages. Cleans up everything it created. Run it on its own (not at the same time as run_demo.sh
+# those two pages. NVD's host name is pinned to the documentation address 192.0.2.1 in the browser override
+# (compose.browser-e2e.yaml, extra_hosts), because Docker's resolver forwards unknown names from the host even on an
+# internal network: without the pin, a Linux engine could send a real DNS question for services.nvd.nist.gov. Before
+# the NVD pass the script checks, from inside the lab brain, that the name resolves to exactly 192.0.2.1 and that
+# nothing answers there. Cleans up everything it created. Run it on its own (not at the same time as run_demo.sh
 # or run_demo_ui.sh: all three use the lab range 10.89.47.0/24).
 #   tests/e2e/run_browser.sh
 #   MOMUS_BROWSER_SHOTS=/some/folder/outside/the/repo tests/e2e/run_browser.sh   # also save a PNG of each page
+# check() takes the exit status of a [ ] test as an argument on purpose, as "$([ ... ]; echo $?)"; that $? is the
+# test's own status, which is what shellcheck's SC2319 warns about
+# shellcheck disable=SC2319
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 2
 ROOT=$PWD
@@ -63,9 +70,9 @@ for host, port in (("1.1.1.1", 443), ("8.8.8.8", 53), ("example.com", 80)):
     except OSError:
         pass' 2>&1)
 check "1 the test browser has no route off the machine (1.1.1.1, 8.8.8.8 and example.com unreachable)" "$([ -z "$probe" ]; echo $?)" "$probe"
-TOKEN=""; for i in $(seq 1 60); do TOKEN=$(docker logs "$BR" 2>&1 | sed -n 's/^  BOOTSTRAP TOKEN: //p' | tail -1); [ -n "$TOKEN" ] && break; sleep 1; done
+TOKEN=""; for _ in $(seq 1 60); do TOKEN=$(docker logs "$BR" 2>&1 | sed -n 's/^  BOOTSTRAP TOKEN: //p' | tail -1); [ -n "$TOKEN" ] && break; sleep 1; done
 check "1 the brain printed a one-time bootstrap token to its log" "$([ -n "$TOKEN" ]; echo $?)"
-for i in $(seq 1 30); do docker logs "$SC" 2>&1 | grep -q 'runner: started' && break; sleep 1; done
+for _ in $(seq 1 30); do docker logs "$SC" 2>&1 | grep -q 'runner: started' && break; sleep 1; done
 page=$(docker exec "$BW" python3 -B -c 'import urllib.request; r = urllib.request.urlopen("http://brain:8080/bootstrap", timeout=10); assert r.status == 200 and b"First run" in r.read(); print(r.status)' 2>&1); rc=$?
 check "1 the test browser reaches the brain at http://brain:8080" "$rc" "$page"
 [ "$rc" -eq 0 ] && [ -n "$TOKEN" ] || { summary; exit 1; }
@@ -77,6 +84,16 @@ BOOTSTRAP_TOKEN="$TOKEN" docker exec -e BOOTSTRAP_TOKEN "$BW" python3 -B /src/te
 # vulnerability lookups (MOMUS_NVD_LOOKUPS=1 in compose.browser-e2e.yaml): confirm, define a watch, run it, see the
 # lookup fail in words (no route out); then fill one answer from a recorded fixture through the app's own store
 # functions (a test-harness step, tests/e2e/nvd_seed.py), and check the pages a person sees, then sweep them
+nvdnet=$(docker exec "$BR" python3 -B -c '
+import socket
+addrs = sorted({a[4][0] for a in socket.getaddrinfo("services.nvd.nist.gov", 443, proto=socket.IPPROTO_TCP)})
+print("resolves to", ",".join(addrs))
+try:
+    socket.create_connection(("services.nvd.nist.gov", 443), timeout=5).close(); print("reached")
+except OSError:
+    pass' 2>&1)
+check "nvd the lab brain resolves services.nvd.nist.gov to exactly 192.0.2.1 (pinned, no DNS question) and cannot reach it" \
+  "$([ "$nvdnet" = "resolves to 192.0.2.1" ]; echo $?)" "$nvdnet"
 docker exec "$BW" python3 -B /src/tests/browser/browser_driver.py --base http://brain:8080 --nvd confirm \
   >>"$WORK/driver.log" 2>&1 || rc=1
 seed=$(docker exec -i "$BR" python3 -B -c "$(cat "$ROOT/tests/e2e/nvd_seed.py")" php 8.2.20 \
@@ -92,7 +109,10 @@ if [ -n "$SHOTS" ]; then
   echo "== 7. screenshots"
   docker cp "$BW:/home/pwuser/shots/." "$SHOTS/" >"$WORK/cp.log" 2>&1
   want=$(grep -cE '^(PASS|FAIL) sweep .*: the document does not scroll horizontally' "$WORK/driver.log")
-  n=0; for f in $(sed -nE 's/^(PASS|FAIL) sweep ([^ ]+) ([^ ]+) ([^ :]+): the document does not scroll.*/\2-\3-\4.png/p' "$WORK/driver.log"); do
+  n=0
+  # the file names are built from the sweep lines' page, width and theme words, which hold no space
+  # shellcheck disable=SC2013
+  for f in $(sed -nE 's/^(PASS|FAIL) sweep ([^ ]+) ([^ ]+) ([^ :]+): the document does not scroll.*/\2-\3-\4.png/p' "$WORK/driver.log"); do
     [ -s "$SHOTS/$f" ] && n=$((n+1)); done
   check "7 a full-page screenshot of each page in the sweep is saved to MOMUS_BROWSER_SHOTS ($n of $want)" \
     "$([ "$want" -gt 0 ] && [ "$n" -eq "$want" ]; echo $?)" "$(cat "$WORK/cp.log")"

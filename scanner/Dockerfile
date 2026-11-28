@@ -10,6 +10,9 @@
 FROM kalilinux/kali-rolling@sha256:69a9a33d98a584a537bd0f7144d20c3b6d23f3bafa9ffcf0cadf4c5f186d02ff
 
 ARG DEBIAN_FRONTEND=noninteractive
+# Kali is a rolling release: a package version is removed from the mirror soon after a newer one lands, so pinned
+# versions would stop building. The base image is pinned by digest instead and moved on purpose (docs/base-image.md).
+# hadolint ignore=DL3008
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       nmap subfinder assetfinder dnsx dnsrecon httpx-toolkit whatweb wafw00f sslscan nuclei \
@@ -35,7 +38,12 @@ RUN momus-install-templates 10.5.3 6a4b0670b52c5186391ed41bbe26de5f14a682aa7dc37
 RUN --network=none nuclei -validate -t /home/scanner/.local/nuclei-templates/http/exposures/configs/git-config.yaml -duc -ni -nc
 
 # Firewall tool for the entrypoint (its own layer, so the tool and template layers above stay cached).
+# The entrypoint starts as root only to install the egress firewall, then drops to the scanner user for the runner
+# (scanner/entrypoint.sh, part 4); compose.yaml gives it only the capabilities that needs.
+# hadolint ignore=DL3002
 USER root
+# The same rolling-release reason as the first apt-get install above.
+# hadolint ignore=DL3008
 RUN apt-get update \
  && apt-get install -y --no-install-recommends iptables \
  && rm -rf /var/lib/apt/lists/*

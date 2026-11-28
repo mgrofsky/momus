@@ -1,0 +1,6 @@
+# Bandit configuration for the application code (tests/security/run_bandit.sh, first pass): the brain, its tools, the
+# scanner, the seeder and the lab demo. Every rule is on; nothing is skipped here. A single accepted line is marked
+# in the code instead, with the rule id and the reason: see docs/security-checks.md. The lab demo (demo/) is the
+# deliberately weak lab target and its browser bridge; it is scanned like the rest and accepted line by line.
+# Test code is read by the second pass, with bandit-tests.yaml.
+skips: []

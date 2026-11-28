@@ -44,7 +44,8 @@ def clean(s, n=300):
 def write(db, actor, action, target=None, detail=None, address=None):
     """Every value passes through clean(): a detail can hold text derived from the scanner's files or from a model
     (a heartbeat's job, a reason), so no control, format or line-separator character reaches the log."""
-    assert action in ACTIONS, action
+    if action not in ACTIONS:                  # an explicit check, kept under python -O
+        raise AssertionError(action)
     db.execute("INSERT INTO audit_log(at, actor, action, target, detail, address) VALUES(?,?,?,?,?,?)",
                (iso(), clean(actor, 100) or "-", action, clean(target), clean(detail, DETAIL_MAX), clean(address, 64)))
 

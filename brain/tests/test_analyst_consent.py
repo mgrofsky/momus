@@ -3,6 +3,7 @@ region, or metadata-only setting) asks again; the confirmation is audited. No ke
 database row or API response."""
 import dataclasses
 import os
+import re
 
 import pytest
 
@@ -51,7 +52,7 @@ def test_the_analyst_refuses_to_run_before_the_confirmation(lab):
     assert "What the analyst sends, and to whom" in page and consent.statement(s) .split(",")[0] in page
     # confirming needs the box, then it is audited under the signed-in person
     assert "err=" in b.post("/settings/analyst/consent", data={}).headers["location"]
-    assert "msg=" in b.post("/settings/analyst/consent", data={"confirm": "yes"}).headers["location"]
+    assert "msg=" in b.post("/settings/analyst/consent", data={"confirm": "yes", "statement_sha256": consent.statement_sha(s)}).headers["location"]
     a = dict(db.execute("SELECT actor, target, detail FROM audit_log WHERE action='analyst-consent'").fetchone())
     assert a["actor"] == "admin" and a["target"] == "mock" and "metadata-only off" in a["detail"]
     assert a["detail"].endswith("statement sha256 " + consent.statement_sha(s))       # the whole SHA-256, as the page says
@@ -82,6 +83,38 @@ def test_a_changed_provider_or_setting_asks_again(lab):
     b2.c.cookies = b.c.cookies
     b2.refresh_csrf()
     assert "changed since the last confirmation" in b2.get("/settings").text
+
+
+def shown_sha(html):
+    m = re.search(r'<form method="post" action="/settings/analyst/consent">.*?name="statement_sha256" value="([0-9a-f]{64})"', html, re.S)
+    return m.group(1)
+
+
+def test_confirmation_must_name_the_statement_shown(lab):
+    """The form carries the SHA-256 of the statement the page showed; the POST confirms only that statement."""
+    s, app, b = lab
+    db = app_db(s)
+    html = b.get("/settings").text
+    shown = shown_sha(html)
+    assert shown == consent.statement_sha(s)
+    # a missing hash confirms nothing
+    r = b.post("/settings/analyst/consent", data={"confirm": "yes"})
+    assert said(r.headers["location"]) == consent.E_CHANGED and not consent.current(db, s)
+    # the statement changed between page load and POST (here: the model): the old page's hash confirms nothing,
+    # and the page shows the current statement again with a new hash
+    changed = dataclasses.replace(s, analyst_model="mock-2")
+    b2 = Browser(create_app(changed, start_background=False))
+    b2.c.cookies = b.c.cookies
+    b2.refresh_csrf()
+    r = b2.post("/settings/analyst/consent", data={"confirm": "yes", "statement_sha256": shown})
+    assert said(r.headers["location"]) == consent.E_CHANGED
+    assert not consent.current(db, changed) and not consent.current(db, s)
+    assert db.execute("SELECT COUNT(*) FROM audit_log WHERE action='analyst-consent'").fetchone()[0] == 0
+    again = b2.get("/settings").text
+    assert "mock-2" in again and shown_sha(again) == consent.statement_sha(changed) != shown
+    # the matching hash confirms
+    r = b.post("/settings/analyst/consent", data={"confirm": "yes", "statement_sha256": shown})
+    assert said(r.headers["location"]) == "Confirmed. The analyst can now be used." and consent.current(db, s)
 
 
 def test_the_statement_names_provider_model_and_what_is_sent(tmp_path):
@@ -116,7 +149,7 @@ def test_no_key_appears_in_logs_pages_rows_or_api(tmp_path, capsys):
     orig = factory.build
     factory.build = lambda st: OpenAIProvider(st.analyst_model, st.analyst_key.reveal(), 30, sdk_client=Failing())
     try:
-        texts.append(b.post("/settings/analyst/consent", data={"confirm": "yes"}).headers["location"])
+        texts.append(b.post("/settings/analyst/consent", data={"confirm": "yes", "statement_sha256": consent.statement_sha(s)}).headers["location"])
         texts.append(b.post("/analyst/brief").headers["location"])
         runner.wait_all()
         texts.append(b.post("/analyst/chat", data={"question": "what is the key?"}).headers["location"])

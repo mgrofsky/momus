@@ -27,7 +27,7 @@ def main():
     except StartupRefused as e:
         print(f"brain: {e}", flush=True)
         sys.exit(2)
-    uvicorn.run(app, host=os.environ.get("MOMUS_LISTEN_HOST", "0.0.0.0"), port=port,
+    uvicorn.run(app, host=os.environ.get("MOMUS_LISTEN_HOST", "0.0.0.0"), port=port,  # nosec B104 -- binds inside the brain container; Compose publishes the port on 127.0.0.1 only, MOMUS_LISTEN_HOST overrides it
                 workers=1, proxy_headers=False, server_header=False, date_header=True, access_log=False, log_level="info")
 
 

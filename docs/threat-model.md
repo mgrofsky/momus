@@ -121,7 +121,7 @@ What the design stops, and the test that shows it:
 - The five names the application uses for its own audit entries cannot be taken as account names. Test: `brain/tests/test_signin_limits.py::test_actor_names_cannot_be_taken_as_accounts`.
 - Lab targets are refused outside lab mode. Test: `brain/tests/test_jobs.py::test_lab_targets_refused_outside_lab_mode`.
 - A mark never changes a score, count, verdict, or status, and goes stale when the finding's evidence changes. Tests: `brain/tests/test_marks.py::test_mark_never_changes_counts_by_band`, `brain/tests/test_marks.py::test_changed_evidence_makes_mark_stale`.
-- The analyst sends nothing until an administrator confirms a statement of what goes to which provider, and asks again whenever that statement changes. Test: `brain/tests/test_analyst_consent.py::test_a_changed_provider_or_setting_asks_again`.
+- The analyst sends nothing until an administrator confirms a statement of what goes to which provider, and asks again whenever that statement changes. The Settings form confirms only the statement the page showed (its SHA-256 is posted with the form). Tests: `brain/tests/test_analyst_consent.py::test_a_changed_provider_or_setting_asks_again`, `brain/tests/test_analyst_consent.py::test_confirmation_must_name_the_statement_shown`.
 - The provider key never appears in a log, a page, a database row, or the API. Test: `brain/tests/test_analyst_consent.py::test_no_key_appears_in_logs_pages_rows_or_api`.
 - The recovery commands (reset a password, clear sign-in delays) run on the host, through `docker compose exec`, and read a new password from standard input. No web route reaches them. Test: `brain/tests/test_admin_tool.py::test_the_real_invocation_reads_the_password_from_standard_input`.
 

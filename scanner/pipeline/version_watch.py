@@ -58,7 +58,7 @@ import json
 import os
 import re
 import sqlite3
-import subprocess
+import subprocess  # nosec B404 -- runs curl with an argument list and no shell (see fetch())
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -397,7 +397,7 @@ def curl_fetch(url: str, connect_to: str | None = None, timeout: int = TIMEOUT_S
             return {"status": None, "headers": {}, "error": ERR_REFUSED}
         cmd[1:1] = ["--noproxy", "*", "--resolve", f"{host}:{port}:{'[' + ip + ']' if ':' in ip else ip}"]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout + 5)
+        p = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout + 5)  # nosec B603 -- curl with an argument list; the URL is checked and pinned to a gated address; no shell
         status, headers = parse_head_dump(p.stdout)
         err = ERR_TIMEOUT if p.returncode == 28 else ERR_NONE
     except subprocess.TimeoutExpired:
@@ -497,7 +497,7 @@ def _vkey(v: str):
 
 
 def count(rows) -> dict:
-    c = {"hosts": len(rows), "fail": 0, "pass": 0, "unknown": 0, "unreachable": 0}
+    c = {"hosts": len(rows), "fail": 0, "pass": 0, "unknown": 0, "unreachable": 0}  # nosec B105 -- "pass" is a verdict count, not a password
     for r in rows:
         c[r["verdict"].lower()] += 1
     return c

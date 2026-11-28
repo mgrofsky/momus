@@ -103,6 +103,7 @@ Then, in this order:
 - [Version watch](docs/version-watch.md): tracking product versions against the fixed releases you name.
 - [Configuration](docs/configuration.md): every setting of every container.
 - [Operations](docs/operations.md): first start, backups, upgrades, a reverse proxy, and troubleshooting.
+- [Security checks](docs/security-checks.md): the static, dynamic, dependency, and image checks run on every pull request, and how to accept a finding.
 - [Updating the base image](docs/base-image.md).
 - Reference: [job file format](docs/reference/job-format.md), [published folder](docs/reference/published-layout.md), [version-watch output](docs/reference/version-watch-schema.md), [HTTP API](docs/reference/http-api.md).
 - Cloud examples: [AWS](deploy/aws/README.md) and [Google Cloud](deploy/gcp/README.md).

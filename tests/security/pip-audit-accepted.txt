@@ -1,0 +1,5 @@
+# Accepted advisories for tests/security/run_pip_audit.sh: one per line,
+#   ADVISORY-ID  package  YYYY-MM-DD  reason
+# The id is the advisory's id or one of its aliases (CVE or GHSA); the date is when it must be reviewed again (the check
+# fails after it). Who reviews and when: docs/security-checks.md. An entry is for a package that cannot be updated
+# yet, with the reason it does not apply here or what waits on it.

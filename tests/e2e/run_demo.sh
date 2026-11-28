@@ -3,6 +3,9 @@
 #   tests/e2e/run_demo.sh
 # Uses only internal Docker networks (no route off the machine) and cleans up everything it created, including
 # volumes and networks, on success and on failure. Needs Docker with Compose; builds both images first.
+# check() takes the exit status of a [ ] test as an argument on purpose, as "$([ ... ]; echo $?)"; that $? is the
+# test's own status, which is what shellcheck's SC2319 warns about
+# shellcheck disable=SC2319
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 2
 ROOT=$PWD
@@ -41,6 +44,8 @@ cleanup(){
   docker rm -f momus-e2e-decoy momus-e2e-nocap momus-e2e-nolab momus-e2e-resolver >/dev/null 2>&1
   dc --profile dev down -v --remove-orphans >/dev/null 2>&1
   docker network rm "$DECOY_NET" "$NOLAB_NET" >/dev/null 2>&1
+  # NOLAB_VOLS is a fixed list of three volume names, split on purpose into one argument each
+  # shellcheck disable=SC2086
   docker volume rm $NOLAB_VOLS >/dev/null 2>&1
   rm -rf "$WORK"
 }
@@ -61,7 +66,7 @@ for c in "$SCN" "$PROJECT-demo-target-1"; do
   bad=""; for n in $nets; do [ "$(docker network inspect -f '{{.Internal}}' "$n")" = true ] || bad="$bad $n"; done
   check "1 every network attached to $c is internal ($nets)" "$([ -n "$nets" ] && [ -z "$bad" ]; echo $?)" "not internal:$bad"
 done
-for i in $(seq 1 30); do docker logs "$SCN" 2>&1 | grep -q 'runner: started' && break; sleep 1; done
+for _ in $(seq 1 30); do docker logs "$SCN" 2>&1 | grep -q 'runner: started' && break; sleep 1; done
 docker logs "$SCN" >"$WORK/scanner-start.log" 2>&1
 check "1 the scanner installed and verified its firewall, then started the runner as uid 10001" \
   "$(grep -q 'egress firewall installed and verified' "$WORK/scanner-start.log" && grep -q 'runner: started as uid 10001' "$WORK/scanner-start.log"; echo $?)" "$(tail -3 "$WORK/scanner-start.log")"
@@ -214,7 +219,7 @@ want(){ case "$1" in
 for f in bad-unknown bad-shell bad-big bad-verified bad-labcidr bad-token bad-watch bad-nested Bad_ID; do jcv submit --raw "/e2e/$f.json" >/dev/null; done
 jc submit scope-sync --id e2e-after-nested >/dev/null
 BADKEY="invalid-$(python3 -I -B -c 'import hashlib; print(hashlib.sha256(b"Bad_ID.json").hexdigest()[:16])')"
-for i in $(seq 1 60); do [ -n "$(status_field "$BADKEY" state)" ] && [ -n "$(status_field bad-labcidr state)" ] && break; sleep 2; done
+for _ in $(seq 1 60); do [ -n "$(status_field "$BADKEY" state)" ] && [ -n "$(status_field bad-labcidr state)" ] && break; sleep 2; done
 for k in bad-unknown bad-shell bad-big bad-verified bad-labcidr bad-token bad-watch bad-nested; do
   s=$(status_field "$k" state); r=$(status_field "$k" reason)
   check "8 $k is rejected ($r)" "$([ "$s" = rejected ] && [[ "$r" == *"$(want "$k")"* ]]; echo $?)" "state=$s reason=$r"
@@ -225,9 +230,13 @@ check "8 the runner was not restarted by the nested file (container restart coun
   "$([ "$(docker inspect -f '{{.RestartCount}}' "$SCN")" = 0 ]; echo $?)"
 s=$(status_field "$BADKEY" state); r=$(status_field "$BADKEY" reason)
 check "8 bad ID (file Bad_ID.json) is rejected under a sanitized key ($r)" "$([ "$s" = rejected ] && [[ "$r" == *"file name"* ]]; echo $?)" "state=$s"
+# the exit status of the grep just before it, inverted: no match must be found
+# shellcheck disable=SC2181
 check "8 no rejection reason echoes the offending value" \
   "$(for k in bad-unknown bad-shell bad-big bad-verified bad-labcidr bad-token bad-watch; do status_field "$k" reason; done | grep -qE 'curl|evil|IFS|h5999|10\.89\.48|0123456789abcdef|\.\*'; [ $? -ne 0 ]; echo $?)"
 runs=$(docker exec -u 10001 "$SCN" ls /var/lib/scan/runs)
+# the exit status of the grep just before it, inverted: no match must be found
+# shellcheck disable=SC2181
 check "8 nothing ran for any rejected job (no run directory)" "$(printf '%s\n' "$runs" | grep -qE '^(bad-|Bad_ID)'; [ $? -ne 0 ]; echo $?)" "$runs"
 
 echo "== 6. firewall"
@@ -268,12 +277,12 @@ check "6 after the drop, a scanner process cannot change the rules (insert $c1, 
 
 echo "== 9. restart during a run"
 jc submit full --id e2e-restart "${LABARGS[@]}" --approved-host target.demo.test >/dev/null
-ph=""; for i in $(seq 1 120); do ph=$(status_field e2e-restart phase); [[ "$ph" == recon:* ]] && break; sleep 1; done
+ph=""; for _ in $(seq 1 120); do ph=$(status_field e2e-restart phase); [[ "$ph" == recon:* ]] && break; sleep 1; done
 check "9 the job is running (phase $ph) before the kill" "$([[ "$ph" == recon:* ]]; echo $?)"
 docker logs "$SCN" >"$WORK/logs/scanner-before-kill.log" 2>&1
 docker kill "$SCN" >/dev/null; check "9 the scanner is killed (SIGKILL) during the run" $?
 dc start scanner >/dev/null 2>&1
-for i in $(seq 1 60); do [ "$(status_field e2e-restart state)" = interrupted ] && break; sleep 1; done
+for _ in $(seq 1 60); do [ "$(status_field e2e-restart state)" = interrupted ] && break; sleep 1; done
 check "9 after the restart the killed job is marked interrupted" "$([ "$(status_field e2e-restart state)" = interrupted ]; echo $?)" "$(status_field e2e-restart state)"
 jc submit inventory --id e2e-after "${LABARGS[@]}" >/dev/null
 jc wait e2e-after --timeout 900 --quiet >"$WORK/after.json"; check "9 a new job runs normally after the restart" $? "$(grep -E '"state"|reason' "$WORK/after.json")"
@@ -298,9 +307,11 @@ check "7 without NET_ADMIN the scanner exits non-zero (rc $rc: $(grep FATAL "$WO
 check "7 without NET_ADMIN no job ran (no status, no run directory)" \
   "$([ -z "$pubfiles" ] && [ -z "$(docker run --rm --network none --entrypoint ls -v momus-e2e-nolab-data:/d:ro momus-scanner /d/runs 2>/dev/null)" ]; echo $?)" "$pubfiles"
 docker run -d --name momus-e2e-nolab --network "$NOLAB_NET" "${SC_OPTS[@]}" --cap-add NET_ADMIN momus-scanner >/dev/null
-r=""; for i in $(seq 1 60); do
+r=""; for _ in $(seq 1 60); do
   r=$(docker run --rm --network none --entrypoint sh -v momus-e2e-nolab-pub:/p:ro momus-scanner -c 'cat /p/status/e2e-nocap.json 2>/dev/null'); [ -n "$r" ] && break; sleep 1; done
 check "8 lab fields without lab mode: the job is rejected" "$(printf '%s' "$r" | grep -q '"state": "rejected"' && printf '%s' "$r" | grep -q 'not started in lab mode'; echo $?)" "$r"
+# the exit status of the grep just before it, inverted: no match must be found
+# shellcheck disable=SC2181
 check "8 lab fields without lab mode: nothing ran" "$(docker exec -u 10001 momus-e2e-nolab sh -c 'ls /var/lib/scan/runs 2>/dev/null' | grep -q .; [ $? -ne 0 ]; echo $?)"
 docker logs momus-e2e-nolab >"$WORK/nolab.log" 2>&1
 check "7 control: the same container with NET_ADMIN starts (firewall verified, no lab range)" \
@@ -310,7 +321,7 @@ echo "== 7b. firewall details: a non-global resolver from the DNS configuration 
 printf 'nameserver 127.0.0.11\n# ExtServers: [10.20.30.40]\n' > "$WORK/resolv.conf"
 docker run -d --name momus-e2e-resolver --network none --cap-drop ALL --cap-add NET_ADMIN --cap-add SETUID --cap-add SETGID --cap-add SETPCAP \
   --security-opt no-new-privileges:true -v "$WORK/resolv.conf:/etc/resolv.conf:ro" momus-scanner >/dev/null
-for i in $(seq 1 30); do docker logs momus-e2e-resolver 2>&1 | grep -q 'runner: started' && break; sleep 1; done
+for _ in $(seq 1 30); do docker logs momus-e2e-resolver 2>&1 | grep -q 'runner: started' && break; sleep 1; done
 docker logs momus-e2e-resolver >"$WORK/resolver.log" 2>&1
 rules6=$(docker exec -u 0 momus-e2e-resolver ip6tables -w 5 -S MOMUS_EGRESS | grep -c 'icmpv6-type')
 nd_any=$(docker exec -u 0 momus-e2e-resolver ip6tables -w 5 -S MOMUS_EGRESS | grep 'icmpv6-type' | grep -vcE ' -d (fe80::/10|ff02::/16) ')

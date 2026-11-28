@@ -541,7 +541,7 @@ vbin = os.path.join(V.work, "bin"); os.makedirs(vbin)
 for t in os.listdir(SHIM_BIN):     # the runner gives its steps a clean environment: these wrappers carry the shim's
     with open(os.path.join(vbin, t), "w") as fh:
         fh.write(f'#!/bin/sh\nSHIM_LOG={V.log} SHIM_CANNED={V.canned} exec python3 -B {os.path.join(SRC, "tests", "shim", "shim.py")} {t} "$@"\n')
-    os.chmod(os.path.join(vbin, t), 0o755)
+    os.chmod(os.path.join(vbin, t), 0o755)  # nosec B103 -- test stand-in tools must be executable inside the throwaway shim container
 vjobs, vpub = os.path.join(V.work, "jobs"), os.path.join(V.work, "pub")
 os.makedirs(vjobs)
 vlog = []
@@ -638,7 +638,7 @@ sbin = os.path.join(Sx.work, "bin"); os.makedirs(sbin)
 for t in os.listdir(SHIM_BIN):     # the runner gives its steps a clean environment: these wrappers carry the shim's
     with open(os.path.join(sbin, t), "w") as fh:
         fh.write(f'#!/bin/sh\nSHIM_LOG={Sx.log} SHIM_CANNED={Sx.canned} exec python3 -B {os.path.join(SRC, "tests", "shim", "shim.py")} {t} "$@"\n')
-    os.chmod(os.path.join(sbin, t), 0o755)
+    os.chmod(os.path.join(sbin, t), 0o755)  # nosec B103 -- test stand-in tools must be executable inside the throwaway shim container
 jobs, pub = os.path.join(Sx.work, "jobs"), os.path.join(Sx.work, "pub")
 os.makedirs(jobs)
 rlog = []
@@ -672,7 +672,7 @@ print("== W: seed names from the seeder's volume: only host names, only through 
 DNS["seed.example.test"] = {"a": ["94.140.14.95"]}                 # a name only the seed knows: the positive control
 DNS["seedx.excluded.example.test"] = {"a": ["94.140.14.96"]}       # would resolve if it slipped past the gate
 DNS["seed.outside-scope.test"] = {"a": ["94.140.14.97"]}
-PWN = "/tmp/shim-seed-pwned"
+PWN = "/tmp/shim-seed-pwned"  # nosec B108 -- a marker path inside the throwaway shim container: it must never be created
 SEED_HOSTILE = ["seed.example.test", "seedx.excluded.example.test", "seed.outside-scope.test",
                 "x$(touch${IFS}" + PWN + ").example.test", "a;touch " + PWN + ".example.test", "`touch " + PWN + "`.example.test",
                 "-oseedopt.example.test", "94.140.14.98", "2001:db8::98", "SEEDUPPER.example.test"]

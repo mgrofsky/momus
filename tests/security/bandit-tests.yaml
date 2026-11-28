@@ -1,0 +1,11 @@
+# Bandit configuration for test code (tests/security/run_bandit.sh, second pass): brain/tests, scanner/tests,
+# seeder/tests, tests/ and scanner/pipeline/test_*.py. The rules skipped here are skipped for test code only, each
+# for a reason that holds for every test file. Every other rule is on, and a hit is judged and accepted line by line.
+skips:
+  - B101  # assert_used: assert is how the tests check results (pytest and unittest); no test runs with python -O
+  - B105  # hardcoded_password_string: fixed passwords and tokens for throwaway test accounts that exist only in a test
+  - B106  # hardcoded_password_funcarg: the same fixed test passwords, passed as arguments
+  - B107  # hardcoded_password_default: the same fixed test passwords, as defaults
+  - B404  # import_subprocess: the tests start the code under test, Docker and shell scripts as subprocesses
+  - B603  # subprocess_without_shell_equals_true: those calls take argument lists without a shell
+  - B607  # start_process_with_partial_path: the tests find docker, bash and python3 on the developer's or runner's PATH

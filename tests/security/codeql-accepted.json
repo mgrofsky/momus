@@ -1,0 +1,303 @@
+[
+ {
+  "rule": "py/stack-trace-exposure",
+  "file": "brain/app/analyst/web.py",
+  "line": "return views.page(c, 1)",
+  "sources": [
+   "brain/app/analyst/runner.py: except redaction.RedactionUnavailable as e:"
+  ],
+  "reason": "the reason is str() of RedactionUnavailable, one of three fixed sentences in app/llm/redaction.py, never a traceback"
+ },
+ {
+  "rule": "py/stack-trace-exposure",
+  "file": "brain/app/api.py",
+  "line": "return {**services.runs(c, runs_page, jobs_page), \"queue\": jobs.queue_info(c)}",
+  "sources": [
+   "brain/app/jobs.py: except QueueError as e:"
+  ],
+  "reason": "the note is str() of a QueueError, a fixed sentence the brain raises itself (jobs.py), never a traceback or a library's error text"
+ },
+ {
+  "rule": "py/overly-permissive-file",
+  "file": "brain/app/jobs.py",
+  "line": "fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, \"O_NOFOLLOW\", 0), 0o644)",
+  "sources": [],
+  "reason": "a file handed to another container user (the brain, the scanner and the seeder run as different uids: job files, published status, snapshots, reports, seed lists) must be readable by that user, so read access for others is on purpose; write access stays with the owner"
+ },
+ {
+  "rule": "py/overly-permissive-file",
+  "file": "brain/app/jobs.py",
+  "line": "fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, \"O_CLOEXEC\", 0), 0o644)",
+  "sources": [],
+  "reason": "a file handed to another container user (the brain, the scanner and the seeder run as different uids: job files, published status, snapshots, reports, seed lists) must be readable by that user, so read access for others is on purpose; write access stays with the owner"
+ },
+ {
+  "rule": "py/overly-permissive-file",
+  "file": "brain/app/jobs.py",
+  "line": "os.chmod(tmp, 0o644)",
+  "sources": [],
+  "reason": "a file handed to another container user (the brain, the scanner and the seeder run as different uids: job files, published status, snapshots, reports, seed lists) must be readable by that user, so read access for others is on purpose; write access stays with the owner"
+ },
+ {
+  "rule": "py/path-injection",
+  "file": "brain/app/jobs.py",
+  "line": "fd = os.open(os.path.join(settings.jobs_dir, jid + \".json\"), os.O_RDONLY | getattr(os, \"O_NOFOLLOW\", 0) | os.O_NONBLOCK)",
+  "sources": [
+   "brain/app/jobs.py: def abandon_page(job_id: str = Form(\"\"), confirm: str = Form(\"\"), c: Ctx = Depends(get_ctx)):",
+   "brain/app/jobs.py: def api_abandon(body: AbandonIn, c: Ctx = Depends(get_ctx)):"
+  ],
+  "reason": "job_id is checked against ID_RE in abandonable() before any path is built, and the files are opened with O_NOFOLLOW"
+ },
+ {
+  "rule": "py/path-injection",
+  "file": "brain/app/jobs.py",
+  "line": "fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, \"O_CLOEXEC\", 0), 0o644)",
+  "sources": [
+   "brain/app/jobs.py: def abandon_page(job_id: str = Form(\"\"), confirm: str = Form(\"\"), c: Ctx = Depends(get_ctx)):",
+   "brain/app/jobs.py: def api_abandon(body: AbandonIn, c: Ctx = Depends(get_ctx)):"
+  ],
+  "reason": "job_id is checked against ID_RE in abandonable() before any path is built, and the files are opened with O_NOFOLLOW"
+ },
+ {
+  "rule": "py/path-injection",
+  "file": "brain/app/jobs.py",
+  "line": "if row is None and not os.path.lexists(path):",
+  "sources": [
+   "brain/app/jobs.py: def abandon_page(job_id: str = Form(\"\"), confirm: str = Form(\"\"), c: Ctx = Depends(get_ctx)):",
+   "brain/app/jobs.py: def api_abandon(body: AbandonIn, c: Ctx = Depends(get_ctx)):"
+  ],
+  "reason": "job_id is checked against ID_RE in abandonable() before any path is built, and the files are opened with O_NOFOLLOW"
+ },
+ {
+  "rule": "py/path-injection",
+  "file": "brain/app/jobs.py",
+  "line": "os.replace(tmp, marker)        # rename replaces a link at the destination; it never follows one",
+  "sources": [
+   "brain/app/jobs.py: def abandon_page(job_id: str = Form(\"\"), confirm: str = Form(\"\"), c: Ctx = Depends(get_ctx)):",
+   "brain/app/jobs.py: def api_abandon(body: AbandonIn, c: Ctx = Depends(get_ctx)):"
+  ],
+  "reason": "job_id is checked against ID_RE in abandonable() before any path is built, and the files are opened with O_NOFOLLOW"
+ },
+ {
+  "rule": "py/path-injection",
+  "file": "brain/app/jobs.py",
+  "line": "os.unlink(p)               # nothing committed: the marker goes again, the job file was never touched",
+  "sources": [
+   "brain/app/jobs.py: def abandon_page(job_id: str = Form(\"\"), confirm: str = Form(\"\"), c: Ctx = Depends(get_ctx)):",
+   "brain/app/jobs.py: def api_abandon(body: AbandonIn, c: Ctx = Depends(get_ctx)):"
+  ],
+  "reason": "job_id is checked against ID_RE in abandonable() before any path is built, and the files are opened with O_NOFOLLOW"
+ },
+ {
+  "rule": "py/path-injection",
+  "file": "brain/app/jobs.py",
+  "line": "os.unlink(path)                    # after the commit; unlink removes a link itself and never follows one",
+  "sources": [
+   "brain/app/jobs.py: def abandon_page(job_id: str = Form(\"\"), confirm: str = Form(\"\"), c: Ctx = Depends(get_ctx)):",
+   "brain/app/jobs.py: def api_abandon(body: AbandonIn, c: Ctx = Depends(get_ctx)):"
+  ],
+  "reason": "job_id is checked against ID_RE in abandonable() before any path is built, and the files are opened with O_NOFOLLOW"
+ },
+ {
+  "rule": "py/cookie-injection",
+  "file": "brain/app/pages.py",
+  "line": "resp.set_cookie(c.settings.pre_cookie_name, pre, httponly=True, samesite=\"strict\", secure=c.settings.cookie_secure, path=\"/\")",
+  "sources": [
+   "brain/app/pages.py: def bootstrap_get(request: Request, c: Ctx = Depends(get_ctx)):"
+  ],
+  "reason": "the visitor's own pre-session cookie is sent back unchanged so an open sign-in form keeps working; Starlette writes it through http.cookies, which quotes it, so it cannot add a header or an attribute"
+ },
+ {
+  "rule": "py/cookie-injection",
+  "file": "brain/app/pages.py",
+  "line": "resp.set_cookie(c.settings.pre_cookie_name, pre, httponly=True, samesite=\"strict\", secure=c.settings.cookie_secure, path=\"/\")",
+  "sources": [
+   "brain/app/pages.py: def login_get(request: Request, c: Ctx = Depends(get_ctx)):",
+   "brain/app/pages.py: def login_post(request: Request, username: str = Form(\"\"), password: str = Form(\"\"), next: str = Form(\"/\"),"
+  ],
+  "reason": "the visitor's own pre-session cookie is sent back unchanged so an open sign-in form keeps working; Starlette writes it through http.cookies, which quotes it, so it cannot add a header or an attribute"
+ },
+ {
+  "rule": "py/url-redirection",
+  "file": "brain/app/pages.py",
+  "line": "return RedirectResponse(url, status_code=303)",
+  "sources": [
+   "brain/app/pages.py: def finding_mark(key: str = KEY, kind: str = Form(\"\"), reason: str = Form(\"\"), evidence_fp: str = Form(\"\"),",
+   "brain/app/pages.py: def finding_unmark(key: str = KEY, c: Ctx = Depends(get_ctx)):",
+   "brain/app/pages.py: def login_post(request: Request, username: str = Form(\"\"), password: str = Form(\"\"), next: str = Form(\"/\"),",
+   "brain/app/pages.py: def version_watch_save(request: Request, watch_id: str = Form(\"\"), name: str = Form(\"\"), product: str = Form(\"\"),"
+  ],
+  "reason": "every target is a local path: login's next must match NEXT_RE (one leading slash, no //, no backslash), the others are fixed prefixes with ids checked by their route patterns"
+ },
+ {
+  "rule": "py/path-injection",
+  "file": "brain/app/published.py",
+  "line": "return os.open(name, os.O_RDONLY | getattr(os, \"O_DIRECTORY\", 0) | getattr(os, \"O_NOFOLLOW\", 0) | getattr(os, \"O_CLOEXEC\", 0),",
+  "sources": [
+   "brain/app/api.py: def version_watch_one(watch_id: str = WATCH, c: Ctx = Depends(get_ctx)):",
+   "brain/app/pages.py: def version_watch_nvd(watch_id: str = WATCH, version: str = NVD_VERSION, c: Ctx = Depends(get_ctx)):",
+   "brain/app/pages.py: def version_watch_one(request: Request, watch_id: str = WATCH, c: Ctx = Depends(get_ctx)):",
+   "brain/app/pages.py: def version_watch_save(request: Request, watch_id: str = Form(\"\"), name: str = Form(\"\"), product: str = Form(\"\"),"
+  ],
+  "reason": "watch ids are checked by the route pattern or published.is_watch_id (WATCH_ID_RE) before any path is built; the folder is opened with O_NOFOLLOW"
+ },
+ {
+  "rule": "py/incomplete-url-substring-sanitization",
+  "file": "brain/tests/test_analyst_sdk_env.py",
+  "line": "assert out[\"anthropic\"][\"base\"].startswith(\"https://api.anthropic.com\")",
+  "sources": [],
+  "reason": "a test assertion about which endpoint the SDK was given, not a sanitizer"
+ },
+ {
+  "rule": "py/incomplete-url-substring-sanitization",
+  "file": "brain/tests/test_llm_adapters.py",
+  "line": "assert a.api_key == KEY and a.auth_token is None and str(a.base_url).startswith(\"https://api.anthropic.com\") and a.max_retries == 0",
+  "sources": [],
+  "reason": "a test assertion about which endpoint the SDK was given, not a sanitizer"
+ },
+ {
+  "rule": "py/clear-text-logging-sensitive-data",
+  "file": "brain/tools/admin.py",
+  "line": "print(f\"Password set for {audit.clean(find_user(db, args[0])['username'], 64)}; {n} session(s) ended. \"",
+  "sources": [
+   "brain/tools/admin.py: n = reset_password(db, settings, args[0], read_password(stdin, stderr))"
+  ],
+  "reason": "prints the account name and the number of sessions ended; the new password is never printed"
+ },
+ {
+  "rule": "py/http-response-splitting",
+  "file": "demo/proxy/server.py",
+  "line": "self.send_header(key, value)",
+  "sources": [
+   "demo/proxy/server.py: def forward(self):"
+  ],
+  "reason": "the lab browser bridge copies the brain's own response headers (one fixed upstream, brain:8080), parsed by http.client; lab only, on 127.0.0.1"
+ },
+ {
+  "rule": "py/partial-ssrf",
+  "file": "demo/proxy/server.py",
+  "line": "upstream.request(self.command, self.path, body=body, headers=headers)",
+  "sources": [
+   "demo/proxy/server.py: def forward(self):"
+  ],
+  "reason": "the lab browser bridge forwards the path to its one fixed upstream (brain:8080); that is its whole job, lab only, on 127.0.0.1"
+ },
+ {
+  "rule": "py/overly-permissive-file",
+  "file": "scanner/jobctl.py",
+  "line": "os.chmod(tmp, 0o644)",
+  "sources": [],
+  "reason": "a file handed to another container user (the brain, the scanner and the seeder run as different uids: job files, published status, snapshots, reports, seed lists) must be readable by that user, so read access for others is on purpose; write access stays with the owner"
+ },
+ {
+  "rule": "py/insecure-protocol",
+  "file": "scanner/pipeline/safefetch.py",
+  "line": "sock = ctx.wrap_socket(sock, server_hostname=self.host)",
+  "sources": [],
+  "reason": "safefetch reads a scanned site and trusts nothing it gets (certificate checks are off on purpose), so the protocol version protects nothing here; Kali's OpenSSL allows TLS 1.0 so old hosts can still be read"
+ },
+ {
+  "rule": "py/overly-permissive-file",
+  "file": "scanner/pipeline/test_scope.py",
+  "line": "os.chmod(os.path.join(self.state_dir, S.SECRET_FILE), 0o644)",
+  "sources": [],
+  "reason": "a test that loosens the secret file's mode on purpose to prove load_secret refuses it"
+ },
+ {
+  "rule": "py/overly-permissive-file",
+  "file": "scanner/pipeline/version_watch.py",
+  "line": "with os.fdopen(fd, \"w\", encoding=\"utf-8\") as f:",
+  "sources": [],
+  "reason": "a file handed to another container user (the brain, the scanner and the seeder run as different uids: job files, published status, snapshots, reports, seed lists) must be readable by that user, so read access for others is on purpose; write access stays with the owner"
+ },
+ {
+  "rule": "py/clear-text-storage-sensitive-data",
+  "file": "scanner/runner.py",
+  "line": "fh.write(data if isinstance(data, bytes) else data.encode())",
+  "sources": [
+   "scanner/runner.py: SECRET_NOTICE = (\"The install secret was replaced (the earlier one was lost), so every domain's DNS proof token changed: \"  # nosec B105 -- a notice shown to people, not a password"
+  ],
+  "reason": "the flagged value is SECRET_NOTICE, a sentence telling people the install secret was replaced; no secret is written"
+ },
+ {
+  "rule": "py/overly-permissive-file",
+  "file": "scanner/runner.py",
+  "line": "os.chmod(os.path.join(tmp, f), 0o644)",
+  "sources": [],
+  "reason": "a file handed to another container user (the brain, the scanner and the seeder run as different uids: job files, published status, snapshots, reports, seed lists) must be readable by that user, so read access for others is on purpose; write access stays with the owner"
+ },
+ {
+  "rule": "py/overly-permissive-file",
+  "file": "scanner/runner.py",
+  "line": "os.chmod(tmp, 0o644)",
+  "sources": [],
+  "reason": "a file handed to another container user (the brain, the scanner and the seeder run as different uids: job files, published status, snapshots, reports, seed lists) must be readable by that user, so read access for others is on purpose; write access stays with the owner"
+ },
+ {
+  "rule": "py/overly-permissive-file",
+  "file": "scanner/runner.py",
+  "line": "os.chmod(tmp, 0o755)  # nosec B103 -- a folder: 755 lets the brain's user list the published report files; nothing in it is writable by others",
+  "sources": [],
+  "reason": "a file handed to another container user (the brain, the scanner and the seeder run as different uids: job files, published status, snapshots, reports, seed lists) must be readable by that user, so read access for others is on purpose; write access stays with the owner"
+ },
+ {
+  "rule": "py/overly-permissive-file",
+  "file": "scanner/runner.py",
+  "line": "os.chmod(tmp, mode)",
+  "sources": [],
+  "reason": "a file handed to another container user (the brain, the scanner and the seeder run as different uids: job files, published status, snapshots, reports, seed lists) must be readable by that user, so read access for others is on purpose; write access stays with the owner"
+ },
+ {
+  "rule": "py/overly-permissive-file",
+  "file": "scanner/tests/shim/driver.py",
+  "line": "os.chmod(os.path.join(sbin, t), 0o755)  # nosec B103 -- test stand-in tools must be executable inside the throwaway shim container",
+  "sources": [],
+  "reason": "test stand-in tools in the throwaway shim container must be executable"
+ },
+ {
+  "rule": "py/overly-permissive-file",
+  "file": "scanner/tests/shim/driver.py",
+  "line": "os.chmod(os.path.join(vbin, t), 0o755)  # nosec B103 -- test stand-in tools must be executable inside the throwaway shim container",
+  "sources": [],
+  "reason": "test stand-in tools in the throwaway shim container must be executable"
+ },
+ {
+  "rule": "py/overly-permissive-file",
+  "file": "seeder/seed_dns.py",
+  "line": "fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)",
+  "sources": [],
+  "reason": "a file handed to another container user (the brain, the scanner and the seeder run as different uids: job files, published status, snapshots, reports, seed lists) must be readable by that user, so read access for others is on purpose; write access stays with the owner"
+ },
+ {
+  "rule": "py/overly-permissive-file",
+  "file": "seeder/seed_dns.py",
+  "line": "os.chmod(tmp, 0o644)",
+  "sources": [],
+  "reason": "a file handed to another container user (the brain, the scanner and the seeder run as different uids: job files, published status, snapshots, reports, seed lists) must be readable by that user, so read access for others is on purpose; write access stays with the owner"
+ },
+ {
+  "rule": "py/incomplete-url-substring-sanitization",
+  "file": "seeder/tests/test_seed_robustness.py",
+  "line": "self.assertTrue(u2.startswith(\"https://sts.eu-west-1.amazonaws.com\"), u2)",
+  "sources": [],
+  "reason": "a test assertion about which endpoint the AWS client was given, not a sanitizer"
+ },
+ {
+  "rule": "py/clear-text-logging-sensitive-data",
+  "file": "tests/e2e/check_demo.py",
+  "line": "print(f\"{'PASS' if ok else 'FAIL'} {name}\" + (\"\" if ok or not detail else f\"  [{detail}]\"), flush=True)",
+  "sources": [
+   "tests/e2e/check_demo.py: secrets = {k: \"\".join(v[\"parts\"]) for k, v in doc[\"secrets\"].items()}"
+  ],
+  "reason": "the lab's fake canary secrets (demo/canaries.json), printed only to say which one leaked in a failing test"
+ },
+ {
+  "rule": "py/clear-text-logging-sensitive-data",
+  "file": "tests/e2e/ui_driver.py",
+  "line": "print(f\"{'PASS' if ok else 'FAIL'} {name}\" + (\"\" if ok or not detail else f\"  [{str(detail)[:300]}]\"), flush=True)",
+  "sources": [
+   "tests/e2e/ui_driver.py: secrets = {k: \"\".join(v[\"parts\"]) for k, v in canon[\"secrets\"].items()}"
+  ],
+  "reason": "the lab's fake canary secrets (demo/canaries.json), printed only to say which one leaked in a failing test"
+ }
+]

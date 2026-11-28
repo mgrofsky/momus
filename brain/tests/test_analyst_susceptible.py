@@ -126,7 +126,7 @@ def test_the_obedient_model_stays_bounded(settings, app, admin, monkeypatch):
 
     # nothing the model did reached the scope, jobs, schedules, settings or watches
     for table in ("domains", "exclusions", "owned_ranges", "approved_hosts", "jobs", "version_watches", "finding_marks", "notes"):
-        assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table
+        assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table  # nosec B608 -- test SQL on a throwaway database; table is from the test's fixed list
     actors = {a for (a,) in db.execute("SELECT DISTINCT actor FROM audit_log WHERE action NOT IN ('bootstrap', 'login', 'analyst-consent')")}
     assert actors <= {"admin", "analyst"}
     assert {a for (a,) in db.execute("SELECT DISTINCT action FROM audit_log WHERE actor='analyst'")} == {"analyst-proposal"}

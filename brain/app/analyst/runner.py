@@ -86,7 +86,8 @@ def readiness(db, settings):
 def start(settings, db, kind, requested_by, trigger, question=None, address=None, provider=None, wait=False, store_prompts=None):
     """Claim the one run slot and start a run. Returns the agent run id. RunRefused with a fixed sentence when it
     cannot start. provider: tests pass one; otherwise the factory builds it from the settings (only here)."""
-    assert kind in ("brief", "chat")
+    if kind not in ("brief", "chat"):          # an explicit check, kept under python -O
+        raise AssertionError(kind)
     why = readiness(db, settings)
     if why:
         raise RunRefused(why)
@@ -352,7 +353,7 @@ def _fail(settings, run_id, outcome):
             if db is not None:
                 try:
                     db.close()
-                except Exception:
+                except Exception:  # nosec B110 -- best-effort close of a database handle while the run ends; the run's outcome is already recorded
                     pass
     print(f"analyst: run {run_id} could not be marked failed ({err}); the next run frees its slot after the time limit",
           flush=True)

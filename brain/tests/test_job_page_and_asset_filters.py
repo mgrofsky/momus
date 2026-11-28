@@ -108,7 +108,7 @@ def test_the_asset_page_has_what_left_the_list(admin, published):
     page = admin.get("/assets/target.demo.test").text
     for label in ("Page title", "Hosting", "Technology", "Certificate", "Ports", "Web server"):
         assert f"<dt>{label}</dt>" in page
-    assert "<dt>Ports</dt><dd>80/tcp </dd>" in page and "expires 2031-01-01" in page
+    assert "<dt>Ports</dt><dd>80/tcp </dd>" in page and 'expires <span class="nowrap">2031-01-01' in page
 
 
 def test_the_host_filter_matches_part_of_a_name(admin, published):

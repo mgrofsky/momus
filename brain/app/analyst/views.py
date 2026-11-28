@@ -117,4 +117,4 @@ def settings_info(c):
             "debug": s.analyst_debug and not s.lab, "debug_requested": s.analyst_debug, "memory_chars": s.analyst_memory_chars,
             "tokens_today": runner.tokens_today(c.db), "runs_today": c.db.execute(
                 "SELECT COUNT(*) AS n FROM agent_runs WHERE started_at >= ?", (runner.today_start(),)).fetchone()["n"],
-            "statement": consent.statement(s), "consent": consent.stored(c.db), "consent_current": consent.current(c.db, s)}
+            "statement": consent.statement(s), "statement_sha256": consent.statement_sha(s), "consent": consent.stored(c.db), "consent_current": consent.current(c.db, s)}

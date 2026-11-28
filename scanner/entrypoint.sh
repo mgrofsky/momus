@@ -165,7 +165,7 @@ log "egress firewall installed and verified (IPv4 ${#EXPECT4[@]} rules, IPv6 ${#
 # ---------------------------------------------------------------- 4. drop privileges and run the job runner
 # Clean environment: only the variables below reach the runner (and through it, nothing else reaches the tools).
 ENVV=(PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/scanner LANG=C.UTF-8
-      SCAN_ROOT=${SCAN_ROOT:-/var/lib/scan} SCAN_JOBS=${SCAN_JOBS:-/srv/jobs} SCAN_PUBLISHED=${SCAN_PUBLISHED:-/srv/published})
+      "SCAN_ROOT=${SCAN_ROOT:-/var/lib/scan}" "SCAN_JOBS=${SCAN_JOBS:-/srv/jobs}" "SCAN_PUBLISHED=${SCAN_PUBLISHED:-/srv/published}")
 for v in SCAN_LAB SCAN_LAB_CIDR SCAN_KEEP_SNAPSHOTS SCAN_POLL_SECONDS SCAN_EXIT_WHEN_IDLE SCAN_JOB_MAX_AGE_HOURS TZ; do
   [ -n "${!v:-}" ] && ENVV+=("$v=${!v}")
 done

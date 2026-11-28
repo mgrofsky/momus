@@ -10,7 +10,7 @@ from conftest import PASSWORD, Browser
 
 def entries(settings, action=None):
     conn = dbm.connect(settings.db_path)
-    q = "SELECT action, actor, target FROM audit_log" + (" WHERE action=?" if action else "")
+    q = "SELECT action, actor, target FROM audit_log" + (" WHERE action=?" if action else "")  # nosec B608 -- test SQL with a fixed optional clause; the value is bound
     rows = [tuple(r) for r in conn.execute(q, (action,) if action else ())]
     conn.close()
     return rows

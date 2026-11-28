@@ -39,7 +39,7 @@ on another install or for another domain. Each ownership entry records the key i
 the secret) it was checked under; an entry whose key id differs from the current one (the secret was lost and a new
 one created) returns to pending with a new token, and says so (token_reset).
 """
-import argparse, datetime as dt, hashlib, hmac, ipaddress, json, os, re, stat, subprocess, sys
+import argparse, datetime as dt, hashlib, hmac, ipaddress, json, os, re, stat, subprocess, sys  # nosec B404 -- runs dig with an argument list and no shell (see query())
 
 OWNERSHIP_RULE = "This project should only be run on systems the person running the project explicitly owns."
 OWNERSHIP_STATEMENT = "I own this domain and the systems it points to."
@@ -402,8 +402,8 @@ def record_for(apex, token):
 
 
 # ---------------------------------------------------------------- the install secret and derived tokens
-SECRET_FILE = "install_secret"
-TOKEN_RESET_SECRET = "install-secret-replaced"   # fixed reason code: the entry was checked under an earlier secret
+SECRET_FILE = "install_secret"  # nosec B105 -- the name of the secret's file, not a secret value
+TOKEN_RESET_SECRET = "install-secret-replaced"  # nosec B105 -- a fixed reason code, not a secret value; fixed reason code: the entry was checked under an earlier secret
 
 
 def default_state_dir(scope_dir=None):
@@ -537,7 +537,7 @@ def apply_proof(ent, outcome, detail, now, token):
 
 def _dig(args, timeout=20):
     try:
-        p = subprocess.run(["dig"] + args, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(["dig"] + args, capture_output=True, text=True, timeout=timeout)  # nosec B603 -- dig with an argument list from validated names; no shell
         return p.returncode, p.stdout
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""

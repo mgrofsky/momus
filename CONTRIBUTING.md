@@ -39,6 +39,14 @@ Run the suites one at a time. The three end-to-end scripts and the lab demo shar
 | AWS example | see "Checks" in [the AWS example](deploy/aws/README.md) | Static checks of the CloudFormation template, offline. |
 | Google Cloud example | `deploy/gcp/test_momus_host.sh` | Static checks of the script; a stand-in `gcloud` must record no call. |
 | Documentation | `python3 -B -m unittest discover -s tests/docs` | Every link, path, command, variable, and test name in the documentation exists; `docs/configuration.md` and `.env.example` name exactly the settings the code reads. |
+| Bandit | `tests/security/run_bandit.sh` | Static analysis of every Python file, in a throwaway container with no network. Accepted lines carry `# nosec BXXX -- reason` ([security checks](docs/security-checks.md)). |
+| CodeQL | `tests/security/run_codeql.sh` | CodeQL's `security-extended` queries on the Python and JavaScript code, with the pinned bundle (downloaded once, about 700 MB, to `~/.cache/momus-codeql`), no network while it runs. |
+| shellcheck | `tests/security/run_shellcheck.sh` | Every shell script, found by name and by its first line. |
+| hadolint | `tests/security/run_hadolint.sh` | Every Dockerfile, with `.hadolint.yaml`. |
+| actionlint | `tests/security/run_actionlint.sh` | The workflow files. |
+| ZAP baseline | `tests/security/run_zap.sh` | A passive ZAP scan of the lab brain, signed out and signed in, from a container on the brain's internal network only. Run it on its own. |
+| pip-audit | `tests/security/run_pip_audit.sh` | The pinned Python requirements against PyPI's advisories (uses the network). |
+| Image scan | `tests/security/run_image_scan.sh` | Grype on the brain, seeder, and scanner images, with the policy in [security checks](docs/security-checks.md) (uses the network for its database). |
 
 Every suite prints a summary line (`Ran N tests ... OK`, `N passed`, or `SUMMARY: N passed, 0 failed`). A change is ready when all of them pass and the tree holds no `__pycache__`, `.pyc`, or `.pytest_cache`.
 
@@ -55,7 +63,7 @@ Every suite prints a summary line (`Ran N tests ... OK`, `N passed`, or `SUMMARY
 
 ## Updating Python packages
 
-Dependabot updates the GitHub Actions and the base images (`.github/dependabot.yml`), not the Python packages. The requirements files are kept by hand, because the images install them with `--require-hashes --no-deps` and Dependabot changes one file and one package at a time without re-checking the whole set. To update a package:
+Dependabot updates the GitHub Actions and the base images (`.github/dependabot.yml`), not the Python packages. The requirements files are kept by hand, because the images install them with `--require-hashes --no-deps` and Dependabot changes one file and one package at a time without re-checking the whole set. `tests/security/run_pip_audit.sh` checks the pins for known vulnerabilities instead ([security checks](docs/security-checks.md)). To update a package:
 
 1. Choose the new exact version, and pin every package it requires, directly or through another package, exactly as well. With `--no-deps`, pip installs only what the file lists and checks nothing else.
 2. Give each pin the hashes the file header names: the CPython 3.13 Linux wheels for amd64 (x86_64) and arm64 (aarch64) from PyPI, or the single `py3-none-any` wheel. Keep the comment line above each pin that says why it is there.

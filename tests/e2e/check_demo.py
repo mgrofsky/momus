@@ -106,7 +106,7 @@ def canary_checks(a):
             db = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
             dump = []
             for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'"):
-                for row in db.execute(f'SELECT * FROM "{t}"'):
+                for row in db.execute(f'SELECT * FROM "{t}"'):  # nosec B608 -- reads every table of the lab's throwaway database; names come from sqlite_master
                     dump.append(repr(row))
             db.close()
             sinks.append((f"snapshot {f} (every row)", "\n".join(dump)))

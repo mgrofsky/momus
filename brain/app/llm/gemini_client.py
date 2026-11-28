@@ -75,7 +75,7 @@ class GeminiProvider(Provider):
         try:
             import httpx2
             out.append(httpx2.HTTPError)
-        except Exception:
+        except Exception:  # nosec B110 -- an optional import: without httpx2 there is simply one error type fewer to map
             pass
         return tuple(out)
 

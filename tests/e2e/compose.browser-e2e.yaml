@@ -8,9 +8,15 @@ services:
 
   # Vulnerability lookups on, so their pages can be driven. The lab brain has no route off the machine: a lookup
   # fails ("NVD could not be reached"), and run_browser.sh fills one answer from a recorded fixture (nvd_seed.py).
+  # NVD's host name is pinned to 192.0.2.1 (TEST-NET-1, a documentation address that is never routed), so the lookup
+  # never asks Docker's resolver, which forwards unknown names from the host even on an internal network: without
+  # this line a Linux engine could send a real DNS question for services.nvd.nist.gov. Test-only, never in a
+  # runtime or lab file; run_browser.sh checks the name resolves to exactly this address and that nothing answers.
   brain:
     environment:
       MOMUS_NVD_LOOKUPS: "1"
+    extra_hosts:
+      - "services.nvd.nist.gov:192.0.2.1"
 
   browser:
     build:

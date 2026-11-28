@@ -58,7 +58,7 @@
 {% else %}
 {% if analyst.consent %}<p class="rule">The provider, its region or the metadata-only setting changed since the last confirmation ({{ analyst.consent.by }}, <span class="nowrap">{{ analyst.consent.at|t }}</span>). Confirm again before the analyst can run.</p>{% endif %}
 <form method="post" action="/settings/analyst/consent">
-  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="statement_sha256" value="{{ analyst.statement_sha256 }}">
   <label class="check"><input type="checkbox" name="confirm" value="yes" required> I have read the statement above and agree that this is sent to this provider.</label>
   <button>Confirm</button>
 </form>

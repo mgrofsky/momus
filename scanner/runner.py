@@ -65,7 +65,7 @@ import shutil
 import signal
 import sqlite3
 import stat
-import subprocess
+import subprocess  # nosec B404 -- the runner starts the scan tools with argument lists and no shell; each call is reviewed where it is made
 import sys
 import time
 import traceback
@@ -666,7 +666,7 @@ def sha256_file(path):
 
 # ---------------------------------------------------------------- the runner
 TOOL_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-SECRET_NOTICE = ("The install secret was replaced (the earlier one was lost), so every domain's DNS proof token changed: "
+SECRET_NOTICE = ("The install secret was replaced (the earlier one was lost), so every domain's DNS proof token changed: "  # nosec B105 -- a notice shown to people, not a password
                  "each affected domain is pending until its new TXT record is published and checked.")
 
 
@@ -743,7 +743,8 @@ class Runner:
         phase_changed = "phase" in kw and kw["phase"] != st.get("phase")
         st.update(kw)
         st["updated_at"] = iso()
-        assert st.get("state") in STATES
+        if st.get("state") not in STATES:          # an explicit check, kept under python -O
+            raise AssertionError(st.get("state"))
         prog = st.get("progress")
         if isinstance(prog, dict):   # the lanes follow the runner's phase, and no lane stays open once the job is final
             t = now()
@@ -1004,7 +1005,7 @@ class Runner:
     def env(self, job, extra=None):
         """The clean environment every pipeline step gets: no proxy variables, nothing inherited."""
         e = {"PATH": self.tool_path, "HOME": os.environ.get("HOME", "/home/scanner"),
-             "LANG": "C.UTF-8", "TMPDIR": "/tmp", "SCAN_ROOT": self.root, "SCAN_EVIDENCE": job["scope"]["evidence"],
+             "LANG": "C.UTF-8", "TMPDIR": "/tmp", "SCAN_ROOT": self.root, "SCAN_EVIDENCE": job["scope"]["evidence"],  # nosec B108 -- TMPDIR for the scan tools inside the scanner container, whose /tmp is its own tmpfs
              # the seeder's volume, read-only here (recon phase 1 reads seed_hosts.txt from it as untrusted input)
              "SCAN_SEED_DIR": os.environ.get("SCAN_SEED_DIR", "/srv/seed")}
         if "lab" in job:
@@ -1020,7 +1021,7 @@ class Runner:
         logp = os.path.join(self.root, "runs", job["id"], f"runner-{logname}.log")
         os.makedirs(os.path.dirname(logp), exist_ok=True)
         with open(logp, "ab") as lf:
-            self.child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT,
+            self.child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT,  # nosec B603 -- argv is a list the runner builds from fixed tool commands and validated scope files; no shell
                                           env=self.env(job, extra_env), cwd=cwd or self.root, start_new_session=True)
             self._log_at = time.monotonic()
             while True:
@@ -1172,7 +1173,7 @@ class Runner:
                     shutil.copyfile(p, os.path.join(tmp, f))
                     os.chmod(os.path.join(tmp, f), 0o644)
                     n += 1
-        os.chmod(tmp, 0o755)
+        os.chmod(tmp, 0o755)  # nosec B103 -- a folder: 755 lets the brain's user list the published report files; nothing in it is writable by others
         final = os.path.join(dst_base, run_id)
         if os.path.isdir(final):
             old = os.path.join(dst_base, f".{run_id}.old-{os.getpid()}")
@@ -1584,7 +1585,7 @@ def tool_versions():
     pk = ["nmap", "subfinder", "assetfinder", "dnsx", "dnsrecon", "httpx-toolkit", "whatweb", "wafw00f", "sslscan",
           "nuclei", "dnsutils", "curl", "python3", "iptables"]
     try:
-        p = subprocess.run(["dpkg-query", "-W", "-f", "${Package}\t${Version}\n", *pk], capture_output=True, text=True, timeout=20)
+        p = subprocess.run(["dpkg-query", "-W", "-f", "${Package}\t${Version}\n", *pk], capture_output=True, text=True, timeout=20)  # nosec B603, B607 -- dpkg-query from the scanner image's own PATH, fixed arguments and package names; no shell
         return {a: b for a, b in (l.split("\t", 1) for l in p.stdout.splitlines() if "\t" in l)}
     except (OSError, subprocess.TimeoutExpired):
         return {}

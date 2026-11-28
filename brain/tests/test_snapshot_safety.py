@@ -60,7 +60,7 @@ def assert_refused(admin, settings, kind="refused"):
 
 def test_recursive_view_named_as_a_table_the_brain_reads_is_refused(admin, published, settings):
     tamper(published, "DROP TABLE findings",
-           f"CREATE VIEW findings AS SELECT x AS finding_key, 'h' AS hostname, 'a' AS apex, 'nuclei' AS source, 'c' AS check_id, "
+           f"CREATE VIEW findings AS SELECT x AS finding_key, 'h' AS hostname, 'a' AS apex, 'nuclei' AS source, 'c' AS check_id, "  # nosec B608 -- builds a hostile view on a throwaway snapshot, on purpose
            f"80 AS port, 't' AS title, 'high' AS severity, '' AS cve_ids, 'full-1' AS first_seen_run, 'full-2' AS last_seen_run, "
            f"'open' AS status, NULL AS fixed_run FROM ({ENDLESS})")
     assert_refused(admin, settings)
@@ -80,7 +80,7 @@ def test_virtual_table_is_refused(admin, published, settings):
 
 
 def test_view_mislabelled_as_a_table_in_sqlite_master_is_refused(admin, published, settings):
-    tamper(published, "DROP TABLE runs", f"CREATE VIEW runs AS SELECT x AS seq, 'r' AS run_id, '' AS started, '' AS finished FROM ({ENDLESS})")
+    tamper(published, "DROP TABLE runs", f"CREATE VIEW runs AS SELECT x AS seq, 'r' AS run_id, '' AS started, '' AS finished FROM ({ENDLESS})")  # nosec B608 -- builds a hostile view on a throwaway snapshot, on purpose
     tamper(published, "UPDATE sqlite_master SET type='table' WHERE name='runs'", writable_schema=True)
     # SQLite itself rejects a schema row whose type does not match its statement, so this is refused as unreadable
     assert_refused(admin, settings, "unreadable")

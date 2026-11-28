@@ -1,0 +1,12 @@
+# Accepted image findings for tests/security/run_image_scan.sh: one per line,
+#   VULN-ID  image  package  YYYY-MM-DD  reason
+# image is brain, seeder, scanner or * (all three). The date is when the entry must be reviewed again: the check fails
+# after it. Only findings over the bar need an entry (brain and seeder: HIGH or CRITICAL with a fix; scanner: CRITICAL
+# with a fix). Who reviews and when: docs/security-checks.md.
+
+# Scanner image (Kali rolling). These are in Go modules compiled into the tool binaries Kali packages (nuclei, subfinder,
+# dnsx, httpx-toolkit, assetfinder). Momus installs those packages as Kali builds them and does not rebuild them: the
+# fix arrives when Kali rebuilds a package and the scanner's base pin is moved (docs/base-image.md, at least monthly).
+GO-2026-6612  scanner  golang.org/x/net  2026-12-31  a flaw in Go's HTTP/2 server; the tools only make client requests and the scanner serves nothing (no listening port, no published port)
+GO-2026-6612  scanner  stdlib  2026-12-31  a flaw in Go's HTTP/2 server; the tools only make client requests and the scanner serves nothing (no listening port, no published port)
+GO-2026-6888  scanner  github.com/andybalholm/brotli  2026-12-31  a crafted brotli response from a server a tool contacts (a scanned host, or a public source subfinder queries) can make that tool allocate a lot of memory: denial of service of that scan step, not code execution; the scanner container has no memory limit, so the host's memory is what bounds it

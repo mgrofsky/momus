@@ -16,10 +16,11 @@
   <dt>Hosting</dt><dd>{{ pr.hosting or "-" }}{% if pr.cdn %} · {{ pr.cdn }}{% endif %}</dd>
   <dt>WAF</dt><dd>{{ a.waf or "-" }}</dd>
   <dt>Technology</dt><dd>{{ a.tech|join(", ") or "-" }}</dd>
-  <dt>Certificate</dt><dd>{{ pr.cert_issuer or "-" }}{% if a.cert_expiry %}, expires {{ a.cert_expiry }}{% endif %}</dd>
+  <dt>Certificate</dt><dd>{{ pr.cert_issuer or "-" }}{% if a.cert_expiry %}, expires <span class="nowrap">{{ a.cert_expiry|t }}</span>{% endif %}</dd>
   <dt>Ports</dt><dd>{% for p in d.ports %}{{ p.port }}/{{ p.proto }} {% else %}-{% endfor %}</dd>
   <dt>From run</dt><dd><code>{{ d.run_id }}</code></dd>
 </dl>
+{% set times = ("not_after",) %}
 {% set labels = {"asn": "ASN", "as_name": "AS name", "cdn": "CDN", "waf": "WAF", "os": "OS", "cms": "CMS", "tls_min": "TLS min",
   "tls_max": "TLS max", "cert_issuer": "Certificate issuer", "cert_expiry": "Certificate expiry", "eol_count": "EOL count",
   "eol": "EOL", "eol_date": "EOL date", "rtype": "Type", "ttl": "TTL", "url": "URL", "final_url": "Final URL", "ip": "Address",
@@ -27,7 +28,7 @@
 {# A detail page holds the full value: the long columns (`wide`) wrap inside their cell; the others are short values
    and identifiers, which stay on one line. #}
 {% macro table(rows, cols, wide=()) %}{% if rows %}<div class="scroll"><table><thead><tr>{% for c in cols %}<th>{{ labels.get(c, c|replace("_"," ")|capitalize) }}</th>{% endfor %}</tr></thead><tbody>
-{% for r in rows %}<tr>{% for c in cols %}<td class="{{ 'wrap' if c in wide else 'nowrap' }}">{{ r[c]|n }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>{% else %}<p class="note">None recorded.</p>{% endif %}{% endmacro %}
+{% for r in rows %}<tr>{% for c in cols %}<td class="{{ 'wrap' if c in wide else 'nowrap' }}">{% if c in times and r[c] %}{{ r[c]|t }}{% else %}{{ r[c]|n }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>{% else %}<p class="note">None recorded.</p>{% endif %}{% endmacro %}
 {% set detail = true %}
 <h2>Findings</h2>
 {% if d.findings %}<div class="scroll"><table><thead><tr><th>Band</th><th class="num">Score</th><th>Finding</th><th>Host</th><th>Source</th><th>Status</th><th>Verdict</th></tr></thead><tbody>
