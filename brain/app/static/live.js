@@ -1,4 +1,4 @@
-/* The live run view's figures (the job page). On load and after each refresh of the lanes that changed something
+/* The live run view's figures (the job page) and the activity strip (every signed-in page). On load and after each refresh of the lanes that changed something
    (htmx:afterSwap, in the same task as the swap, so no frame ever shows a slot without its figure; an unchanged poll is
    answered 204 and swaps nothing) it reads every lane's state and kind from data- attributes and draws one small figure
    per lane as inline SVG: a hooded scout who waits, works at the
@@ -12,7 +12,13 @@
    once this script has marked <html> with live-figs, so without scripts there is no empty box. A running lane's time
    and the now panel's "elapsed" are ticked here once a second from the seconds the server rendered (data-elapsed,
    data-now-elapsed): the poll's hash leaves the clock out, and the server's text is the value at load for a reader
-   without scripts. */
+   without scripts.
+   The activity strip (every signed-in page, base.html) is drawn here too, by the same code: its figure (one small scout
+   in the pose the server named, in the strip's own slot, which is not part of the refreshed element), its status
+   sentence (set only when the words change), and its ticking elapsed time. When the strip's job ends, or the strip
+   moves on to another job, and that job was a scan, a page that refreshes its own data (the strip's data-refresh is
+   "auto": Overview, Findings, Assets, Domains) fetches itself once with htmx and swaps in its new <main>; never twice
+   for one job, and not while keyboard focus is in a field inside <main> (the strip then shows its Reload link). */
 (() => {
   'use strict';
 
@@ -35,6 +41,10 @@
   let final = true;
   let times = [];        // [node, seconds at the last refresh, performance.now() then] for each ticking time
   let nowTime = null;    // the now panel's detail: [text without the time, seconds, performance.now() then]
+  let stripFigs = [];    // the activity strip's figure (one, or none)
+  let stripTimes = [];   // the strip's ticking elapsed time, as in times
+  let shown = null;      // the job the strip showed last: { id, scan }
+  const refreshed = new Set();   // jobs whose end has refreshed this page's data
 
   const reduced = () => saved || Boolean(media && media.matches);
 
@@ -178,13 +188,14 @@
   }
 
   // ---- the clock
-  const moving = () => !final && !reduced() && !document.hidden && figures.some((f) => f.state === 'running' || f.state === 'waiting');
+  const acting = (f) => f.state === 'running' || f.state === 'waiting';
+  const moving = () => !reduced() && !document.hidden && ((!final && figures.some(acting)) || stripFigs.some(acting));
 
   function tick(now) {
     frame = 0;
     if (!moving()) return;
     const t = now / 1000;
-    for (const f of figures) pose(f, t);
+    for (const f of figures.concat(stripFigs)) pose(f, t);
     for (const p of packets) posePackets(p, t);
     frame = requestAnimationFrame(tick);
   }
@@ -197,7 +208,7 @@
     if (moving()) {
       frame = requestAnimationFrame(tick);
     } else {
-      for (const f of figures) pose(f, null);
+      for (const f of figures.concat(stripFigs)) pose(f, null);
       for (const p of packets) posePackets(p, null);
     }
   }
@@ -220,7 +231,7 @@
 
   function tickTimes() {
     const at = performance.now();
-    for (const [node, s, t0] of times) {
+    for (const [node, s, t0] of times.concat(stripTimes)) {
       const text = words(s + Math.floor((at - t0) / 1000));
       if (node.textContent !== text) node.textContent = text;
     }
@@ -318,13 +329,74 @@
     if (media && media.addEventListener) media.addEventListener('change', () => { sync(); clock(); });
   }
 
+  // ---- the activity strip
+  function refreshData(bar) {
+    const main = document.getElementById('main-content');
+    if (bar.getAttribute('data-refresh') !== 'auto' || !main || !window.htmx) return;
+    const a = document.activeElement;
+    if (a && main.contains(a) && a.matches('input, textarea, select, [contenteditable]')) {
+      bar.setAttribute('data-refresh', 'link');      // someone may be typing: offer the link instead
+      return;
+    }
+    window.htmx.ajax('GET', location.pathname + location.search, { target: '#main-content', select: '#main-content', swap: 'outerHTML' });
+  }
+
+  function drawStrip() {
+    const bar = document.getElementById('activity');
+    const part = document.getElementById('activity-live');
+    if (!bar || !part) return;
+    const at = performance.now();
+    const id = part.getAttribute('data-job') || '';
+    const slot = bar.querySelector('.activity-fig');
+    const kind = part.getAttribute('data-kind');
+    const stance = part.getAttribute('data-pose');
+    stripFigs = [];
+    if (slot && id && KINDS.includes(kind) && STATES.includes(stance)) {
+      const f = build(kind, stance, 0);
+      slot.replaceChildren(f.svg);
+      stripFigs.push(f);
+    } else if (slot) {
+      slot.replaceChildren();
+    }
+    const status = document.getElementById('activity-status');
+    const text = id ? part.getAttribute('data-status') || '' : '';
+    if (status && status.textContent !== text) status.textContent = text;   // changes only when the words do
+    stripTimes = [];
+    for (const node of part.querySelectorAll('.activity-elapsed')) {
+      const s = seconds(node.getAttribute('data-elapsed'));
+      if (s !== null) stripTimes.push([node, s, at]);
+    }
+    // the job shown before has ended (or the strip moved on to another job): a scan's end refreshes the page's data once
+    const ended = part.getAttribute('data-ended') === 'yes';
+    if (shown && shown.scan && id && (id !== shown.id || ended) && !refreshed.has(shown.id)) {
+      refreshed.add(shown.id);
+      refreshData(bar);
+    }
+    if (id) shown = { id, scan: part.getAttribute('data-scan') === 'yes' };
+    tickTimes();
+    const t = moving() ? at / 1000 : null;
+    for (const f of stripFigs) pose(f, t);
+    clock();
+  }
+
   function start() {
     document.documentElement.classList.add('live-figs');        // the slots take their fixed size from here on
     bindButton();
     draw();
-    // the lanes are the page's only refreshed part; afterSwap runs right after the swap, before the browser paints
-    document.body.addEventListener('htmx:afterSwap', (e) => { if (e.target && e.target.id === 'job-live') draw(); });
+    drawStrip();
+    // afterSwap runs right after the swap, before the browser paints
+    document.body.addEventListener('htmx:afterSwap', (e) => {
+      const id = e.target && e.target.id;
+      if (id === 'job-live') draw();
+      else if (id === 'activity-live') drawStrip();
+    });
     document.addEventListener('visibilitychange', clock);
+    if (media && media.addEventListener) media.addEventListener('change', clock);
+    window.addEventListener('storage', (e) => {      // the choice made on a job page in another tab
+      if (e.key !== KEY) return;
+      saved = e.newValue === '1';
+      clock();
+    });
     window.setInterval(tickTimes, 1000);
   }
 

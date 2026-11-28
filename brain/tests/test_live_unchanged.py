@@ -24,8 +24,9 @@ HX = {"HX-Request": "true"}
 
 
 def tag(text):
-    """The hash in the fragment's hx-headers attribute (None when there is none)."""
-    m = ATTR.findall(text)
+    """The hash in the fragment's hx-headers attribute (None when there is none). The activity strip's own refreshed
+    part, on every signed-in page, is left out (test_activity_strip.py covers it)."""
+    m = ATTR.findall(re.sub(r'<div id="activity-live"[^>]*>', "", text))
     assert len(m) <= 1, m
     return m[0] if m else None
 

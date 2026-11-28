@@ -63,6 +63,7 @@ What the design stops, and the test that shows it:
 - Reports download as attachments, streamed in chunks, under a sandboxing content security policy. Test: `brain/tests/test_bounded_reads.py::test_a_very_large_report_is_streamed_in_chunks`.
 - Links are built only from values that fully match strict patterns. Test: `brain/tests/test_small_items.py::test_links_are_built_only_from_strict_values`.
 - The live progress in a status file is read strictly: phase keys, states, tools and skip reasons from fixed lists, times by pattern, integers clamped, at most 40 lanes and 200 domains, and a domain is shown only when the brain's own scope lists it, under the brain's own copy of its name. Tests: `brain/tests/test_live_progress.py::test_wrong_types_unknown_keys_and_markup_at_every_level`, `brain/tests/test_live_progress.py::test_ten_thousand_entries_and_deep_nesting`.
+- The activity strip on every signed-in page shows a job's type, state, phase, and tool only through fixed tables, the run's totals as numbers, and the job id; it names no host or domain. Test: `brain/tests/test_activity_strip.py::test_hostile_status_values_never_reach_the_strip`.
 
 What it can still do:
 
@@ -95,6 +96,7 @@ What the design stops, and the test that shows it:
 - The sign-in and first-account posts must state a `Content-Length` of at most 16 KiB before the body is read. Test: `brain/tests/test_signin_limits.py::test_public_posts_without_a_small_content_length_are_refused_before_the_body_is_read`.
 - The first-account token is random, stored only as a hash, and works once; the set-up page closes once an account exists. Test: `brain/tests/test_auth.py::test_bootstrap_token_works_once`.
 - A redirect after sign-in stays on the site. Test: `brain/tests/test_auth.py::test_open_redirect_refused`.
+- The background refreshes of pages (the live parts and the activity strip) do not extend a session, and once a session has ended they move the whole page to the sign-in page instead of showing it inside a part. Tests: `brain/tests/test_activity_strip.py::test_the_poll_does_not_keep_a_session_alive`, `brain/tests/test_activity_strip.py::test_an_ended_session_ends_every_live_part_in_a_move_to_sign_in`.
 - Session cookies are `HttpOnly` and `SameSite=Strict`. Test: `brain/tests/test_auth.py::test_session_cookie_flags`.
 - Only a hash of the session token is stored. Test: `brain/tests/test_auth.py::test_session_token_stored_hashed`.
 - A session ends after a period without requests and after a fixed lifetime. Tests: `brain/tests/test_auth.py::test_idle_timeout`, `brain/tests/test_auth.py::test_absolute_timeout`.

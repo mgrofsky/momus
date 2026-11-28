@@ -145,6 +145,12 @@ with `MOMUS_TRUSTED_PROXY=172.30.81.10`. The proxy then reaches the brain at `br
 
 Put the UI behind a network control as well (a VPN, or an allow-list at the proxy or a firewall), not on the open internet.
 
+## Watching a job
+
+While a job is written, queued, or running, every signed-in page shows an activity strip below the top bar: the job type, its phase in words and the tool running, the run's host counts so far, the elapsed time, one sentence on when the pages' data changes, and a link to the job's page, where the live run view lists every phase. Overview, Findings, Assets, and Domains show only the published snapshot, which an inventory, full run, or recheck publishes at its "Publish the snapshot" step near its end (an inventory adds hosts but no findings; version-watch, DNS proof, retention, and template jobs change none of the four). When the strip's scan job ends, those four pages fetch their data once without a reload; other pages, where you may be typing, offer a Reload link instead.
+
+The strip refreshes itself every 4 seconds while a job is active. With no job active, a settled signed-in page sends one request to `/activity/live` every 20 seconds while its tab is visible, answered `204 No Content` until a job starts. These background requests, like the other live parts of pages, do not keep a session alive: a page left open is signed out after the idle timeout and moves itself to the sign-in page at its next request.
+
 ## When a scan finds nothing
 
 Check these, in order:

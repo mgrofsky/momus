@@ -285,7 +285,7 @@ def test_scope_live_is_refused_without_a_session(app, settings):
         assert "scope-domains-live" not in r.text
 
 
-def test_settled_scope_page_makes_no_background_requests(admin, settings):
+def test_settled_scope_page_domains_part_does_not_poll(admin, settings):
     add_domain(admin)
     finish_all(settings)
     write_scope_status(settings, "verified")

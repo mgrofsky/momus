@@ -38,7 +38,7 @@ NOT_FROM_PROXY = ("brain: WARNING: a request carried X-Forwarded-For, but the he
 _not_from_proxy_logged = False
 FINDING_KEY_RE = re.compile(r"[0-9a-f]{8,64}")
 CONTENT_LENGTH_RE = re.compile(r"[0-9]{1,7}")        # always used with fullmatch
-NO_TOUCH_PATHS = ("/runs/live", "/analyst/live", "/scope/live")
+NO_TOUCH_PATHS = ("/runs/live", "/analyst/live", "/scope/live", "/activity/live")
 NO_TOUCH_RE = re.compile(r"/runs/[a-z0-9][a-z0-9-]{0,62}[a-z0-9]/live")   # a job page's live lanes (polled every 2 s)
 STATIC_PREFIX = "/static/"
 SAFE_METHODS = ("GET", "HEAD")
@@ -244,7 +244,8 @@ def create_app(settings: Settings, start_background=True):
                 conn = dbm.connect(settings.db_path)
                 request.state.db = conn
                 cookie = request.cookies.get(settings.cookie_name)
-                # background polling (the Runs page's live table) must not keep a session alive past its idle timeout
+                # background polling (the live parts of pages and the activity strip) must not keep a session alive past
+                # its idle timeout
                 touch = path not in NO_TOUCH_PATHS and not NO_TOUCH_RE.fullmatch(path)
                 request.state.session = auth.load_session(conn, settings, cookie, touch=touch) if cookie else None
             if not public and request.state.session is None:

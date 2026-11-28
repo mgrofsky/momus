@@ -293,6 +293,26 @@ details[open]:not(.mobile-menu) > summary { margin-bottom:var(--sp-s); }
 .diagram img { display:block; width:100%; max-width:100%; height:auto; border:1px solid var(--line); border-radius:var(--radius-card); }
 .diagram figcaption { margin-top:var(--sp-xs); }
 
+/* ---------------------------------------------------------------- activity strip (every signed-in page, base.html)
+   Below the top bar, only while a job is active (its refreshed part names a job: data-job). Idle, every part of it is
+   empty and it takes no room. One line on desktop and three on narrow screens, each of a fixed height, so a refresh never
+   moves the page below it; text that does not fit ends in an ellipsis. */
+.activity-status { margin:0; }
+.activity-fig { display:none; }
+.activity-live { display:contents; }
+.activity:has(> .activity-live[data-job]) { display:flex; align-items:center; gap:var(--sp-s); height:32px; padding:0 var(--gutter);
+  overflow:hidden; border-bottom:1px solid var(--line); background:var(--panel-soft); font-size:var(--fs-small); white-space:nowrap; }
+.live-figs .activity:has(> .activity-live[data-job]) .activity-fig { display:block; flex:none; width:24px; height:24px; }
+.activity-fig .fig { display:block; width:24px; height:24px; }
+.activity-status { flex:none; font-weight:var(--fw-strong); }
+.activity-details { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; color:var(--muted); }
+.activity-elapsed { font-variant-numeric:tabular-nums; }
+.activity-details > span + span::before { content:" · "; }    /* between the counts, the time and the sentence */
+.activity-open { flex:none; }
+.activity .when-auto { display:none; }
+.live-figs .activity[data-refresh="auto"] .when-auto { display:inline; }
+.live-figs .activity[data-refresh="auto"] .when-manual { display:none; }
+
 /* ---------------------------------------------------------------- live run view (job page) */
 .now-panel { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-m) var(--sp-l); margin:0 0 var(--sp-m); padding:var(--sp-s) var(--sp-m);
   border:1px solid var(--line); border-radius:var(--radius-card); background:var(--panel-soft); }
@@ -368,6 +388,14 @@ html.sidebar-collapsed .sidebar-nav .nav-link[aria-current="page"]::before { pos
   .overview-layout { grid-template-columns:minmax(0,1fr); }
 }
 @media (max-width:760px) {
+  /* narrow: the status line, then the details wrapped on two lines (three lines in all, of a fixed height) */
+  .activity:has(> .activity-live[data-job]) { display:grid; grid-template-columns:auto minmax(0,1fr) auto; grid-template-rows:18px 36px;
+    column-gap:var(--sp-s); row-gap:0; align-content:center; height:64px; }
+  .live-figs .activity:has(> .activity-live[data-job]) .activity-fig { grid-row:1 / span 2; align-self:start; }
+  .activity-status { grid-column:2; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+  .activity-open { grid-column:3; grid-row:1; }
+  .activity-details { grid-column:2 / span 2; grid-row:2; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
+    line-clamp:2; white-space:normal; }
   .app-shell { display:block; }
   .app-sidebar { display:none; }
   .topbar { min-height:56px; justify-content:space-between; gap:var(--sp-m); }

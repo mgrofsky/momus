@@ -23,6 +23,9 @@ NVD_VERSION = Path(..., pattern=r"^[0-9][0-9.]{0,18}[0-9a-z]$")     # then app/n
 def _html(c: Ctx, name, nav=None, **kw):
     tpl = c.app.state.env.get_template(name)
     from .jobs import lab_disagreement
+    if c.user and not name.startswith("partials/"):
+        # a whole page for a signed-in person: base.html calls this once to draw the activity strip
+        kw.setdefault("activity_strip", lambda: activity_strip(c))
     return tpl.render(user=c.user, csrf=(c.session or {}).get("csrf"), nav=nav, lab=c.lab, lab_cidr=c.settings.lab_cidr,
                       lab_warning=lab_disagreement(c.settings, c.scanner) if c.user else None, **kw)
 
@@ -45,6 +48,16 @@ def live_hash(c: Ctx, name, **kw):
     puts in its first copy (live_hash=...), so the first poll after a page load already answers 204."""
     html = _html(c, name, hashing=True, **kw)
     return hashlib.sha256(html.encode("utf-8")).hexdigest()[:16]
+
+
+ACTIVITY = "partials/activity.html"
+
+
+def activity_strip(c: Ctx):
+    """The activity strip as a page draws it: its view (services.activity; None when no job is active) and the hash of
+    its fragment, so the strip's first poll after a page load already answers 204."""
+    a = services.activity(c)
+    return {"a": a, "hash": live_hash(c, ACTIVITY, a=a)}
 
 
 def render_live(c: Ctx, name, **kw):
@@ -248,6 +261,11 @@ def register(app):
         d = services.runs(c, q.get("runs_page"), q.get("jobs_page"))
         return render(c, "runs.html", nav="runs", d=d, q=jobs.queue_info(c), f=flash(request),
                       live_hash=live_hash(c, "partials/jobs_table.html", d=d))
+
+    @app.get("/activity/live", response_class=HTMLResponse, include_in_schema=False)
+    def activity_live(request: Request, c: Ctx = Depends(get_ctx)):
+        """The activity strip's own refresh (every signed-in page). job: the job the strip showed (published.is_id)."""
+        return render_live(c, ACTIVITY, a=services.activity(c, request.query_params.get("job")))
 
     @app.get("/runs/live", response_class=HTMLResponse, include_in_schema=False)
     def runs_live(request: Request, c: Ctx = Depends(get_ctx)):

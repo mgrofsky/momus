@@ -4,7 +4,8 @@
 # (tests/browser/Dockerfile) that joins only the brain's internal network and opens http://brain:8080. Nothing is
 # published on the host. The driver (tests/browser/browser_driver.py) clicks and types through the first account,
 # the Scope page (a new domain's DNS proof record must appear without a reload), an inventory, its approval, a full
-# run, the assets, a finding's evidence and sign-out, then visits every page at desktop and narrow widths in light
+# run (with the activity strip watched on Overview, Findings and Scope while it runs and when it ends), the assets, a
+# finding's evidence and sign-out, then visits every page at desktop and narrow widths in light
 # and dark, checking for script errors, failed requests, content-security-policy violations, sideways scrolling,
 # the heading and the menu, and (on Assets, Scope and Runs) the design system: type scale, control sizes, sticky
 # table headers, identifiers on one line, and text contrast. With MOMUS_NVD_LOOKUPS=1 in the lab brain it then drives

@@ -170,3 +170,100 @@ def view(j, scope_names, now=None):
             "now": now_panel(j, lanes, current, now),
             "domains": domains, "domains_unlisted": len(published) - len(domains),
             "domains_omitted": bool(prog.get("domains_omitted"))}
+
+
+# ---------------------------------------------------------------- the activity strip (every signed-in page)
+# What a job of each type is called on the strip. The status file's type is free text from the scanner: anything not
+# in this table is shown as "Job".
+TYPE_WORDS = {"inventory": "Inventory", "full": "Full run", "recheck": "Recheck", "version-watch": "Version watch",
+              "scope-sync": "DNS proof check", "retention": "Retention clean-up", "update-templates": "Template update"}
+SCAN_TYPES = ("inventory", "full", "recheck")          # the job types that publish a snapshot (scanner job_scan)
+ENDED_STATES = ("done", "failed", "rejected", "interrupted", "abandoned")
+
+# One sentence on when the data on the pages changes, by job type (scanner/runner.py: Overview, Findings, Assets and
+# Domains read only the published snapshot, which job_scan publishes at its "snapshot" phase).
+NOTE_SCAN = "Results here are from the last scan until this run publishes its own."
+NOTE_INVENTORY = "An inventory adds no findings; its hosts reach Assets and Scope when it publishes."
+NOTE_NO_APPROVAL = "No approved inventory, so it runs as an inventory and adds no findings."
+NOTE_PUBLISHED = "Its results are published; reload a page to see them."
+NOTE_PUBLISHED_AUTO = "Its results are published; this page refreshes when it ends."
+NOTE_ENDED = "Its results are published."
+NOTE_ENDED_AUTO = "The data below was refreshed to include its results."
+NOTE_ENDED_NOTHING = "It published no new results."
+NOTE_ENDED_OTHER = "Its job page shows what ran."
+NOTE_OTHER = {
+    "version-watch": "It updates Version watch; findings and assets do not change.",
+    "scope-sync": "It checks DNS proof for Scope; findings and assets do not change.",
+    "retention": "It removes old data; the current findings and assets stay as they are.",
+    "update-templates": "It downloads templates; findings and assets do not change.",
+}
+NOTE_UNKNOWN = "Findings and assets change only when a scan publishes its snapshot."
+
+
+def strip_counts(c):
+    """The run's counters so far, short: '41 hosts found, 30 resolved, 9 answering, burst 3 of 8' (zeros left out)."""
+    hosts = [(c[k], w) for k, w in (("hosts_found", "found"), ("hosts_resolved", "resolved"), ("hosts_answering", "answering")) if c.get(k)]
+    out = [f"{n} host{'' if n == 1 else 's'} {w}" if i == 0 else f"{n} {w}" for i, (n, w) in enumerate(hosts)]
+    for done, total, word in (("bursts_done", "bursts_total", "burst"), ("passes_done", "passes_total", "pass")):
+        if c.get(total):
+            out.append(f"{word} {min(c.get(done, 0), c[total])} of {c[total]}")
+    return out
+
+
+def _strip_status(words_, state, current):
+    """The strip's status sentence (its status region): it changes only when the job state, the phase or the tool does."""
+    if state == "written":
+        return f"{words_} queued; the scanner has not picked it up yet."
+    if state == "queued":
+        return f"{words_} queued; waiting for the scanner to start it."
+    if state == "running":
+        if current is None:
+            return f"{words_} running, between phases."
+        tool = f", tool {current['tool']}" if current.get("tool") else ""
+        return f"{words_} running: {current['label']}{tool}."
+    if state == "abandoned":
+        return f"{words_} was marked abandoned."
+    if state in ENDED_STATES:
+        return f"{words_} ended: {state}."
+    return f"{words_}: state unknown."
+
+
+def activity(j, now=None):
+    """The activity strip for job j (services.job_record's dict): fixed words, numbers and the job id only. No host or
+    domain name is read: the lanes come from view() with an empty scope, and only the run's total counters are used.
+    note: the sentence on when the pages' data changes; note_auto: the same for a page that refreshes its own data when
+    the job ends (Overview, Findings, Assets, Domains), or None when it reads the same there."""
+    v = view(j, (), now)
+    jtype = j.get("type")
+    words_ = TYPE_WORDS.get(jtype, "Job")
+    state = j.get("state")
+    ended = state in ENDED_STATES
+    lanes = v["lanes"]
+    current = next((x for x in lanes if x["state"] == "running"), None) if state == "running" else None
+    snapshot_done = any(x["key"] == "snapshot" and x["state"] == "done" for x in lanes)
+    scan = jtype in SCAN_TYPES
+    note, note_auto, reload = NOTE_UNKNOWN, None, False
+    if ended:
+        if scan and snapshot_done:
+            note, note_auto, reload = NOTE_ENDED, NOTE_ENDED_AUTO, True
+        elif scan and lanes:
+            note = NOTE_ENDED_NOTHING
+        else:
+            note = NOTE_ENDED_OTHER
+    elif scan:
+        if snapshot_done:
+            note, note_auto = NOTE_PUBLISHED, NOTE_PUBLISHED_AUTO
+        elif jtype == "inventory":
+            note = NOTE_INVENTORY
+        elif any(x["state"] == "skipped" and x["skip_text"] == SKIP_TEXT["no-approval"] for x in lanes):
+            note = NOTE_NO_APPROVAL
+        else:
+            note = NOTE_SCAN
+    elif jtype in NOTE_OTHER:
+        note = NOTE_OTHER[jtype]
+    elapsed = v["now"]["elapsed"] if not ended else None
+    counts = strip_counts((j.get("progress") or {}).get("counts") or {})
+    return {"job_id": j["job_id"], "type": words_, "scan": scan, "ended": ended,
+            "status": _strip_status(words_, state, current), "counts": ", ".join(counts) or None,
+            "elapsed": elapsed, "elapsed_words": words(elapsed) if elapsed is not None else None,
+            "note": note, "note_auto": note_auto, "reload": reload, "kind": v["now"]["kind"], "pose": v["now"]["pose"]}
