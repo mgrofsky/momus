@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}NVD: {{ d.nvd.product }} {{ v.version }}{% endblock %}
+{% block body %}
+<p class="back"><a href="/version-watch/{{ d.id }}">Watch {{ d.id }}</a> · <a href="/docs/version-watch">What a listed CVE does and does not prove</a></p>
+<h1>Candidate CVEs for {{ d.result.watch.product_name }} {{ v.version }}</h1>
+<p class="note">{{ v.words }}{% if v.answered_at %} NVD listed {{ v.nvd_total|n }} CVE(s) for this version; {{ v.count|n }} name {{ d.result.watch.product_name }} itself as the vulnerable product and cover this version (the rest name it only as a platform or beside another product){% if v.skipped %}; {{ v.skipped|n }} failed validation and were not stored{% endif %}.{% endif %}</p>
+<p class="note">Hosts in the latest result with this version: {% for h in hosts %}<code>{{ h.hostname }}</code> ({{ h.verdict }}){% if not loop.last %}, {% endif %}{% endfor %}. The verdict stays the floors' verdict; a candidate CVE is not a finding.</p>
+{% if v.cves %}
+<div class="scroll"><table><thead><tr><th>CVE</th><th>Severity</th><th class="num">Score</th><th>CVSS</th><th>Published</th><th>Affected range</th><th>Known exploited</th></tr></thead><tbody>
+{% for x in v.cves %}<tr><td class="nowrap">{% if x.url %}<a href="{{ x.url }}" rel="noopener noreferrer">{{ x.id }}</a>{% else %}-{% endif %}</td>
+<td class="nowrap">{% if x.severity %}<span class="band b-{{ x.severity|lower }}">{{ x.severity }}</span>{% else %}-{% endif %}</td>
+<td class="num">{{ x.score if x.score is not none else "-" }}</td><td class="nowrap">{{ x.cvss_version or "-" }}</td><td class="nowrap">{{ x.published }}</td>
+<td class="wrap">{{ x.range }}{% if x.range_unclear %} <span class="tag">range not understood</span>{% endif %}</td>
+<td class="nowrap">{% if x.kev_added %}<span class="tag kev">known exploited</span> added {{ x.kev_added }}{% else %}-{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+<h2>Descriptions</h2>
+<dl class="facts">{% for x in v.cves %}<dt>{{ x.id or "-" }}</dt><dd>{{ x.description or "No English description." }}{% if x.description_shortened %} <span class="tag">shortened</span>{% endif %}{% if x.kev_name %} <span class="note">CISA: {{ x.kev_name }}{% if x.kev_action %}; {{ x.kev_action }}{% endif %}</span>{% endif %}</dd>{% endfor %}</dl>
+{% elif v.answered_at %}<p class="empty">NVD lists no CVE that names this product version as vulnerable.</p>
+{% else %}<p class="empty">No answer yet.</p>{% endif %}
+<p class="note">Severity: CVSS 4.0 when NVD has it, else 3.1, 3.0, then 2.0; the primary score first. Values are shown as NVD gives them; a description longer than 1,000 characters is cut and labeled shortened.</p>
+<p class="note">{{ d.nvd.notice }}</p>
+{% endblock %}

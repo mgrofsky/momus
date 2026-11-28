@@ -44,7 +44,7 @@ Every suite prints a summary line (`Ran N tests ... OK`, `N passed`, or `SUMMARY
 
 ## Rules a change must keep
 
-- **The one rule.** Only the scanner sends scan probes to targets, and only the brain talks to a model provider. The optional seeder sends its own DNS traffic (API calls and zone transfers) to the DNS servers its operator configures, and nothing else. The scanner and the brain share no network; they exchange files only. Do not add a network path between them.
+- **The one rule.** Only the scanner sends scan probes to targets. The brain has two optional outbound connections, both off by default: the analyst's model provider and NVD for vulnerability lookups. The optional seeder sends its own DNS traffic (API calls and zone transfers) to the DNS servers its operator configures, and nothing else. The scanner and the brain share no network; they exchange files only. Do not add a network path between them.
 - **The scanner uses the Python standard library only.** Its pipeline runs on the host for its unit tests, and its image installs no Python package. Shell scripts call tools that Kali's packages install.
 - **No new dependency without discussion.** Open an issue first. The brain's and the seeder's packages are pinned with hashes (`brain/requirements.txt`, `seeder/requirements.txt`) and installed with `--require-hashes`; a new one needs its whole dependency tree pinned the same way, and an entry in [THIRD-PARTY-TOOLS.md](THIRD-PARTY-TOOLS.md) with its license read from the package itself.
 - **Every Python call passes `-B`,** so no bytecode cache is written into the tree: `python3 -B ...` in scripts, Dockerfiles, Compose files, and documentation alike.

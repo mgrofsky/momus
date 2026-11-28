@@ -164,9 +164,10 @@ def register(app):
     def version_watch(c: Ctx = Depends(get_ctx)):
         return services.version_watch(c)
 
-    @app.get(V1 + "/version-watch/{watch_id}", summary="One watch: its definition and its checked latest result (hosts, changes, history)")
+    @app.get(V1 + "/version-watch/{watch_id}", summary="One watch: its definition, its checked latest result (hosts, changes, "
+             "history) and, read-only, the vulnerability lookups' candidate CVEs per version and floor suggestions (nvd)")
     def version_watch_one(watch_id: str = WATCH, c: Ctx = Depends(get_ctx)):
-        d = services.version_watch_one(c, watch_id)
+        d = services.version_watch_one(c, watch_id, nvd_rows=True)
         if not d:
             raise HTTPException(404, "No such watch, and no published results under that id.")
         return d

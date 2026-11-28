@@ -59,18 +59,21 @@ services:
     # The analyst (off by default; docs/analyst.md). Its key can come from a Docker secret instead of .env:
     #   secrets: [momus_analyst_api_key]     with MOMUS_ANALYST_API_KEY_FILE=/run/secrets/momus_analyst_api_key in .env,
     #   and the top-level "secrets:" entry at the end of this file uncommented.
+    # Vulnerability lookups at NVD (off by default; docs/version-watch.md). Their optional key, the same way:
+    #   secrets: [momus_nvd_api_key]         with MOMUS_NVD_API_KEY_FILE=/run/secrets/momus_nvd_api_key in .env.
     volumes:
       - brain_data:/data                 # app database (users, scope, schedules, marks, audit log)
       - jobs:/srv/jobs                   # job files for the scanner (written here)
       - published:/srv/published:ro      # results from the scanner (read-only here)
     ports:
       - "127.0.0.1:8080:8080"            # localhost only; a reverse proxy with TLS needs MOMUS_ALLOWED_ORIGINS, MOMUS_COOKIE_SECURE and MOMUS_TRUSTED_PROXY (.env.example)
-    # Its own network, never scanner_egress. brain_net is a normal bridge network so that, when the analyst is
-    # configured, the brain can reach the ONE model provider chosen (api.anthropic.com, api.openai.com,
-    # generativelanguage.googleapis.com, or bedrock-runtime.<region>.amazonaws.com and the AWS credential endpoints).
-    # It needs nothing else outbound, and with MOMUS_ANALYST_PROVIDER=none (the default) it makes no outbound connection.
-    # Docker cannot limit outbound traffic by destination: to enforce "the provider only", put an egress proxy or a
-    # host firewall rule in front of this network.
+    # Its own network, never scanner_egress. brain_net is a normal bridge network for the brain's two optional outbound
+    # connections, both off by default: the ONE model provider chosen for the analyst (api.anthropic.com,
+    # api.openai.com, generativelanguage.googleapis.com, or bedrock-runtime.<region>.amazonaws.com and the AWS
+    # credential endpoints), and NVD for vulnerability lookups (services.nvd.nist.gov, only with MOMUS_NVD_LOOKUPS=1).
+    # It needs nothing else outbound; with MOMUS_ANALYST_PROVIDER=none and lookups off (the defaults) it makes no
+    # outbound connection. Docker cannot limit outbound traffic by destination: to enforce "those destinations only",
+    # put an egress proxy or a host firewall rule in front of this network.
     networks: [brain_net]
     restart: unless-stopped
 
@@ -136,7 +139,7 @@ services:
 
 networks:
   scanner_egress: {}
-  brain_net: {}                          # ordinary outbound access; the brain needs only the model provider, nothing enforces that (see the brain service)
+  brain_net: {}                          # ordinary outbound access; the brain needs only the model provider and NVD (both optional, off by default), nothing enforces that (see the brain service)
   seed_net: {}                           # the seeder only: outbound to your DNS services
 
 volumes:
@@ -148,10 +151,13 @@ volumes:
   seed: {}                               # seeder writes (uid 10002), scanner reads; the brain does not mount it
   seed_scope: {}                         # scanner writes (uid 10001) the verified domains, seeder reads; not the brain
 
-# The analyst's key as a Docker secret (optional; see the brain service), and the seeder's (optional; see the seeder):
+# The analyst's and the NVD lookups' keys as Docker secrets (optional; see the brain service), and the seeder's
+# (optional; see the seeder):
 # secrets:
 #   momus_analyst_api_key:
 #     file: ./secrets/momus_analyst_api_key
+#   momus_nvd_api_key:
+#     file: ./secrets/momus_nvd_api_key
 #   momus_seed_pdns_api_key:
 #     file: ./secrets/momus_seed_pdns_api_key
 #   momus_seed_aws_credentials:

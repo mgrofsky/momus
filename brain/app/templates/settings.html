@@ -65,6 +65,41 @@
 {% endif %}
 {% endif %}
 </section>
+<section class="card" id="nvd">
+<h2>Vulnerability lookups (NVD)</h2>
+<p class="note">Read-only: set with <code>MOMUS_NVD_*</code> variables and a restart (<a href="/docs/version-watch">version watch</a>); the key itself is never shown. Off by default.</p>
+<dl class="facts">
+<dt>lookups</dt><dd><code>{{ "on" if nvd.on else "off" }}</code></dd>
+<dt>key</dt><dd>{{ nvd.key }}</dd>
+<dt>proxy</dt><dd><code>{{ nvd.proxy or ("invalid: lookups stopped" if nvd.proxy_invalid else "none (direct)") }}</code></dd>
+<dt>refresh after (hours)</dt><dd><code>{{ nvd.refresh_hours }}</code></dd>
+<dt>state</dt><dd>{{ nvd.state.words }}</dd>
+</dl>
+{% if nvd.problem %}
+<p class="rule">{{ nvd.problem }}</p>
+{% else %}
+<h3>What lookups send, and to whom</h3>
+<p class="pre">{{ nvd.statement }}</p>
+{% if nvd.consent_current %}
+<p class="note">Confirmed by {{ nvd.consent.by }} at <span class="nowrap">{{ nvd.consent.at|t }}</span>.</p>
+{% else %}
+{% if nvd.consent %}<p class="rule">The statement changed since the last confirmation ({{ nvd.consent.by }}, <span class="nowrap">{{ nvd.consent.at|t }}</span>): whether a key is used, the proxy, or the refresh interval. Confirm again before any request is made.</p>{% endif %}
+<form method="post" action="/settings/nvd/consent">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="statement_sha256" value="{{ nvd.statement_sha256 }}">
+  <label class="check"><input type="checkbox" name="confirm" value="yes" required> I have read the statement above and agree that this is sent to NVD.</label>
+  <button>Confirm</button>
+</form>
+{% endif %}
+{% endif %}
+{% if nvd.consent %}
+<form method="post" action="/settings/nvd/withdraw" class="row">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button class="secondary">Withdraw the confirmation</button>
+  <span class="note">No request is made to NVD until someone confirms again.</span>
+</form>
+{% endif %}
+<p class="note">{{ nvd.notice }}</p>
+</section>
 <section class="card">
 <h2>How this instance is configured</h2>
 <p class="note">Read-only: set in the environment (see <code>.env.example</code>) and restart the brain.</p>

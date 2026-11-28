@@ -315,6 +315,8 @@ def instance(c):
         "lab": s.lab, "lab_cidr": s.lab_cidr or None, "schema_version": schema_version(c.db),
         "jobs_dir_writable": os.access(s.jobs_dir, os.W_OK), "published_dir_state": published.folder_state(s.published_dir),
         "model_provider": s.analyst_provider, "model": s.analyst_model or None,
+        "nvd_lookups": s.nvd_lookups, "nvd_key": "set" if s.nvd_key else "not set", "nvd_proxy": s.nvd_proxy or None,
+        "nvd_refresh_hours": s.nvd_refresh_hours,
     }
 
 
@@ -357,14 +359,18 @@ def version_watch(c):
             "products": [{"id": k, "name": v} for k, v in watchesm.PRODUCTS.items()]}
 
 
-def version_watch_one(c, wid):
+def version_watch_one(c, wid, nvd_rows=False):
     """One watch: its definition (None when it is no longer defined) and its checked published result, or None when
-    there is neither a definition nor a results folder."""
+    there is neither a definition nor a results folder. "nvd": the vulnerability lookups' read-only data (app/nvd/views.py;
+    only the state and the notice when lookups are off); with nvd_rows, each version's candidate CVEs too."""
     if not published.is_watch_id(wid):
         return None
     w = watchesm.get(c.db, wid)
     r = published.watch_result(c.settings.published_dir, wid)
     if w is None and not r["folder"]:
         return None
-    return {"id": wid, "watched": w is not None, "definition": _definition(w) if w else None, **r, "probe": PROBE_STATEMENT,
-            "products": [{"id": k, "name": v} for k, v in watchesm.PRODUCTS.items()]}
+    out = {"id": wid, "watched": w is not None, "definition": _definition(w) if w else None, **r, "probe": PROBE_STATEMENT,
+           "products": [{"id": k, "name": v} for k, v in watchesm.PRODUCTS.items()]}
+    from .nvd import views as nvd_views
+    out["nvd"] = nvd_views.for_watch(c, out, with_rows=nvd_rows)
+    return out

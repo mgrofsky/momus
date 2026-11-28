@@ -24,9 +24,10 @@
 </section>
 
 <h2>Hosts</h2>
+{% set nv = d.nvd %}{% set marks = nvd_marks %}
 {% if r.hosts %}
-<div class="scroll"><table><thead><tr><th>Host</th><th>Verdict</th><th>Version</th><th>Reason</th><th>Version read from</th><th class="num">HTTPS</th><th class="num">HTTP</th><th>Domain</th><th>Source</th><th>Server header</th></tr></thead><tbody>
-{% for h in r.hosts %}<tr><td class="nowrap"><code>{{ h.hostname }}</code></td><td><span class="state v-{{ h.verdict }}">{{ h.verdict }}</span></td><td class="nowrap">{{ h.version or "-" }}</td>
+<div class="scroll"><table><thead><tr><th>Host</th><th>Verdict</th>{% if nv.state != "off" %}<th>NVD</th>{% endif %}<th>Version</th><th>Reason</th><th>Version read from</th><th class="num">HTTPS</th><th class="num">HTTP</th><th>Domain</th><th>Source</th><th>Server header</th></tr></thead><tbody>
+{% for h in r.hosts %}<tr><td class="nowrap"><code>{{ h.hostname }}</code></td><td><span class="state v-{{ h.verdict }}">{{ h.verdict }}</span></td>{% if nv.state != "off" %}<td class="nowrap">{% set m = marks.get(h.hostname) %}{% if m %}{% if m.review %}<span class="tag review">review: {{ m.count|n }}</span>{% elif m.answered %}<a href="/version-watch/{{ d.id }}/nvd/{{ h.version }}">{{ m.count|n }} CVE(s)</a>{% elif m.state == "failed" %}<span class="note">failed</span>{% else %}<span class="note">waiting</span>{% endif %}{% if m.review %} <a href="/version-watch/{{ d.id }}/nvd/{{ h.version }}">list</a>{% endif %}{% else %}-{% endif %}</td>{% endif %}<td class="nowrap">{{ h.version or "-" }}</td>
 <td class="wrap">{{ h.reason or "-" }}</td><td class="nowrap">{{ h.read_from or "-" }}</td><td class="num">{{ h.https_status|n }}</td><td class="num">{{ h.http_status|n }}</td><td class="nowrap"><code>{{ h.domain }}</code></td>
 <td class="nowrap">{{ h.source }}</td><td class="wrap">{{ h.server or "-" }}</td></tr>{% endfor %}
 </tbody></table></div>
@@ -52,6 +53,8 @@
 <p class="empty">No result yet{% if not d.folder %}: no version-watch job has published one for this watch{% endif %}.</p>
 {% endif %}
 {% if d.dates %}<p class="note">Result files kept by the scanner (newest first): {{ d.dates|join(", ") }}.</p>{% endif %}
+
+{% include "_nvd_watch.html" %}
 
 <p class="note"><strong>What the probe sends.</strong> {{ d.probe }}</p>
 

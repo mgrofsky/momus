@@ -15,6 +15,7 @@ KEY = Path(..., pattern=r"^[0-9a-f]{8,64}$")
 HOST = Path(..., pattern=r"^[a-z0-9_.-]{1,253}$")
 RUN = Path(..., pattern=r"^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$")
 WATCH = Path(..., pattern=r"^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$")
+NVD_VERSION = Path(..., pattern=r"^[0-9][0-9.]{0,18}[0-9a-z]$")     # then app/nvd/parse.VERSION_RE (fullmatch)
 
 
 def render(c: Ctx, name, nav=None, status=200, **kw):
@@ -255,8 +256,10 @@ def register(app):
                       form=form or watchesm.form_values({}), error=error)
 
     def watch_detail(c, request, d, form=None, error=None, status=200):
+        from .nvd import views as nvd_views
         return render(c, "version_watch_detail.html", nav="version-watch", status=status, d=d, f=flash(request),
-                      form=form or watchesm.form_values(d["definition"] or {}), error=error)
+                      form=form or watchesm.form_values(d["definition"] or {}), error=error,
+                      nvd_marks=nvd_views.host_marks(d["nvd"], (d.get("result") or {}).get("hosts")))
 
     @app.get("/version-watch", response_class=HTMLResponse, include_in_schema=False)
     def version_watch(request: Request, c: Ctx = Depends(get_ctx)):
@@ -288,6 +291,36 @@ def register(app):
         if outcome == "edited":
             return back(flash_url(f"/version-watch/{w['id']}", msg=f"Watch {w['id']} saved. The next version-watch job carries the change."))
         return back(flash_url(f"/version-watch/{w['id']}", msg="Nothing changed."))
+
+    @app.get("/version-watch/{watch_id}/nvd/{version}", response_class=HTMLResponse, include_in_schema=False)
+    def version_watch_nvd(watch_id: str = WATCH, version: str = NVD_VERSION, c: Ctx = Depends(get_ctx)):
+        """One version's candidate CVEs from the lookup cache (read-only)."""
+        from .nvd import parse as nvd_parse, views as nvd_views
+        d = services.version_watch_one(c, watch_id)
+        if not d or not nvd_parse.valid_version(version) or d["nvd"]["state"] == "off":
+            raise HTTPException(404, "No lookup data for that version.")
+        v = next((x for x in d["nvd"]["versions"] if x["version"] == version), None)
+        if v is None:
+            raise HTTPException(404, "No host in this watch's result reports that version.")
+        from .nvd import store as nvd_store
+        kept, _ = nvd_store.limited(nvd_store.wanted(c.settings, c.db))
+        info = nvd_views.version_info(c.settings, c.db, d["nvd"]["product"], version, d["nvd"]["state"] in ("on", "failed"),
+                                      kept=kept)
+        hosts = [h for h in d["result"]["hosts"] if h.get("version") == version]
+        return render(c, "version_watch_nvd.html", nav="version-watch", d=d, v=info, hosts=hosts)
+
+    @app.post("/version-watch/{watch_id}/nvd-refresh", include_in_schema=False)
+    def version_watch_nvd_refresh(watch_id: str = WATCH, c: Ctx = Depends(get_ctx)):
+        """"Look up now": queue this watch's lookups for the next allowed tick (the same limiter applies)."""
+        from .nvd import store as nvd_store
+        here = f"/version-watch/{watch_id}"
+        if not watchesm.get(c.db, watch_id):
+            raise HTTPException(404, "No such watch.")
+        why = nvd_store.gate(c.settings, c.db)
+        if why:
+            return back(flash_url(here, err="Vulnerability lookups are off or not confirmed; nothing was queued."))
+        n = nvd_store.queue_watch(c.settings, c.db, watch_id)
+        return back(flash_url(here, msg=f"{n} lookup(s) queued. They run one at a time within NVD's rate limits."))
 
     @app.post("/version-watch/watches/{watch_id}/remove", include_in_schema=False)
     def version_watch_remove(watch_id: str = WATCH, confirm: str = Form(""), c: Ctx = Depends(get_ctx)):
@@ -402,9 +435,33 @@ def register(app):
             s["id"] = s.pop("token_hash")[:16]
         users = [dict(r) for r in c.db.execute("SELECT username, role, created_at, password_changed_at FROM users ORDER BY username")]
         from .analyst import views as analyst_views
+        from .nvd import views as nvd_views
         return render(c, "settings.html", nav="settings", sessions=sess, users=users, inst=services.instance(c), f=flash(request),
                       proxy_warning=services.proxy_warning(c.settings),
-                      min_len=c.settings.password_min_length, analyst=analyst_views.settings_info(c))
+                      min_len=c.settings.password_min_length, analyst=analyst_views.settings_info(c),
+                      nvd=nvd_views.settings_info(c))
+
+    @app.post("/settings/nvd/consent", include_in_schema=False)
+    def settings_nvd_consent(confirm: str = Form(""), statement_sha256: str = Form(""), c: Ctx = Depends(get_ctx)):
+        from .nvd import consent as nvd_consent
+        if confirm != "yes":
+            return back(flash_url("/settings", err="Tick the box to confirm the statement."))
+        if nvd_consent.problem(c.settings):
+            return back(flash_url("/settings", err=nvd_consent.problem(c.settings)))
+        if statement_sha256 != nvd_consent.statement_sha(c.settings):      # confirm only the statement that was shown
+            return back(flash_url("/settings", err=nvd_consent.E_CHANGED))
+        try:
+            nvd_consent.confirm(c.db, c.settings, c.user, c.address)
+        except ValueError as e:
+            return back(flash_url("/settings", err=str(e)))
+        return back(flash_url("/settings", msg="Confirmed. Lookups start at the next scheduler tick."))
+
+    @app.post("/settings/nvd/withdraw", include_in_schema=False)
+    def settings_nvd_withdraw(c: Ctx = Depends(get_ctx)):
+        from .nvd import consent as nvd_consent
+        gone = nvd_consent.withdraw(c.db, c.user, c.address)
+        return back(flash_url("/settings", msg="Confirmation withdrawn. No request is made to NVD until someone confirms again."
+                              if gone else "There was no confirmation to withdraw."))
 
     @app.post("/settings/password", include_in_schema=False)
     def settings_password(request: Request, current: str = Form(""), new: str = Form(""), new2: str = Form(""), c: Ctx = Depends(get_ctx)):

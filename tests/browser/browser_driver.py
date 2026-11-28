@@ -65,14 +65,14 @@ THEMES = ("light", "dark")
 LAYOUT_PAGES = ("assets", "scope", "runs")
 # Detail pages hold the full value: no table cell on them is clipped (long values wrap), while identifiers and dates
 # still stay on one line. List pages clip long values with an ellipsis.
-DETAIL_PAGES = ("asset", "finding", "job", "job-inventory")
+DETAIL_PAGES = ("asset", "finding", "job", "job-inventory", "version-watch-detail", "version-watch-nvd")
 # The documentation pages (docs/*.md rendered by the brain): type scale and contrast, the "On this page" list, and on
 # the data flows page the diagram.
 DOC_PAGES = ("docs-data-flows", "docs-version-watch", "docs-analyst")
 FONT_SIZES = (28, 20, 15, 13, 12, 11)
 FONT_WEIGHTS = ("400", "600")
 # table columns whose cells hold a host name, a job or run id, an address or a date: they must stay on one line
-ONE_LINE_HEADERS = r"^(host|job|run|addresses|addresses now|name|queued|ended|started|finished|when|date)$"
+ONE_LINE_HEADERS = r"^(host|job|run|addresses|addresses now|name|queued|ended|started|finished|when|date|cve|published)$"
 
 CSP_LISTENER = """
 document.addEventListener('securitypolicyviolation', (e) => {
@@ -789,7 +789,7 @@ def csp_self_test(page, watch, base):
     page.evaluate("() => { document.getElementById('planted-size').remove(); document.getElementById('planted-table').remove(); }")
 
 
-def sweep(browser, base, state, found, shots):
+def sweep(browser, base, state, found, shots, pages=None):
     paths = {"asset": found.get("asset"), "finding": found.get("finding"), "job": found.get("job"),
              "job-inventory": found.get("inventory")}
     backgrounds = {}
@@ -799,7 +799,7 @@ def sweep(browser, base, state, found, shots):
             watch = Watch(ctx, base)
             page = ctx.new_page()
             page.set_default_timeout(15_000)
-            for key, path, in_sidebar in PAGES:
+            for key, path, in_sidebar in (pages or PAGES):
                 name = f"sweep {key} {width_name} {theme}"
                 path = paths.get(key) if path.startswith("{") else path
                 if not path:
@@ -848,8 +848,9 @@ def sweep(browser, base, state, found, shots):
                 if key == "assets":
                     filter_checks(page, base, name)
             ctx.close()
-    check("sweep light and dark themes really differ (the page background changes with the color scheme)",
-          backgrounds.get("light") and backgrounds.get("dark") and backgrounds["light"] != backgrounds["dark"], backgrounds)
+    if pages is None:
+        check("sweep light and dark themes really differ (the page background changes with the color scheme)",
+              backgrounds.get("light") and backgrounds.get("dark") and backgrounds["light"] != backgrounds["dark"], backgrounds)
 
 
 def sign_out(page, base, watch):
@@ -862,11 +863,179 @@ def sign_out(page, base, watch):
     page_clean(watch, "browser 6 sign out")
 
 
+# ---------------------------------------------------------------- vulnerability lookups (NVD), run by run_browser.sh
+# The lab brain runs with MOMUS_NVD_LOOKUPS=1 (tests/e2e/compose.browser-e2e.yaml) and has no route off the machine,
+# so a lookup fails ("NVD could not be reached"). Pass "confirm" confirms the statement, defines a watch for the demo
+# target's PHP and runs it, and checks the failed state in words; the runner then fills one answer from a recorded
+# fixture through the app's own store functions (docker exec), and pass "seeded" checks what a person sees.
+NVD_WATCH, NVD_VERSION = "nvd-php", "8.2.20"            # the demo target sends X-Powered-By: PHP/8.2.20
+NVD_PAGES = [("version-watch-detail", f"/version-watch/{NVD_WATCH}", False),
+             ("version-watch-nvd", f"/version-watch/{NVD_WATCH}/nvd/{NVD_VERSION}", False)]
+
+
+def sign_in(page, base):
+    page.goto(base + "/login")
+    page.get_by_label("Username").fill(USER)
+    page.get_by_label("Password").fill(PASSWORD)
+    with page.expect_navigation():
+        page.get_by_role("button", name="Sign in").click()
+
+
+def nvd_card(page):
+    return page.locator("section#nvd")
+
+
+def nvd_confirm(page, base, watch):
+    nav(page, "Settings")
+    card = nvd_card(page)
+    text = card.inner_text()
+    check("nvd 1 Settings shows the statement and that lookups are on but not confirmed",
+          "What lookups send, and to whom" in text and "Vulnerability lookups are on but not confirmed" in text
+          and "The version is the one value that comes from a scanned site" in text, text[:400])
+    card.get_by_label(re.compile("I have read the statement above and agree that this is sent to NVD")).check()
+    with page.expect_navigation():
+        card.get_by_role("button", name="Confirm").click()
+    text = nvd_card(page).inner_text()
+    check("nvd 1 after confirming, the state reads on and confirmed, with who confirmed it",
+          "Vulnerability lookups are on and confirmed." in text and f"Confirmed by {USER}" in text, text[:400])
+    page_clean(watch, "nvd 1 settings")
+
+
+def nvd_watch_and_run(page, ctx, base, watch):
+    nav(page, "Version watch")
+    form = page.locator('form[action="/version-watch/watches"]')
+    form.get_by_label("Id", exact=True).fill(NVD_WATCH)
+    form.get_by_label("Name", exact=True).fill("PHP with NVD lookups")
+    form.locator("select[name=product]").select_option("php")
+    form.get_by_label("CVE ids", exact=True).fill("CVE-2024-4577")
+    form.get_by_label("Fixed releases", exact=True).fill("8.2.20")     # the demo host reads as PASS: "review" can show
+    with page.expect_navigation():
+        form.get_by_role("button", name="Add watch").click()
+    check("nvd 2 the watch is added through the form", NVD_WATCH in page.inner_text("main"), page.url)
+    job = queue_job(page, ctx, base, "Queue a version-watch run")
+    st = job_state_in_page(page, job, 900) if job else None
+    check("nvd 2 the version-watch job reaches done", st == "done", st)
+    page_clean(watch, "nvd 2 runs (version watch)")
+
+
+FAILED_RE = re.compile(r"Failed at [0-9: -]+ UTC: (NVD could not be reached|NVD did not answer within 30 seconds)\. "
+                       r"Next try at [0-9: -]+ UTC\.")
+
+
+def nvd_failed_state(page, base, watch, timeout=420):
+    """In the lab the request cannot leave: the version's lookup must read as failed, with the reason and next try."""
+    deadline, text = time.time() + timeout, ""
+    while time.time() < deadline:
+        page.goto(base + f"/version-watch/{NVD_WATCH}")
+        text = nvd_card(page).inner_text() if nvd_card(page).count() else ""
+        row = page.locator("section#nvd table tbody tr").filter(has_text=NVD_VERSION)
+        if row.count() and FAILED_RE.search(row.first.inner_text()):
+            break
+        time.sleep(5)
+    row = page.locator("section#nvd table tbody tr").filter(has_text=NVD_VERSION)
+    check("nvd 3 the watch page says, in words, that the lookup failed, why, and when it is tried next",
+          row.count() and FAILED_RE.search(row.first.inner_text()), text[:500])
+    host = page.locator("main table tbody tr").filter(has=page.locator("code", has_text="target.demo.test")).first
+    check("nvd 3 the host's NVD cell says failed (never a count of 0)", host.count() and "failed" in host.inner_text()
+          and "CVE(s)" not in host.inner_text(), host.inner_text() if host.count() else "no host row")
+    check("nvd 3 the verdict column still shows the floors' verdict (PASS)", host.count() and "PASS" in host.inner_text())
+    page_clean(watch, "nvd 3 watch page (failed)")
+
+
+def nvd_seeded(page, base, watch):
+    page.goto(base + f"/version-watch/{NVD_WATCH}")
+    host = page.locator("main table tbody tr").filter(has=page.locator("code", has_text="target.demo.test")).first
+    htext = host.inner_text() if host.count() else ""
+    review = host.locator(".tag.review")
+    check("nvd 4 beside the PASS verdict: the neutral review state with the candidate count",
+          "PASS" in htext and review.count() == 1 and re.fullmatch(r"review: [1-9][0-9]*", review.inner_text().strip()), htext)
+    colors = page.evaluate("() => { const r = document.querySelector('.tag.review'); if (!r) return null;"
+                           " const s = document.createElement('span'); s.style.color = 'var(--err)'; document.body.appendChild(s);"
+                           " const err = getComputedStyle(s).color; s.remove();"
+                           " return {review: getComputedStyle(r).color, err: err}; }")
+    check("nvd 4 review is not drawn in the error colour (computed colours compared)",
+          colors and colors["review"] and colors["err"] and colors["review"] != colors["err"], colors)
+    vrow = page.locator("section#nvd table tbody tr").filter(has_text=NVD_VERSION).first
+    check("nvd 4 the versions table says the version was answered, with the time",
+          re.search(r"Answered at [0-9: -]+ UTC\.", vrow.inner_text()), vrow.inner_text())
+    check("nvd 4 the NVD notice is on the watch page",
+          "This product uses the NVD API but is not endorsed or certified by the NVD." in nvd_card(page).inner_text())
+    page_clean(watch, "nvd 4 watch page (answered)")
+    with page.expect_navigation():
+        host.get_by_role("link", name="list").click()
+    check("nvd 5 the review link opens the per-version CVE table",
+          urllib.parse.urlsplit(page.url).path == f"/version-watch/{NVD_WATCH}/nvd/{NVD_VERSION}", page.url)
+    rows = page.locator("main table tbody tr")
+    first = rows.first
+    link = first.locator("td").first.locator("a")
+    href, rel = (link.get_attribute("href"), link.get_attribute("rel")) if link.count() else (None, None)
+    check("nvd 5 the CVE id links to nvd.nist.gov with rel=noopener noreferrer",
+          href and re.fullmatch(r"https://nvd\.nist\.gov/vuln/detail/CVE-[0-9]{4}-[0-9]{4,7}", href) and rel == "noopener noreferrer", (href, rel))
+    cells = first.locator("td").all_inner_texts()
+    check("nvd 5 a row shows severity, score, its CVSS version, the published date and the range in words",
+          len(cells) == 7 and cells[1] in ("CRITICAL", "HIGH", "MEDIUM", "LOW") and re.fullmatch(r"[0-9]+(\.[0-9])?", cells[2])
+          and cells[3] in ("4.0", "3.1", "3.0", "2.0") and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", cells[4])
+          and "up to, not including," in cells[5], cells)
+    check("nvd 5 a known-exploited CVE carries the badge with the date CISA added it",
+          re.search(r"known exploited added [0-9]{4}-[0-9]{2}-[0-9]{2}", first.inner_text()), first.inner_text())
+    check("nvd 5 the descriptions are listed below the table, one per CVE, as plain text",
+          page.locator("main dl.facts dt").count() == rows.count() > 0, page.locator("main dl.facts dt").all_inner_texts())
+    check("nvd 5 the NVD notice is on the per-version page",
+          "This product uses the NVD API but is not endorsed or certified by the NVD." in page.inner_text("main"))
+    page_clean(watch, "nvd 5 per-version page")
+
+
+def nvd_withdraw_and_confirm(page, base, watch):
+    nav(page, "Settings")
+    with page.expect_navigation():
+        nvd_card(page).get_by_role("button", name="Withdraw the confirmation").click()
+    text = nvd_card(page).inner_text()
+    check("nvd 6 after withdrawing, Settings reads on but not confirmed", "Vulnerability lookups are on but not confirmed" in text, text[:300])
+    page.goto(base + f"/version-watch/{NVD_WATCH}")
+    check("nvd 6 the watch page says so too", "Vulnerability lookups are on but not confirmed" in nvd_card(page).inner_text())
+    nav(page, "Settings")
+    card = nvd_card(page)
+    card.get_by_label(re.compile("I have read the statement above and agree that this is sent to NVD")).check()
+    with page.expect_navigation():
+        card.get_by_role("button", name="Confirm").click()
+    check("nvd 6 confirming again reads on and confirmed", "Vulnerability lookups are on and confirmed." in nvd_card(page).inner_text())
+    page_clean(watch, "nvd 6 withdraw and confirm")
+
+
+def nvd_main(p, base, part, shots):
+    browser = p.chromium.launch(args=[f"--unsafely-treat-insecure-origin-as-secure={base}"])
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light")
+    watch = Watch(ctx, base)
+    page = ctx.new_page()
+    page.set_default_timeout(15_000)
+    try:
+        sign_in(page, base)
+        if part == "confirm":
+            nvd_confirm(page, base, watch)
+            nvd_watch_and_run(page, ctx, base, watch)
+            nvd_failed_state(page, base, watch)
+        else:
+            nvd_seeded(page, base, watch)
+            nvd_withdraw_and_confirm(page, base, watch)
+            sweep(browser, base, ctx.storage_state(), {}, shots, pages=NVD_PAGES)
+    except Exception as e:
+        check(f"nvd the run stopped at {page.url}", False, f"{type(e).__name__}: {e}")
+    browser.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", required=True)
     ap.add_argument("--shots", default="")
+    ap.add_argument("--nvd", choices=("confirm", "seeded"), default="")
     a = ap.parse_args()
+    if a.nvd:
+        if a.shots:
+            os.makedirs(a.shots, exist_ok=True)
+        with sync_playwright() as p:
+            nvd_main(p, a.base.rstrip("/"), a.nvd, a.shots)
+        print(f"driver: {sum(results)} passed, {len(results) - sum(results)} failed", flush=True)
+        return 0 if all(results) else 1
     base = a.base.rstrip("/")
     token = os.environ.get("BOOTSTRAP_TOKEN", "")
     if a.shots:

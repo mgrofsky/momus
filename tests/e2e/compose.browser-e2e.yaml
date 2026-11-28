@@ -6,6 +6,12 @@ services:
   ui-proxy:
     ports: !reset []
 
+  # Vulnerability lookups on, so their pages can be driven. The lab brain has no route off the machine: a lookup
+  # fails ("NVD could not be reached"), and run_browser.sh fills one answer from a recorded fixture (nvd_seed.py).
+  brain:
+    environment:
+      MOMUS_NVD_LOOKUPS: "1"
+
   browser:
     build:
       context: ./tests/browser

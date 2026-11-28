@@ -1,0 +1,11 @@
+{
+ "_comment": "Recorded from the NVD CVE API 2.0 (services.nvd.nist.gov) on 2026-11-28: the answer for nginx:nginx 1.18.0, which NVD lists under f5:nginx instead. Public NVD data only.",
+ "_query": "virtualMatchString=cpe:2.3:a:nginx:nginx:1.18.0&noRejected",
+ "resultsPerPage": 0,
+ "startIndex": 0,
+ "totalResults": 0,
+ "format": "NVD_CVE",
+ "version": "2.0",
+ "timestamp": "2026-11-28T05:14:02.551",
+ "vulnerabilities": []
+}

@@ -5,7 +5,7 @@ Every setting is an environment variable, read once when its container starts. E
 - **brain** (the web application container): an optional file named `.env` next to `compose.yaml`. Compose passes its contents to the brain only. Copy `.env.example` to `.env` and change what you need; every value in `.env.example` is the default. Never commit `.env`.
 - **scanner** (the scan container): the `environment:` block of the scanner service in `compose.yaml`, or a `compose.override.yaml` you add. The scanner does not read `.env`. Its start-up script starts the job runner with a cleared environment and passes on only an allow-list (`scanner/entrypoint.sh`): the variables in the scanner section below, the standard `TZ` (the time zone of the generation time printed in the HTML report; unset means UTC, and every other time the scanner writes is in UTC), and `SCAN_EXIT_WHEN_IDLE`, which is on the list but read by nothing and has no effect. No other variable reaches the scanner's code.
 - **seeder** (the optional DNS seeding container): an optional file named `seed.env` next to `compose.yaml`. The seeder never reads `.env`, so it never receives the brain's settings or the analyst's key. Never commit `seed.env`.
-- **Keys**: give keys as Docker secrets, not as variables. The brain reads the analyst's key from the file named by `MOMUS_ANALYST_API_KEY_FILE`; the seeder reads the PowerDNS key from the file named by `SEED_PDNS_API_KEY_FILE`, and AWS credentials for Route 53 off AWS from the file named by `AWS_SHARED_CREDENTIALS_FILE`. `compose.yaml` holds commented `secrets:` lines for each.
+- **Keys**: give keys as Docker secrets, not as variables. The brain reads the analyst's key from the file named by `MOMUS_ANALYST_API_KEY_FILE` and the optional NVD key from the file named by `MOMUS_NVD_API_KEY_FILE`; the seeder reads the PowerDNS key from the file named by `SEED_PDNS_API_KEY_FILE`, and AWS credentials for Route 53 off AWS from the file named by `AWS_SHARED_CREDENTIALS_FILE`. `compose.yaml` holds commented `secrets:` lines for each.
 
 The brain reads its settings once, at start. The Compose files use no `${...}` substitution.
 
@@ -87,6 +87,18 @@ The analyst (an optional AI model that reads scan results and suggests changes f
 | `MOMUS_ANALYST_DEBUG` | `0` | Switch. Ignored in lab mode. | Stores each prompt and response with its run, for debugging. |
 
 For `bedrock` without a key, the standard AWS credential variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_PROFILE`, the shared file paths, and the container, web-identity, and instance-metadata variables) keep their usual meaning. At start, the brain removes from its environment the variables a model SDK would read on its own (proxy, CA-bundle, and endpoint variables, `ANTHROPIC_*`, `OPENAI_*`, `GOOGLE_GENAI_*`, and the others [the analyst](analyst.md) lists) and logs their names. Setting them has no effect.
+
+### Vulnerability lookups (NVD)
+
+Lookups ask the National Vulnerability Database which CVEs affect the product versions version watch reads. They are off by default, and with them off the brain makes no request to NVD. Turning them on gives the brain a second optional outbound connection; an admin confirms on the Settings page what is sent before the first request. [Version watch](version-watch.md#vulnerability-lookups-nvd) explains what a listed CVE does and does not prove, and [data flows](data-flows.md#sent-to-nvd-by-vulnerability-lookups-the-brain) what is sent.
+
+| Name | Default | Allowed values | Effect |
+|---|---|---|---|
+| `MOMUS_NVD_LOOKUPS` | `0` | `1` turns lookups on (surrounding spaces are ignored). Any other value, or unset: off. | Whether the brain asks NVD at all. Off means no client is built and no request is made. |
+| `MOMUS_NVD_API_KEY` | empty | The key. When set, it is used instead of the file. | An optional NVD API key: 50 requests per 30 seconds instead of 5. Sent only as the `apiKey` request header. |
+| `MOMUS_NVD_API_KEY_FILE` | empty | A path, for example `/run/secrets/momus_nvd_api_key`. The first line is read, at most 16 KiB, without following a link. A file that cannot be read means no key. | A file holding the key (a Docker secret). |
+| `MOMUS_NVD_PROXY` | empty (direct) | One `http://` or `https://` URL with a host and a port, with no user name, password, or path. An invalid value stops lookups; they never go direct instead. | An egress proxy for the NVD requests. |
+| `MOMUS_NVD_REFRESH_HOURS` | `24` | 2 or more (a smaller value counts as 2) | How old a cached answer may be before it is asked again. |
 
 ## Scanner
 

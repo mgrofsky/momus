@@ -1,0 +1,28 @@
+<section class="card" id="nvd">
+<h2>Vulnerability lookups (NVD)</h2>
+<p class="note">{{ nv.words }}{% if nv.state == "off" %} An admin can turn them on with <code>MOMUS_NVD_LOOKUPS=1</code> (<a href="/docs/version-watch">what a listed CVE does and does not prove</a>).{% endif %}</p>
+{% if nv.state != "off" %}
+<p class="note">The floors above stay the verdict. A PASS host whose version NVD lists CVEs for shows <span class="tag review">review</span>: a person should look. A listed CVE is a candidate, not a finding: a version string can be wrong, and vendors backport fixes.</p>
+{% if nv.not_looked_up %}<p class="rule">{{ nv.not_looked_up|n }} lookup(s) are not made: more than {{ nv.cap|n }} are wanted (the limit on cached lookups). The same first {{ nv.cap|n }} are always made: versions first, then CVE ids, in a fixed order.</p>{% endif %}
+{% if nv.versions %}
+<div class="scroll"><table><thead><tr><th>Version</th><th class="num">Candidate CVEs</th><th class="num">Known exploited</th><th>Lookup</th></tr></thead><tbody>
+{% for v in nv.versions %}<tr><td class="nowrap"><a href="/version-watch/{{ d.id }}/nvd/{{ v.version }}">{{ v.version }}</a></td><td class="num">{% if v.answered_at %}{{ v.count|n }}{% else %}-{% endif %}</td><td class="num">{% if v.answered_at %}{{ v.known_exploited|n }}{% else %}-{% endif %}</td><td class="wrap"><span class="words">{{ v.words }}</span></td></tr>{% endfor %}
+</tbody></table></div>
+{% else %}<p class="note">No host in the latest result reported a version that can be looked up.</p>{% endif %}
+<h3>Floor suggestions</h3>
+{% if nv.suggestions %}
+<p class="note">From the CVE ids in this watch: per branch, the first fixed release NVD names (the highest among the listed CVEs). Display only: nothing is applied; edit the fixed releases yourself if you agree.</p>
+<div class="scroll"><table><thead><tr><th>Branch</th><th>Suggested floor</th><th>Source CVE</th><th>Current floor</th></tr></thead><tbody>
+{% for s in nv.suggestions %}<tr><td class="nowrap">{{ s.branch }}</td><td class="nowrap">{{ s.release }}</td><td class="nowrap"><a href="{{ s.url }}" rel="noopener noreferrer">{{ s.source }}</a></td><td class="nowrap">{{ s.floor or "none" }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% else %}<p class="note">No suggestion yet{% if nv.per_cve %}: {% for p in nv.per_cve %}{{ p.cve }} {% if p.state == "waiting" %}waiting for the first answer{% elif p.state == "failed" %}the lookup failed (see the state above){% elif p.fixed %}answered{% else %}no fixed release named for this product{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}{% endif %}.</p>{% endif %}
+{% if w and nv.state in ("on", "failed") %}
+<form method="post" action="/version-watch/{{ d.id }}/nvd-refresh" class="row">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button class="secondary">Look up now</button>
+  <span class="note">Asks again for this watch's versions and CVE ids, one lookup at a time within NVD's rate limits.</span>
+</form>
+{% endif %}
+<p class="note">{{ nv.notice }}</p>
+{% endif %}
+</section>

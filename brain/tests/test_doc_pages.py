@@ -16,7 +16,7 @@ from helpers import routes
 REPO = os.environ.get("MOMUS_REPO") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DOCS = os.path.join(REPO, "docs")
 SOURCES = ("data-flows.md", "version-watch.md", "analyst.md", "diagrams/README.md")
-PAGES = {"/docs/data-flows": ("data-flows.md", 5), "/docs/version-watch": ("version-watch.md", 4), "/docs/analyst": ("analyst.md", 3)}
+PAGES = {"/docs/data-flows": ("data-flows.md", 6), "/docs/version-watch": ("version-watch.md", 4), "/docs/analyst": ("analyst.md", 3)}
 
 # what the rendered documentation may contain: these tags, these attributes, nothing else
 TAGS = {"article", "h1", "h2", "h3", "h4", "p", "code", "pre", "strong", "em", "a", "ul", "ol", "li", "div", "table", "thead",
@@ -388,7 +388,7 @@ def test_a_missing_readme_section_is_named_and_the_rest_still_renders(tmp_path):
     (d / "diagrams" / "README.md").write_text(readme, encoding="utf-8")
     body = article(docs_admin(tmp_path, d).get("/docs/data-flows").text)
     assert "docs/diagrams/README.md has no section headed &#34;Numbered flows&#34;." in body
-    assert "Double-headed red arrow" in body and body.count("<table>") == 5 and "<picture>" in body
+    assert "Double-headed red arrow" in body and body.count("<table>") == 6 and "<picture>" in body
 
 
 def test_a_missing_readme_is_named_and_the_rest_still_renders(tmp_path):
@@ -396,7 +396,7 @@ def test_a_missing_readme_is_named_and_the_rest_still_renders(tmp_path):
     (d / "diagrams" / "README.md").unlink()
     body = article(docs_admin(tmp_path, d).get("/docs/data-flows").text)
     assert body.count("docs/diagrams/README.md is not in this image.") == 2
-    assert body.count("<table>") == 4 and 'id="never-sent"' in body
+    assert body.count("<table>") == 5 and 'id="never-sent"' in body
 
 
 def test_hostile_text_in_a_source_file_is_escaped_on_the_page(tmp_path):

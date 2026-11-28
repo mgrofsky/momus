@@ -192,6 +192,14 @@ Run the smoke test once after you configure a provider, before the first real br
 - `MOMUS_ANALYST_PROXY`: an egress proxy for the provider requests, `http://host:port` or `https://host:port`, with no user name, password, or path. An invalid value stops the analyst; it never falls back to a direct connection. The proxy sees which provider is contacted, not the content; TLS inspection by the proxy is not supported. The proxy is named in the statement an admin confirms on the Settings page.
 - `MOMUS_ANALYST_METADATA_ONLY=1`: sends no text taken from scanned sites, no accepted notes, and no reasons people typed for marks. Identifiers, host names, IP addresses, severities, scores, versions, and counts are still sent, as is a chat question as typed.
 
+## Vulnerability lookups (NVD)
+
+Off by default. To turn them on, set `MOMUS_NVD_LOOKUPS=1` in `.env`, recreate the brain, and confirm on the Settings page what is sent ([version watch](version-watch.md#vulnerability-lookups-nvd) and [data flows](data-flows.md#sent-to-nvd-by-vulnerability-lookups-the-brain)). The Settings page also withdraws the confirmation, which stops every request.
+
+- **The key.** Optional: without one NVD allows 5 requests in 30 seconds, with one 50. Request one from NVD, then give it as a Docker secret, the same way as the analyst's key: put it in `secrets/momus_nvd_api_key` beside `compose.yaml` with an editor, readable by uid 10001, uncomment the `momus_nvd_api_key` lines in `compose.yaml`, and set `MOMUS_NVD_API_KEY_FILE=/run/secrets/momus_nvd_api_key`. Leave `MOMUS_NVD_API_KEY` empty, because a key there is used instead of the file. The key is never shown, logged, or stored by the brain; adding or removing it changes the statement, so an admin confirms again.
+- **The proxy.** `MOMUS_NVD_PROXY` (`http://host:port` or `https://host:port`, no user name, password, or path) sends the NVD requests through an egress proxy; an invalid value stops lookups and never falls back to a direct connection. The proxy is named in the confirmed statement. Like the analyst, the brain's network does not limit destinations by itself: to enforce "the model provider and NVD only", put the proxy or a host firewall rule in front of `brain_net`.
+- **When it fails.** The watch's page and the Settings page say so, with the reason and the next try; the brain backs off from 1 minute up to 6 hours, and the audit log records the turn to a failed state once (`nvd-failed`).
+
 ## The seeder and the cloud examples
 
 **Cloud examples.** `deploy/aws/` (a CloudFormation template) and `deploy/gcp/` (a script for Google Cloud) each set up one scanner host. Each README lists what it creates and how it is checked.

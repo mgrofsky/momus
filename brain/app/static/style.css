@@ -173,6 +173,7 @@ td.clip,td.clip-wide { max-width:var(--clip); overflow:hidden; text-overflow:ell
 td.clip-wide { max-width:var(--clip-wide); }
 /* detail pages hold the full value: long values wrap inside their cell instead of being clipped */
 td.wrap { min-width:12ch; overflow-wrap:anywhere; }
+.words { display:block; min-width:28ch; }   /* a sentence in a table cell: never squeezed to a few letters per line */
 td code { white-space:nowrap; }
 /* A row opens its detail page: the first cell's link stretches over the whole row. Other links and buttons in the row
    sit above it and keep working. */
@@ -192,6 +193,8 @@ tr.row-link:hover { cursor:pointer; }
 .tag { display:inline-block; padding:0 var(--sp-xs); border-radius:var(--radius-control); background:var(--code-bg); color:var(--muted);
   font-size:var(--fs-small); white-space:nowrap; }
 .tag.stale { background:var(--warn-bg); color:var(--warn); }
+.tag.review { background:var(--accent-soft); color:var(--accent); }   /* neutral: a person should look; never the error style */
+.tag.kev { background:var(--warn-bg); color:var(--warn); font-weight:var(--fw-strong); }
 .state { font-weight:var(--fw-strong); white-space:nowrap; }
 .s-done { color:var(--ok); } .s-failed,.s-rejected,.s-interrupted { color:var(--err); } .s-running { color:var(--accent); }
 .v-FAIL { color:var(--err); } .v-PASS { color:var(--ok); } .v-UNKNOWN,.v-UNREACHABLE,.v-unknown { color:var(--muted); }

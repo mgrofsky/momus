@@ -99,6 +99,32 @@ The same definition as the developer tool `jobctl.py --watches-file` takes it (a
   "floors": {"8.2": 35, "8.3": 36, "8.4": 27, "8.5": 12}, "hosts": []}]
 ```
 
+## Vulnerability lookups (NVD)
+
+Optional, and off by default. With `MOMUS_NVD_LOOKUPS=1` and an admin's confirmation on the Settings page, the brain asks the National Vulnerability Database (NVD) which CVEs affect each product version the newest result of each watch reports, and fetches the CVE ids listed in each definition. [Data flows](data-flows.md#sent-to-nvd-by-vulnerability-lookups-the-brain) says exactly what is sent (a product name and a version number, or CVE ids; the version is the one value taken from the host, and no host name or domain is sent) and what NVD learns. OpenSSL versions below 3.0 are not looked up: version watch reads `OpenSSL/1.1.1t` as `1.1.1`, without the release letter that names the fix, so a lookup would list CVEs a patched host does not have. The settings are in [configuration](configuration.md#vulnerability-lookups-nvd).
+
+On a watch's page:
+
+- **Beside each host's verdict**, the number of candidate CVEs for its version, linking to a table for that version: each CVE (linked to its NVD page), its severity and score with the CVSS version (4.0 when NVD has it, else 3.1, 3.0, then 2.0; NVD's primary score first), its publication date, the affected range in words (for example "from 0.6.18 up to, not including, 1.20.1"), and a "known exploited" badge with the date CISA added it to its catalog. Known exploited CVEs come first, then the highest scores, then the newest.
+- **"review"**: a `PASS` host (at or above every floor) whose version has at least one candidate CVE shows a second, neutral state, "review", with the count. It is not a failure.
+- **Floor suggestions**: for the CVE ids in the definition, the first fixed release NVD names per branch (the highest among the listed CVEs), with the CVE it comes from and the floor you have now. Nothing is applied: edit the fixed releases yourself if you agree.
+- **The state of the lookups**, in words: off; on but not confirmed; not looked up (OpenSSL below 3.0, or more lookups wanted than the 500 cached; the same first 500 are always made, versions first); waiting for the first answer; answered (with the time); failed (with the reason and the time of the next try; the last answer, if any, stays shown); incomplete (an answer with more than five pages, of which only five were read).
+- A **Look up now** button asks again for that watch's versions and CVE ids at the next allowed moment, within the same rate limits.
+
+The same data is in `GET /api/v1/version-watch/{watch_id}`, under `nvd`.
+
+**How a candidate is chosen.** NVD's answer for a product version also lists CVEs where the product is only a platform or appears beside another product, so the brain decides itself. A CVE is a candidate only if one of its match entries is marked vulnerable, names exactly the mapped vendor and product as an application, and covers the version: the entry's own version equals it, or the entry's version is a wildcard and its start and end bounds include it. Versions compare as numbers part by part (a missing part counts as 0, so `2.4` equals `2.4.0`), and trailing letters in NVD's own bounds after the numbers (`1.1.1` < `1.1.1a` < `1.1.1t`; Momus never sends a letter). An exact version with a qualifier (`5.3.0`, update `rc1`) is compared as that version: another version is not a candidate. An entry for the product that cannot be read (a bound or version that is not plain numbers, a qualifier on a wildcard version, an escaped name) keeps the CVE, flagged "range not understood", rather than dropping or matching it silently.
+
+**What a listed CVE does and does not prove.**
+
+- A candidate is not a finding. It says that NVD's data names this product version in a vulnerable range, nothing about the host itself.
+- The version string can be wrong: a host can advertise a version it does not run, or a proxy in front of it can answer instead.
+- Vendors and distributions backport fixes: a host that reports an old version number may carry the fix. This is why the floors stay the verdict.
+- NVD's ranges can be incomplete, late, or later corrected; an empty list does not mean the version is safe.
+- "review" means a person should look at the listed CVEs and decide; it changes no verdict, count, or stored result.
+
+This product uses the NVD API but is not endorsed or certified by the NVD.
+
 ## Results
 
 Results are written per watch, to `published/version-watch/<watch id>/<YYYY-MM-DD>.json` and `latest.json` (schema `version-watch-v1`). There is one dated file per UTC day; a later run on the same day replaces it. The newest 90 dated files are kept. A watch you remove keeps its results until its newest result is 90 days old; the next version-watch or retention job after that deletes them. After each version-watch and retention job, the published folder is made to match the scanner's own copy, so it does not grow without limit.

@@ -7,7 +7,10 @@
 # run, the assets, a finding's evidence and sign-out, then visits every page at desktop and narrow widths in light
 # and dark, checking for script errors, failed requests, content-security-policy violations, sideways scrolling,
 # the heading and the menu, and (on Assets, Scope and Runs) the design system: type scale, control sizes, sticky
-# table headers, identifiers on one line, and text contrast. Cleans up everything it created. Run it on its own (not at the same time as run_demo.sh
+# table headers, identifiers on one line, and text contrast. With MOMUS_NVD_LOOKUPS=1 in the lab brain it then drives
+# vulnerability lookups: confirm, a watch and its run, the failed state (no route out), one answer filled from a
+# recorded fixture by tests/e2e/nvd_seed.py, the watch and per-version pages, withdraw and confirm again, and sweeps
+# those two pages. Cleans up everything it created. Run it on its own (not at the same time as run_demo.sh
 # or run_demo_ui.sh: all three use the lab range 10.89.47.0/24).
 #   tests/e2e/run_browser.sh
 #   MOMUS_BROWSER_SHOTS=/some/folder/outside/the/repo tests/e2e/run_browser.sh   # also save a PNG of each page
@@ -70,6 +73,17 @@ check "1 the test browser reaches the brain at http://brain:8080" "$rc" "$page"
 echo "== 2-6. drive the brain in Chromium; then every page at two widths in two themes"
 BOOTSTRAP_TOKEN="$TOKEN" docker exec -e BOOTSTRAP_TOKEN "$BW" python3 -B /src/tests/browser/browser_driver.py \
   --base http://brain:8080 ${SHOTS:+--shots /home/pwuser/shots} >"$WORK/driver.log" 2>&1; rc=$?
+
+# vulnerability lookups (MOMUS_NVD_LOOKUPS=1 in compose.browser-e2e.yaml): confirm, define a watch, run it, see the
+# lookup fail in words (no route out); then fill one answer from a recorded fixture through the app's own store
+# functions (a test-harness step, tests/e2e/nvd_seed.py), and check the pages a person sees, then sweep them
+docker exec "$BW" python3 -B /src/tests/browser/browser_driver.py --base http://brain:8080 --nvd confirm \
+  >>"$WORK/driver.log" 2>&1 || rc=1
+seed=$(docker exec -i "$BR" python3 -B -c "$(cat "$ROOT/tests/e2e/nvd_seed.py")" php 8.2.20 \
+  < "$ROOT/brain/tests/nvd_recorded/php_8110.json" 2>&1); src=$?
+check "nvd one answered lookup is filled for php 8.2.20 from a recorded fixture ($seed)" $src "$seed"
+docker exec "$BW" python3 -B /src/tests/browser/browser_driver.py --base http://brain:8080 --nvd seeded \
+  ${SHOTS:+--shots /home/pwuser/shots} >>"$WORK/driver.log" 2>&1 || rc=1
 cat "$WORK/driver.log"
 PASS=$((PASS + $(grep -c '^PASS' "$WORK/driver.log"))); FAIL=$((FAIL + $(grep -c '^FAIL' "$WORK/driver.log")))
 if [ $rc -ne 0 ] && ! grep -q '^FAIL' "$WORK/driver.log"; then FAIL=$((FAIL+1)); echo "FAIL browser_driver.py exited $rc"; fi

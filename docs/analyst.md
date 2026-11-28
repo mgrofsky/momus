@@ -56,7 +56,7 @@ docker compose run --rm --no-deps \
 
 ## Network
 
-The brain needs outbound HTTPS only to the chosen provider: `api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, or `bedrock-runtime.<region>.amazonaws.com` and `bedrock.<region>.amazonaws.com` (plus the AWS credential endpoints your credential chain uses). Nothing in the stack limits it to that: the brain's network is an ordinary Docker bridge network, and Docker does not restrict a container's outbound destinations. If you need that limit, put a firewall rule in front of the brain, or an egress proxy and set `MOMUS_ANALYST_PROXY` to it (the proxy variables of the environment are ignored). With the provider `none`, the brain makes no outbound connection. In lab mode the brain is on an internal network with no route out, and only the test providers work.
+The brain needs outbound HTTPS only to the chosen provider: `api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, or `bedrock-runtime.<region>.amazonaws.com` and `bedrock.<region>.amazonaws.com` (plus the AWS credential endpoints your credential chain uses). Nothing in the stack limits it to that: the brain's network is an ordinary Docker bridge network, and Docker does not restrict a container's outbound destinations. If you need that limit, put a firewall rule in front of the brain, or an egress proxy and set `MOMUS_ANALYST_PROXY` to it (the proxy variables of the environment are ignored). With the provider `none`, the analyst makes no outbound connection (vulnerability lookups at NVD, off by default, are the brain's only other one: see `docs/version-watch.md`). In lab mode the brain is on an internal network with no route out, and only the test providers work.
 
 ## What the provider receives
 

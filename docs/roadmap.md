@@ -70,6 +70,8 @@ Items 1, 4, and 5 can start independently. Items 2 and 3 build on the tokens and
 
 ## 4. Vulnerability lookups for version watch
 
+**Status.** Built for the four products version watch reads, not yet released: see Unreleased in the [changelog](../CHANGELOG.md). Lookups for the components the scan itself detects (the second step below) are not built.
+
 **Problem.** A version watch compares the version a host advertises with floors that you look up and type in yourself. It does not tell you which CVEs affect that version.
 
 **Plan.**
@@ -84,7 +86,7 @@ Items 1, 4, and 5 can start independently. Items 2 and 3 build on the tokens and
 - **What is sent:** a product name and a version number, or a CVE id. **Never** a host name, a domain, an address, or anything read from a target beyond that strictly parsed version.
 - **What NVD learns:** that an install at your address runs or is interested in those product versions.
 - **Confirmed by a person.** As with the analyst, an administrator confirms a plain statement of what will be sent before the first request, and the confirmation is recorded in the audit log.
-- **One fixed destination,** no redirects followed, a response size cap, a timeout, and the same optional egress proxy setting the analyst uses.
+- **One fixed destination,** no redirects followed, a response size cap, a timeout, and its own optional egress proxy setting (`MOMUS_NVD_PROXY`), with the same rules as the analyst's.
 - **Cached** in the app database and refreshed on a schedule, within NVD's published rate limits, with an optional API key held as a Docker secret.
 - **Documented** in [data flows](data-flows.md), the [threat model](threat-model.md), and the Compose file's network comments, with the attribution notice NVD asks of products that use its API.
 
