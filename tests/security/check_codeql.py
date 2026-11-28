@@ -40,7 +40,7 @@ def main(argv):
     root, accepted_path, sarifs = argv[1], argv[2], argv[3:]
     with open(accepted_path, encoding="utf-8") as fh:
         accepted = json.load(fh)
-    problems, keys = [], {}
+    problems, keys, by_line = [], {}, {}      # by_line: (rule, file, line) -> every accepted flow start for that line
     for i, e in enumerate(accepted):
         if not all(isinstance(e.get(k), str) and e.get(k).strip() for k in ("rule", "file", "line", "reason")) or len(e["reason"]) < 10:
             problems.append(f"{accepted_path} entry {i}: needs rule, file, line and a reason of at least 10 characters")
@@ -49,6 +49,8 @@ def main(argv):
             problems.append(f"{accepted_path} entry {i}: sources must be a list")
             continue
         keys[(e["rule"], e["file"], e["line"].strip(), tuple(sorted(e.get("sources", []))))] = e["reason"]
+        k3 = (e["rule"], e["file"], e["line"].strip())
+        by_line.setdefault(k3, set()).update(e.get("sources", []))
     used, found, runs = set(), [], 0
     if not sarifs:
         problems.append("no SARIF file was given: the analysis did not write results")
@@ -69,9 +71,14 @@ def main(argv):
                 key = (r.get("ruleId", "?"), uri, text, srcs)
                 msg = r.get("message", {}).get("text", "").replace("\n", " ")[:200]
                 where = f"{r.get('ruleId', '?')} {uri}:{n}: {msg}"
-                if key in keys:
-                    used.add(key)
-                    print(f"ACCEPTED {where}: {keys[key]}")
+                k3 = key[:3]
+                # Accepted when the line is accepted and every flow start of this result is one the accepted entries
+                # for that line name. A run may report fewer flows than were accepted (one was removed); a flow start
+                # that no entry names is new, and fails.
+                if k3 in by_line and set(srcs) <= by_line[k3]:
+                    hit = [k for k in keys if k[:3] == k3 and (not srcs or set(srcs) & set(k[3]) or not k[3])]
+                    used.update(hit)
+                    print(f"ACCEPTED {where}: {keys[hit[0]] if hit else keys[next(k for k in keys if k[:3] == k3)]}")
                 else:
                     found.append(f"{where}\n     line: {text}" + "".join(f"\n     from: {s}" for s in srcs))
     if sarifs and runs == 0:

@@ -43,7 +43,11 @@ it with a new date or remove it.
   (stripped of leading and trailing spaces), the start of each data flow that reaches it (`sources`, each "file: line";
   empty for a query without data flow), and the reason. Line texts are the anchor, not numbers, so the entry keeps
   matching when lines above it move, and stops matching (the finding comes back) when the flagged line changes or a
-  flow from a new source reaches it. The check prints those sources for a result it does not accept.
+  flow from a new source reaches it. A result with fewer flows than the entries for its line name is still accepted
+  (a flow was removed); one flow start that no entry names is new, and fails. The check prints those sources for a
+  result it does not accept. The workflow analyzes the whole tree on a pull request as well
+  (`CODEQL_ACTION_DIFF_INFORMED_QUERIES: "false"`): by default the action reports, on a pull request, only the flows
+  that touch its diff, and the same code would then be judged differently there than on `main` or in a local run.
   `MOMUS_CODEQL_SARIF=/some/folder/outside/the/repo tests/security/run_codeql.sh` keeps the SARIF files, with each
   result's data flow, for reading.
 - **shellcheck:** put `# shellcheck disable=SC2086` directly above the command, with the reason as a comment on the

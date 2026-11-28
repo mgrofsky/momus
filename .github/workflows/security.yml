@@ -51,6 +51,11 @@ jobs:
       fail-fast: false
       matrix:
         language: [python, javascript-typescript]
+    env:
+      # Analyze the whole tree on a pull request too. By default the action reports, on a pull request, only the flows
+      # that touch its diff, so the same code would give different results there than on a push to main or in a local
+      # run (tests/security/run_codeql.sh), and the accepted list could not be checked the same way everywhere.
+      CODEQL_ACTION_DIFF_INFORMED_QUERIES: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
