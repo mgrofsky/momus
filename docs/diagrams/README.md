@@ -8,15 +8,15 @@ Two more diagrams are in this folder: the [scan authorization policy](scan-polic
 
 ## Reading the diagram
 
-The top half is the brain, the web application. Its columns run left to right in the order data moves: your browser, the edge checks (session checks, output escaping, and the accept check), the pages and API, the services (the app database, the proposal queue, the analyst loop and its read-only tools, the snapshot reader, the scheduler, and the job writer), the safeguards that screen the model's traffic, the model client, and the model provider. Every box sits on the row of the traffic it handles, so each safeguard lines up with what it screens.
+The top half is the brain, the web application. Its columns run left to right in the order data moves: your browser, the edge checks (session checks, output escaping, and the accept check), the pages and API, the services (the app database, the proposal queue, the analyst loop and its read-only tools, the snapshot reader, the scheduler, and the job writer), the safeguards that screen the model's traffic and the lookups' requests, the model client and the vulnerability lookups, and the model provider and NVD. Every box sits on the row of the traffic it handles, so each safeguard lines up with what it screens.
 
 The two shared folders sit between the brain and the scanner. The scanner runs left to right below them: the job runner, the scope controls (ownership statement, DNS proof, name gate, address gate), the scan tools, the egress firewall, then ingest, the scan database, and the published snapshot. The optional seeder and its two folders sit under the scanner. Third-party services run along the bottom band. The legend is at top right and the numbered flows at lower right.
 
 What it shows at a glance:
 
-- No arrow goes from the scanner to a model provider, and none from the brain to a scan target.
+- No arrow goes from the scanner to a model provider or NVD, and none from the brain to a scan target. The brain's only outbound arrows go to the model provider and to NVD, both off by default.
 - No network arrow joins the scanner and the brain. Only the `jobs/` and `published/` folders do, each in one direction.
-- Credentials travel only on red arrows: the sign-in and session, the provider API key (into the model client and on to its provider), and the seeder's DNS secrets (to your DNS services). The scanner's install secret only derives DNS proof tokens inside the scanner and has no arrow out of it.
+- Credentials travel only on red arrows: the sign-in and session, the provider API key (into the model client and on to its provider), the optional NVD API key (into the vulnerability lookups and on to NVD), and the seeder's DNS secrets (to your DNS services). The scanner's install secret only derives DNS proof tokens inside the scanner and has no arrow out of it.
 
 ### Colors and lines
 
@@ -38,10 +38,11 @@ In the dark export Excalidraw's own dark theme shifts every color, so the same r
 
 ## Trust boundaries and what crosses each
 
-- **Your browser.** Everything typed here is untrusted. Into the brain: the password and session cookie (flow 1), scope and the ownership statement (2), the approval of one inventory (6), the analyst question (12), and the accept or reject of a proposal (13). Out of the brain: escaped pages and report downloads (11).
-- **Brain container.** The web application on `127.0.0.1:8080`, with the app database, the analyst, and the model client. Its own network, `brain_net`, has no route to the scanner. It sends only to the one model provider you set (a red double arrow with the key), and only after an admin confirms the statement of what is sent. It never sends to a scan target.
+- **Your browser.** Everything typed here is untrusted. Into the brain: the password and session cookie (flow 1), scope and the ownership statement (2), the approval of one inventory (6), the analyst question (12), and the accept or reject of a proposal (13). Out of the brain: escaped pages and report downloads (11), including the candidate CVEs on the version-watch pages (16).
+- **Brain container.** The web application on `127.0.0.1:8080`, with the app database, the analyst, the model client, and the vulnerability lookups. Its own network, `brain_net`, has no route to the scanner. It has two optional outbound connections, both off by default, each a red double arrow and each only after an admin confirms the statement of what is sent: the one model provider you set (12), and NVD (16). It never sends to a scan target.
 - **Internet: model provider.** Anthropic, OpenAI, Google's Gemini API, or Amazon Bedrock: the one you set. Only the brain's model client reaches it.
-- **Shared folders.** `jobs/`: the brain writes, the scanner reads (read-only there): job files (3, 14). `published/`: the scanner writes, the brain reads (read-only there): snapshots, status, reports, scope status, and the heartbeat (9, 10).
+- **Internet: NVD.** The NVD API at `services.nvd.nist.gov`, operated by NIST. Only the brain's vulnerability lookups reach it, with a product and a version number or CVE ids (and the optional API key); its answers are untrusted input (16).
+- **Shared folders.** `jobs/`: the brain writes, the scanner reads (read-only there): job files (3, 14). `published/`: the scanner writes, the brain reads (read-only there): snapshots, status, reports, scope status, and the heartbeat (9, 10), and the version-watch results whose versions the lookups read (16).
 - **Scanner container.** Kali-based; the only container that sends packets to scan targets. Into it: job files from `jobs/`, and host names from `seed/`, which pass the name gate like every other name. Out of it: the DNS proof's TXT queries to each domain's nameservers (4), the inventory's discovery, lookups, and HTTP and TLS probes (5), probes to approved targets (7), and DNS questions to public resolvers, all through the egress firewall; the snapshot and status files to `published/` (9); and the names of the DNS-verified domains to `seed_scope/`. The install secret never leaves it.
 - **Seed folders.** `seed/`: the seeder writes, the scanner reads (read-only there): host names only. `seed_scope/`: the scanner writes, the seeder reads (read-only there): the DNS-verified domain names only. The brain mounts neither, and the seeder mounts nothing else of the scanner's.
 - **Seeder container (optional).** Runs only with the Compose profile `seed`. It sends requests with its own credentials to the DNS services you configure (15), keeps only names under a DNS-verified domain (and, for Route 53, zone transfers, and PowerDNS, only names under the zone it asked for), and writes them to `seed/`. Its network has no route to the scanner or the brain.
@@ -66,12 +67,13 @@ Numbered in the order a first scan happens.
 13. **Proposal accepted.** The model's answer passes the validator (the answer schema, only ids returned in this run, at most 10 proposals). A proposal changes nothing until a person accepts it on its own page; the accept is bound to the evidence and snapshot the page showed, and only then is the mark stored.
 14. **Version watch.** The scheduler queues a daily version watch (also a daily recheck and a monthly full run) as an ordinary job through the job writer.
 15. **Seeding.** The optional seeder lists host names from Route 53, the PowerDNS API, zone transfers, and zone files, keeps only names under a DNS-verified domain (and, for Route 53, zone transfers, and PowerDNS, only names under the zone it asked for), and writes them to `seed/`. The scanner reads them as untrusted input and passes each through its name gate.
+16. **NVD lookups (optional): product + version, or CVE ids, after an admin confirms.** Off by default (`MOMUS_NVD_LOOKUPS=1`). The lookups read the versions the newest version-watch results report from `published/`, and the CVE ids in each watch definition. Before each request the brain checks the admin's confirmed statement, the fixed destination, and the strict version form; the request (with the optional API key) goes only to `services.nvd.nist.gov`, and the answer is untrusted input, validated and cached in the app database. The candidate CVEs and the review state appear on the version-watch pages; they never change a verdict.
 
 ## Not drawn
 
 - `jobctl`, the developer tool that also writes job files (profile `dev`, no network).
-- The brain's reads of the other files in `published/` (job status, scope status, held-back hosts, version-watch results, reports, the heartbeat). Only the snapshot is drawn, since only it is copied and hash-checked; the `published/` box names the rest.
-- The optional egress proxy `MOMUS_ANALYST_PROXY`, and the AWS credential endpoints Bedrock's default credential chain may contact when no key is set.
+- The brain's reads of the other files in `published/` (job status, scope status, held-back hosts, reports, the heartbeat). Only the snapshot (10) and the version-watch results the lookups read (16) are drawn; the `published/` box names the rest.
+- The optional egress proxies `MOMUS_ANALYST_PROXY` and `MOMUS_NVD_PROXY` (the second is named in a note by the NVD box), the lookups' cache reads and writes in the app database, and the AWS credential endpoints Bedrock's default credential chain may contact when no key is set.
 - Tool update checks: the scan calls pass `-duc`, but the calls that only read a tool's version do not, so they may contact ProjectDiscovery's update service.
 - The EPSS and CISA KEV downloads at ingest and the Team Cymru and endoflife.date lookups are drawn as one arrow from the firewall to the passive sources and lookups box, not as separate flows from ingest.
 - The DNS proof's queries leave through the egress firewall like everything else the scanner sends; the arrow is drawn straight from the DNS proof box to keep its row.

@@ -47,10 +47,10 @@ def flash(request):
 
 DIAGRAM_DARK = "momus-dataflow.svg"
 DIAGRAM_LIGHT = "momus-dataflow-light.svg"
-DIAGRAM_SIZE = (3580, 2871)          # the exports' own width and height attributes (tests check they match)
+DIAGRAM_SIZE = (3580, 3056)          # the exports' own width and height attributes (tests check they match)
 DIAGRAM_ALT = ("Momus data flow diagram: your browser and the brain (the web application) on top, the scanner below it, "
-               "joined only by the jobs and published folders; the optional seeder under the scanner; the model provider "
-               "and the third-party services along the edges; red arrows mark the flows that carry a credential, and "
+               "joined only by the jobs and published folders; the optional seeder under the scanner; the model provider, "
+               "NVD for the optional vulnerability lookups, and the third-party services along the edges; red arrows mark the flows that carry a credential, and "
                "numbered tabs mark the flows listed below.")
 # on the data flows page, the heading over the document itself, so its lead paragraphs do not read as part of the legend
 WHAT_IS_SENT = "What is sent, and how to turn it off"

@@ -341,7 +341,7 @@ def test_the_data_flows_page_opens_with_the_diagram_then_the_flows_then_the_docu
     assert order == sorted(order)
     flows = body[body.index('id="numbered-flows"'):body.index('id="colors-and-lines"')]
     assert re.search(r'href="#colors-and-lines">Colors and lines</a></li>\s*<li><a href="#what-is-sent">', body)
-    assert flows.count("<li>") == 15 and "threat model (<code>../threat-model.md</code>)" in flows
+    assert flows.count("<li>") == 16 and "threat model (<code>../threat-model.md</code>)" in flows
 
 
 def test_the_data_flows_document_has_its_own_heading_after_the_legend(admin):
