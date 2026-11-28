@@ -31,7 +31,7 @@ class TestNormNuclei(unittest.TestCase):
         self.assertEqual([k for k, _, _ in out], ["tech", "tech", "tech"])
 
     def test_unknown_severity_noise_template_is_tech(self):
-        # nuclei reports severity "unknown" for dns-rebinding; it used to slip past the info-only gate
+        # nuclei reports severity "unknown" for dns-rebinding; the info-only gate must still class it as tech
         out = self.kinds([rec("dns-rebinding", "box2.example.test", "unknown", tags=("dns", "rebinding"))])
         self.assertEqual(out, [("tech", "box2.example.test", "dns-rebinding")])
 

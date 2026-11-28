@@ -230,8 +230,9 @@ gate(){
 # called only from the phase functions, which are started by name; shellcheck cannot follow that
 # shellcheck disable=SC2329
 cover_reset(){ local s; for s in "$@"; do : > "$RUN_DIR/coverage/$s.txt"; done; }
-# the approval must carry the inventory it was bound to, and that inventory must cover every domain in the scope
-# as it is now (in lab mode: every lab target); approve.py is the one place that decides
+# the approval must carry the inventory it was bound to, and that inventory must cover at least one domain in the
+# scope as it is now (in lab mode: every lab target); a domain it does not cover is held back. approve.py is the one
+# place that decides
 approval_ok(){
   local lab=(); [ "$LAB" -eq 1 ] && lab=(--lab-targets-file "$TARGETS_FILE")
   python3 -I -B "$PIPE/approve.py" --root "$BASE" --scope "$SCOPE" check-approval "${lab[@]}" >/dev/null 2>>"$LOG"

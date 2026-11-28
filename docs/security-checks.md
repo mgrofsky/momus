@@ -79,8 +79,7 @@ Fails on any finding at low severity or above, at any confidence, that is not ac
 ## CodeQL
 
 The query suite is `security-extended`: every security query in the default suite plus the security queries with
-lower precision or severity. `security-and-quality` would add maintainability and reliability queries, which report
-code style rather than weaknesses, and every result fails this check. The vendored htmx bundle
+lower precision or severity. The vendored htmx bundle
 (`brain/app/static/vendor`) is excluded in `tests/security/codeql-config.yml`: it is a pinned, minified upstream
 release whose findings cannot be read or fixed here.
 
@@ -152,10 +151,9 @@ resolving or installing anything (`--require-hashes --no-deps --disable-pip`). I
 ## Image scan
 
 `tests/security/run_image_scan.sh` builds the three runtime images from the tree under their own tags
-(`momus-imagescan-brain` and so on), saves each to a file, and scans the file with Grype from its pinned image. Grype
-was chosen over Trivy because of the scanner image: Kali names a distribution neither tool tracks, Trivy then matches
-none of its Debian packages and reported no Go binaries either (a scan of the scanner image found nothing at all),
-while Grype can be told which Debian release to match against. Grype downloads its vulnerability database from `grype.anchore.io` (checked against the
+(`momus-imagescan-brain` and so on), saves each to a file, and scans the file with Grype from its pinned image. Kali, the scanner image's base,
+names a distribution that vulnerability databases do not track, and Grype can be told which Debian release to match
+it against (below). Grype downloads its vulnerability database from `grype.anchore.io` (checked against the
 listed SHA-256); nothing about the images is sent anywhere.
 
 **Policy.**

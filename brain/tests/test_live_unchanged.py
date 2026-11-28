@@ -1,4 +1,4 @@
-"""A poll that finds nothing changed changes nothing on screen (step 22a). Every polled fragment (a job's live lanes, the
+"""A poll that finds nothing changed changes nothing on screen. Every polled fragment (a job's live lanes, the
 Runs page's Jobs list, the Scope page's domains, the analyst's status) carries a short hash of its own content in an
 hx-headers attribute; the poll sends it back in the X-Momus-Live request header, and the brain answers 204 No Content
 (htmx does not swap) when the fragment it would send has the same hash. The value is accepted only in the exact form

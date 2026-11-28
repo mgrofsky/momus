@@ -526,7 +526,7 @@ def still_figures(page, tries=6):
     return None, "the lanes kept changing between samples"
 
 
-# No flicker (step 22a). Installed before any page script in the watcher contexts only. From the window's load event on
+# No flicker. Installed before any page script in the watcher contexts only. From the window's load event on
 # (live.js has drawn by then, and the first poll is 2 s away) it looks at the job page on every DOM mutation and on
 # every animation frame: a lane, the running lane's packets or the "now" panel without its SVG figure is an empty slot;
 # the lanes table's width and height and each lane row's height are recorded per view of the lanes (the Phase, State,
@@ -676,7 +676,7 @@ def flicker_results(tabs, jid):
     c.close()
 
 
-# The activity strip (step 22b). Installed before any page script in the strip watcher contexts. From the window's load
+# The activity strip. Installed before any page script in the strip watcher contexts. From the window's load
 # event on it looks at the strip on every DOM mutation and every animation frame: while the strip names a job, a figure
 # slot without its SVG is an empty slot, and the top of <main> (the page below the strip) is recorded, which must keep
 # one value. Every distinct status sentence is recorded in order, and every poll of the strip as [HTTP status, the job
