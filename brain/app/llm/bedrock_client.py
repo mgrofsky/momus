@@ -22,7 +22,7 @@ here, and only when a client is built."""
 import re
 import json
 
-from .base import (AuthError, BadModel, BadResponse, NotConfigured, Provider, RateLimited, Refused, RequestRejected,
+from .base import (check_failed, AuthError, BadModel, BadResponse, NotConfigured, Provider, RateLimited, Refused, RequestRejected,
                    Timeout, Unavailable, by_status, log_failure, spent, status_of)
 from .schema import wire
 
@@ -40,6 +40,7 @@ _CODES = {
     "ModelTimeoutException": Timeout, "ResourceNotFoundException": BadModel, "ValidationException": RequestRejected,
     "InternalServerException": Unavailable, "ServiceUnavailableException": Unavailable, "ModelErrorException": Unavailable,
 }
+_CODE_STATUS = {"AccessDeniedException": 403, "UnrecognizedClientException": 401, "ExpiredTokenException": 401}
 PROFILE_PREFIXES = ("us.", "eu.", "apac.", "ca.", "au.", "jp.", "us-gov.", "global.")
 
 
@@ -169,5 +170,5 @@ class BedrockProvider(Provider):
                 status = ((d.get("modelDetails") or {}).get("modelLifecycle") or {}).get("status")
         except (self._ClientError, self._BotoCoreError) as e:
             log_failure(NAME, e)
-            raise self._classify(e)() from None
+            raise check_failed(self._classify(e), e, _CODE_STATUS) from None
         return f"model {self.model} is known to Bedrock in {self._region} (status {str(status)[:20]})"

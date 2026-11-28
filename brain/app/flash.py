@@ -180,6 +180,14 @@ def _messages():
     for name in dir(watches):                                     # the version-watch form's fixed sentences
         if name.startswith("E_") and isinstance(getattr(watches, name), str):
             m["watch-" + name[2:].lower().replace("_", "-")] = getattr(watches, name)
+    from .analyst import check
+    from .llm import vertex_client
+    for code, text in check.RESULTS.items():                      # the connection check's results
+        m["check-" + code] = text
+    m["check-busy"], m["check-too-soon"] = check.E_BUSY, check.E_TOO_SOON
+    for name in dir(vertex_client):                               # the Vertex AI settings' fixed sentences
+        if name.startswith("E_") and isinstance(getattr(vertex_client, name), str):
+            m["vertex-" + name[2:].lower().replace("_", "-")] = getattr(vertex_client, name)
     m["provider-proxy"] = factory.E_PROXY
     m["provider-region"] = factory.E_REGION
     return m

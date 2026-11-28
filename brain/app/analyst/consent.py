@@ -1,7 +1,7 @@
 """The admin's confirmation of what the analyst sends, and to whom. The analyst refuses to run until a signed-in
 person has confirmed the plain statement below on the Settings page. The confirmation stores the SHA-256 of the
 statement's exact text, and it counts only while that equals the hash of the statement as it reads now:
-any change to what the statement says (the provider, its region, the model, the metadata-only or automatic-brief
+any change to what the statement says (the provider, its region or project, the model, the metadata-only or automatic-brief
 setting, the proxy) asks again. Each confirmation is one audit entry (analyst-consent) under the signed-in person."""
 import hashlib
 import json
@@ -14,8 +14,12 @@ KEY = "analyst_consent"
 
 
 def basis(settings):
-    return {"provider": settings.analyst_provider, "region": settings.analyst_region if settings.analyst_provider == "bedrock" else "",
-            "metadata_only": bool(settings.analyst_metadata_only)}
+    b = {"provider": settings.analyst_provider,
+         "region": settings.analyst_region if settings.analyst_provider in ("bedrock", "vertex") else "",
+         "metadata_only": bool(settings.analyst_metadata_only)}
+    if settings.analyst_provider == "vertex":
+        b["project"] = settings.analyst_project
+    return b
 
 
 def statement(settings):
@@ -37,11 +41,28 @@ def statement(settings):
             "only when a person asks for a brief or a chat answer (the automatic brief is off)")
     via = (f", through the proxy {s.analyst_proxy} (MOMUS_ANALYST_PROXY; it sees which provider is contacted and how much is "
            "sent, not the content: TLS inspection by the proxy is not supported)" if getattr(s, "analyst_proxy", "") else "")
+    if s.analyst_provider == "vertex":
+        return _vertex(s, via, when, sent, text_part)
     return (f"The analyst sends requests to {factory.label(s)}, model {s.analyst_model or '(the test model)'}{via}, {when}. "
             f"Each request holds fixed instructions, the task (for chat, the question as typed), and the tool results so far: {sent}. "
             f"{text_part} The provider's API key is sent only as its credential. Nothing is sent until you confirm, and you are asked "
             "again whenever this statement changes: the provider, its region, the model, the metadata-only or automatic-brief "
             "setting, or the proxy.")
+
+
+GLOBAL_NOTE = ("The location is global: Google serves each request from any region where the model is available, so the "
+               "region where the data is processed is not controlled (the global endpoint offers no data residency). ")
+
+
+def _vertex(s, via, when, sent, text_part):
+    region = "" if s.analyst_region == "global" else f" The location is {s.analyst_region}: the requests go to that region's endpoint. "
+    return (f"The analyst sends requests to {factory.label(s)}, model {s.analyst_model}{via}, {when}. "
+            f"Each request holds fixed instructions, the task (for chat, the question as typed), and the tool results so far: {sent}. "
+            f"{text_part}{region or ' ' + GLOBAL_NOTE}"
+            "The service account key never leaves the brain: it signs a token request to oauth2.googleapis.com, and only the "
+            "short-lived access token it returns is sent, as the credential, to "
+            f"{factory.vertex_host(s)}. Nothing is sent until you confirm, and you are asked again whenever this statement "
+            "changes: the provider, its project or location, the model, the metadata-only or automatic-brief setting, or the proxy.")
 
 
 E_CHANGED = ("The statement changed since this page was loaded, so nothing was confirmed. Read the statement below "
@@ -80,7 +101,7 @@ def confirm(db, settings, actor, address):
                    (KEY, value, actor, iso()))
         b = basis(settings)
         audit.write(db, actor, "analyst-consent", target=b["provider"],
-                    detail=f"region {b['region'] or '-'}; metadata-only {'on' if b['metadata_only'] else 'off'}; statement sha256 "
+                    detail=f"{'project ' + b['project'] + '; ' if 'project' in b else ''}region {b['region'] or '-'}; metadata-only {'on' if b['metadata_only'] else 'off'}; statement sha256 "
                            f"{statement_sha(settings)}", address=address)
         db.execute("COMMIT")
     except Exception:

@@ -10,7 +10,7 @@ The analyst is an AI assistant inside the brain (the web application). It reads 
 
 The [data lineage diagram](diagrams/ai-lineage.md) shows where everything the model sees comes from, what its output passes through, and the record each run keeps.
 
-It works with Anthropic (Claude), OpenAI, Google's Gemini API, and Amazon Bedrock, through their official Python SDKs. It uses no agent framework: it is one plain loop, owned by this project, with one shared context per run.
+It works with Anthropic (Claude), OpenAI, Google's Gemini API, and Amazon Bedrock, through their official Python SDKs, and with Gemini models on Google Cloud Vertex AI, through Vertex AI's REST API (see "Vertex AI" below). It uses no agent framework: it is one plain loop, owned by this project, with one shared context per run.
 
 ## Why the design is strict
 
@@ -22,10 +22,12 @@ Set these in `.env` (see `.env.example`) or the container's environment, then re
 
 | Setting | Meaning |
 |---|---|
-| `MOMUS_ANALYST_PROVIDER` | `none` (default), `anthropic`, `openai`, `gemini`, or `bedrock`. `mock` and `susceptible` are test providers, refused outside lab mode. |
-| `MOMUS_ANALYST_MODEL` | The provider's model id. It is configuration only: nothing in the code depends on a particular model. Example ids, for illustration only (model ids change; check the provider's model list): Anthropic `claude-opus-5-5`; OpenAI `gpt-6.2-astra`; Gemini `gemini-3.8-flash`; Bedrock `global.anthropic.claude-sonnet-5-5` (an inference profile id). |
+| `MOMUS_ANALYST_PROVIDER` | `none` (default), `anthropic`, `openai`, `gemini`, `bedrock`, or `vertex`. `mock` and `susceptible` are test providers, refused outside lab mode. |
+| `MOMUS_ANALYST_MODEL` | The provider's model id. It is configuration only: nothing in the code depends on a particular model. Example ids, for illustration only (model ids change; check the provider's model list): Anthropic `claude-opus-5-5`; OpenAI `gpt-6.2-astra`; Gemini and Vertex AI `gemini-3.8-flash`; Bedrock `global.anthropic.claude-sonnet-5-5` (an inference profile id). For Vertex AI the id is one path segment of letters, digits, `.`, `_`, `@`, and `-`. |
 | `MOMUS_ANALYST_API_KEY` or `MOMUS_ANALYST_API_KEY_FILE` | The key, or a file holding it (a Docker secret, for example `/run/secrets/momus_analyst_api_key`). Required for Anthropic, OpenAI, and Gemini. For Bedrock it is optional and means a Bedrock API key; without it Bedrock uses the default AWS credential chain (environment, shared files, container or instance role). |
-| `MOMUS_ANALYST_REGION` | Bedrock only, required (for example `us-east-1`). |
+| `MOMUS_ANALYST_REGION` | Bedrock: required, an AWS region (for example `us-east-1`). Vertex AI: required, a Google Cloud region (for example `europe-west4`) or `global`. |
+| `MOMUS_ANALYST_PROJECT` | Vertex AI only, required: the Google Cloud project id (6 to 30 lower-case letters, digits, and hyphens). |
+| `MOMUS_ANALYST_CREDENTIALS_FILE` | Vertex AI only, required: the path of a service account key file, given to the brain as a Docker secret (for example `/run/secrets/momus_analyst_vertex_key`). There is no variable for the key itself. |
 | `MOMUS_ANALYST_METADATA_ONLY` | `1` keeps every piece of text taken from scanned sites out of the prompts (see "What the provider receives"). |
 | `MOMUS_ANALYST_AUTO_BRIEF` | `1` writes a brief each time a new snapshot appears. Off by default. |
 | `MOMUS_ANALYST_TIMEOUT_SECONDS` | One provider request (default 120, 10-600). |
@@ -37,11 +39,11 @@ Set these in `.env` (see `.env.example`) or the container's environment, then re
 The analyst reads **only** these variables (and, for Bedrock without a key, the standard AWS credential variables its default credential chain reads). The rest is enforced in two ways:
 
 - **Overridden by explicit arguments.** Each adapter passes the key, the provider's address, the HTTP client, and the timeouts to the SDK itself. The HTTP client is built by the brain with `trust_env=False` (no proxy, CA bundle, or `.netrc` variable has any effect) and never follows a redirect (a redirect answer is an error, so the key is never sent on to another host). Bedrock, on both paths (with a key and with the default chain), gets its endpoint passed explicitly, built from the validated region (`https://bedrock-runtime.<region>.amazonaws.com`, and `bedrock.<region>` for the model check), so `AWS_ENDPOINT_URL` and `AWS_ENDPOINT_URL_<SERVICE>` cannot move it; its CA bundle is the image's certifi file and its proxy setting is never left to the environment.
-- **Removed at start-up.** Variables an SDK reads at import, or that no constructor argument overrides, are removed from the brain process's environment before any SDK is loaded (`brain/app/llm/envguard.py`, run first by `run.py` and by the smoke tool; the names removed are logged, never the values): every `ANTHROPIC_*` (including `ANTHROPIC_LOG`, which would raise the SDK's log level and put prompts in the container log, `ANTHROPIC_CUSTOM_HEADERS`, and the OpenTelemetry tracing switches), every `OPENAI_*` and `AZURE_OPENAI_*` (including `OPENAI_LOG` and `OPENAI_CUSTOM_HEADERS`), every `GOOGLE_GENAI_*` (record-and-replay mode, HTTP client choice, default headers, debug, API version, Vertex switches), `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GEMINI_BASE_URL`, `GOOGLE_VERTEX_BASE_URL`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_API_USE_MTLS_ENDPOINT`, `GOOGLE_API_USE_CLIENT_CERTIFICATE`, `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES`; the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, any letter case); the trust-store and key-log variables (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE`, `SSLKEYLOGFILE`, which would write TLS session keys to a file), `NETRC`; and for botocore `BOTOCORE_EXPERIMENTAL__PLUGINS` (it loads modules named there), `BOTO_EXPERIMENTAL__ADD_PROXY_HOST_HEADER`, `BOTO_EXPERIMENTAL__NO_EMPTY_CONTINUE`, `AWS_DATA_PATH`, `AWS_ENDPOINT_URL*`, `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS`, `AWS_USE_FIPS_ENDPOINT`, `AWS_USE_DUALSTACK_ENDPOINT`, `AWS_CSM_*` (client-side monitoring), and the behavior switches the client config already sets (`AWS_DEFAULTS_MODE`, `AWS_MAX_ATTEMPTS`, `AWS_RETRY_MODE`, checksum, compression, host-prefix, account-id-endpoint, auth-scheme, SigV4a, and endpoint-discovery settings, `AWS_SDK_UA_APP_ID`).
+- **Removed at start-up.** Variables an SDK reads at import, or that no constructor argument overrides, are removed from the brain process's environment before any SDK is loaded (`brain/app/llm/envguard.py`, run first by `run.py` and by the smoke tool; the names removed are logged, never the values): every `ANTHROPIC_*` (including `ANTHROPIC_LOG`, which would raise the SDK's log level and put prompts in the container log, `ANTHROPIC_CUSTOM_HEADERS`, and the OpenTelemetry tracing switches), every `OPENAI_*` and `AZURE_OPENAI_*` (including `OPENAI_LOG` and `OPENAI_CUSTOM_HEADERS`), every `GOOGLE_GENAI_*` (record-and-replay mode, HTTP client choice, default headers, debug, API version, Vertex switches), `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GEMINI_BASE_URL`, `GOOGLE_VERTEX_BASE_URL`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_API_USE_MTLS_ENDPOINT`, `GOOGLE_API_USE_CLIENT_CERTIFICATE`, `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES`; the variables `google-auth` reads that could move a destination, a credential source, or a transport (`GCE_METADATA_HOST`, `GCE_METADATA_ROOT`, `GCE_METADATA_IP`, `GCE_METADATA_TIMEOUT`, `GCE_METADATA_DETECT_RETRIES`, `GCE_METADATA_MTLS_MODE`, `NO_GCE_CHECK`, `GCLOUD_PROJECT`, `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_API_CERTIFICATE_CONFIG`, `GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN`, `APPENGINE_RUNTIME`, every `CLOUDSDK_*`, every `GOOGLE_AUTH_*`); the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, any letter case); the trust-store and key-log variables (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE`, `SSLKEYLOGFILE`, which would write TLS session keys to a file), `NETRC`; and for botocore `BOTOCORE_EXPERIMENTAL__PLUGINS` (it loads modules named there), `BOTO_EXPERIMENTAL__ADD_PROXY_HOST_HEADER`, `BOTO_EXPERIMENTAL__NO_EMPTY_CONTINUE`, `AWS_DATA_PATH`, `AWS_ENDPOINT_URL*`, `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS`, `AWS_USE_FIPS_ENDPOINT`, `AWS_USE_DUALSTACK_ENDPOINT`, `AWS_CSM_*` (client-side monitoring), and the behavior switches the client config already sets (`AWS_DEFAULTS_MODE`, `AWS_MAX_ATTEMPTS`, `AWS_RETRY_MODE`, checksum, compression, host-prefix, account-id-endpoint, auth-scheme, SigV4a, and endpoint-discovery settings, `AWS_SDK_UA_APP_ID`).
 
 Kept: the AWS credential variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_PROFILE`, the shared config and credentials file paths, the container and web-identity variables, the instance metadata settings, `AWS_BEARER_TOKEN_BEDROCK`) and `AWS_REGION`/`AWS_DEFAULT_REGION` (the Bedrock clients pass the region explicitly). A test (`brain/tests/test_analyst_sdk_env.py::test_at_start_up_no_planted_variable_has_any_effect_on_any_client`) plants every exact name above, one example name for each prefix (such as `ANTHROPIC_*`), and a set of values chosen to act if read, applies the start-up step, builds each provider's client, and checks that no proxy, trust-store, extra-header, endpoint, or log-level setting from the environment reaches a client. A control test without the start-up step (`brain/tests/test_analyst_sdk_env.py::test_the_explicit_clients_alone_defeat_the_proxy_ca_and_endpoint_variables`) shows that Anthropic's log-level and header variables would otherwise act.
 
-Then, on the **Settings** page, an admin confirms a plain statement of what will be sent to which provider. Until then the analyst refuses to run. The confirmation is written to the audit log with the SHA-256 of the statement's exact text, and it counts only while that matches the statement as it reads now: any change to it (the provider, its region, the model, the metadata-only or automatic-brief setting, or the proxy) asks again. The form carries the SHA-256 of the statement the page showed, and the confirmation is refused when that is not the statement as it reads when the form arrives (it changed after the page was loaded), so an admin confirms only the text they read.
+Then, on the **Settings** page, an admin confirms a plain statement of what will be sent to which provider. Until then the analyst refuses to run. The confirmation is written to the audit log with the SHA-256 of the statement's exact text, and it counts only while that matches the statement as it reads now: any change to it (the provider, its region, for Vertex AI its project, the model, the metadata-only or automatic-brief setting, or the proxy) asks again. The form carries the SHA-256 of the statement the page showed, and the confirmation is refused when that is not the statement as it reads when the form arrives (it changed after the page was loaded), so an admin confirms only the text they read. The JSON route (`POST /api/v1/settings/analyst/consent`) requires the same: `statement_sha256`, as `GET /api/v1/settings` returned it, or the answer is `409`.
 
 To check a provider by hand with your own key before using it in the app: Put `MOMUS_ANALYST_PROVIDER` and `MOMUS_ANALYST_MODEL` (and, for Bedrock, `MOMUS_ANALYST_REGION`) in `.env`; `docker compose run` gives the brain's settings from `.env` to this one-off container too. Leave `MOMUS_ANALYST_API_KEY` empty, because a key there is used instead of the file. Put the key in a file, `secrets/momus_analyst_api_key` beside `compose.yaml`, with an editor rather than `echo`, so that it never appears on a command line or in your shell history. The brain reads the first line of that file, and the file must be readable by the container's user (uid 10001). Never commit the `secrets` folder. Then run:
 
@@ -52,11 +54,73 @@ docker compose run --rm --no-deps \
   --entrypoint python3 brain -B -m tools.smoke_provider
 ```
 
+For Vertex AI, mount the service account key file the same way (`-v "$PWD/secrets/momus_analyst_vertex_key:/run/secrets/momus_analyst_vertex_key:ro"`, `-e MOMUS_ANALYST_CREDENTIALS_FILE=/run/secrets/momus_analyst_vertex_key`) instead of the API key file.
+
 `tools/smoke_provider.py` checks the model, runs one brief on built-in demo data (no scan data of yours is sent), and prints the outcome and token use. It sends that demo data to the provider. The brain's network must allow the provider (next section).
+
+## Setting up a provider
+
+Each provider below needs its settings in `.env`, its credential in a file given to the brain as a Docker secret (a file under `secrets/` beside `compose.yaml`, written with an editor, readable by the container's user, uid 10001, never committed; `compose.yaml` has the commented `secrets:` lines), a restart of the brain, and then, on the Settings page, Check connection and the confirmation of the statement. The Analyst page and the Settings page show the same list.
+
+### Anthropic
+
+- Settings: `MOMUS_ANALYST_PROVIDER=anthropic`, `MOMUS_ANALYST_MODEL`.
+- Key: an Anthropic API key in the file named by `MOMUS_ANALYST_API_KEY_FILE` (or in `MOMUS_ANALYST_API_KEY`).
+- The provider receives the requests described in "What the provider receives", with the key as the credential.
+- Host contacted: `api.anthropic.com`.
+- Check connection reads the model (`models.retrieve`).
+
+### OpenAI
+
+- Settings: `MOMUS_ANALYST_PROVIDER=openai`, `MOMUS_ANALYST_MODEL`.
+- Key: an OpenAI API key in the file named by `MOMUS_ANALYST_API_KEY_FILE` (or in `MOMUS_ANALYST_API_KEY`).
+- The provider receives the requests described in "What the provider receives", with `store: false`, and the key as the credential.
+- Host contacted: `api.openai.com`.
+- Check connection reads the model (`models.retrieve`).
+
+### Gemini API
+
+- Settings: `MOMUS_ANALYST_PROVIDER=gemini`, `MOMUS_ANALYST_MODEL`.
+- Key: a Gemini API key in the file named by `MOMUS_ANALYST_API_KEY_FILE` (or in `MOMUS_ANALYST_API_KEY`).
+- The provider receives the requests described in "What the provider receives", with the key as the credential.
+- Host contacted: `generativelanguage.googleapis.com`.
+- Check connection reads the model (`models.get`).
+
+### Amazon Bedrock
+
+- Settings: `MOMUS_ANALYST_PROVIDER=bedrock`, `MOMUS_ANALYST_MODEL` (a model id or an inference profile id), `MOMUS_ANALYST_REGION` (an AWS region).
+- Key: optional. A Bedrock API key in the file named by `MOMUS_ANALYST_API_KEY_FILE`; without one, the default AWS credential chain (environment, shared files, container or instance role).
+- The provider receives the requests described in "What the provider receives", signed or carrying the Bedrock API key.
+- Hosts contacted: `bedrock-runtime.<region>.amazonaws.com` (the model) and `bedrock.<region>.amazonaws.com` (the model check), plus the AWS credential endpoints the default chain uses when there is no key.
+- Check connection reads the model or the inference profile (`get_foundation_model`, `get_inference_profile`).
+
+### Vertex AI
+
+Gemini models on Google Cloud Vertex AI, under your own Google Cloud project.
+
+- Settings: `MOMUS_ANALYST_PROVIDER=vertex`, `MOMUS_ANALYST_MODEL` (for example `gemini-3.8-flash`), `MOMUS_ANALYST_PROJECT` (the project id), `MOMUS_ANALYST_REGION` (a Google Cloud region such as `europe-west4`, or `global`).
+- Credential: a **service account key file**, the JSON file Google Cloud gives when you create a key for a service account. Save it as `secrets/momus_analyst_vertex_key`, mount it as a Docker secret (the commented lines in `compose.yaml`), and set `MOMUS_ANALYST_CREDENTIALS_FILE=/run/secrets/momus_analyst_vertex_key`. The brain reads the whole file once at start-up (at most 16 KiB, a regular file that is not itself a symbolic link (the check covers the last part of the path only)), checks and parses it once there, and accepts it only when it is a JSON object with `type` `service_account`, `client_email`, `private_key_id`, and an unencrypted RSA `private_key` in PEM form. A file whose `token_uri` is present and not exactly `https://oauth2.googleapis.com/token`, or whose `universe_domain` is present and not `googleapis.com`, is refused: the token endpoint is fixed in the code and never taken from the file. Any refusal is one fixed sentence on the Settings page, and no request is made.
+- Role: grant the service account **Vertex AI User** (`roles/aiplatform.user`, which holds `aiplatform.endpoints.predict`) on the project, and enable the Vertex AI API in it.
+- What Google receives: at `oauth2.googleapis.com`, a token request signed with the key (the service account's email, the scope `https://www.googleapis.com/auth/cloud-platform`, a one-hour lifetime); the key itself is never sent. At the model's host, the requests described in "What the provider receives", with the access token as the credential, for the project and location you set.
+- Hosts contacted: `oauth2.googleapis.com` and `<region>-aiplatform.googleapis.com`, or `aiplatform.googleapis.com` for `global`. With `global`, Google serves each request from any region where the model is available, so the region where the data is processed is not controlled; the statement on the Settings page says so.
+- Check connection: the token request and one `countTokens` request for the model whose only content is the word `ping`.
+
+The Vertex AI adapter (`brain/app/llm/vertex_client.py`) calls the REST API itself and uses neither the `google-genai` SDK nor `google-auth`. Both requests go through one HTTP client the brain builds (`trust_env=False`, no redirects, `MOMUS_ANALYST_PROXY` or no proxy), and before each send the URL is checked: `https`, port 443, and the host exactly `oauth2.googleapis.com` or the one API host derived from the validated region. A redirect answer is an error and is never followed. Each request has one wall-clock deadline, `MOMUS_ANALYST_TIMEOUT_SECONDS` (or less, as the run's time runs out), for all of it: connecting, a proxy's `CONNECT`, the status line, the headers, and the body; at the deadline the connection is closed and the request fails as a timeout. Requests ask for `Accept-Encoding: identity`, an answer with any other `Content-Encoding` is refused, and the size caps (64 KiB for the token answer, 4 MiB for the model's) count bytes as they arrive. The brain never contacts the metadata address `169.254.169.254` and never uses application default credentials. The access token is kept in memory only, reused until five minutes before it expires, and never logged.
+
+### Checking the connection
+
+On the Settings page, **Check connection** makes one request with the configured provider and shows one fixed result: reachable and the model is available; the key or credentials were refused; no access (a missing permission, or the API is not enabled); the model was not found; rate limited; timed out; could not connect; the provider rejected the request; or not configured. What one check sends, by provider:
+
+- Anthropic, OpenAI, Gemini API: the API key and the model name, in one request that reads the model (`api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`).
+- Amazon Bedrock: one request signed with the AWS credentials (or carrying the Bedrock API key) that names the model or inference profile, to `bedrock.<region>.amazonaws.com`.
+- Vertex AI: a token request signed with the service account key (the service account's email and the `cloud-platform` scope; the key itself is not sent) to `oauth2.googleapis.com`, then, with the access token it returns, the project, the region, and the model name in one `countTokens` request whose only text is the word `ping`, to the region's `aiplatform.googleapis.com` host.
+- The mock provider (lab mode): nothing.
+
+It sends no scan data, so it can be used before the statement is confirmed. The Settings page shows the same list. One check runs at a time, at most one every 10 seconds; each check is written to the audit log (`analyst-check`, with the provider and the result). Nothing from the provider's answer is shown, logged, or stored. In lab mode it is refused for a real provider and answered by the mock provider.
 
 ## Network
 
-The brain needs outbound HTTPS only to the chosen provider: `api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, or `bedrock-runtime.<region>.amazonaws.com` and `bedrock.<region>.amazonaws.com` (plus the AWS credential endpoints your credential chain uses). Nothing in the stack limits it to that: the brain's network is an ordinary Docker bridge network, and Docker does not restrict a container's outbound destinations. If you need that limit, put a firewall rule in front of the brain, or an egress proxy and set `MOMUS_ANALYST_PROXY` to it (the proxy variables of the environment are ignored). With the provider `none`, the analyst makes no outbound connection (vulnerability lookups at NVD, off by default, are the brain's only other one: see `docs/version-watch.md`). In lab mode the brain is on an internal network with no route out, and only the test providers work.
+The brain needs outbound HTTPS only to the chosen provider: `api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, `bedrock-runtime.<region>.amazonaws.com` and `bedrock.<region>.amazonaws.com` (plus the AWS credential endpoints your credential chain uses), or, for Vertex AI, `oauth2.googleapis.com` and `<region>-aiplatform.googleapis.com` (`aiplatform.googleapis.com` for `global`). Nothing in the stack limits it to that: the brain's network is an ordinary Docker bridge network, and Docker does not restrict a container's outbound destinations. If you need that limit, put a firewall rule in front of the brain, or an egress proxy and set `MOMUS_ANALYST_PROXY` to it (the proxy variables of the environment are ignored). With the provider `none`, the analyst makes no outbound connection (vulnerability lookups at NVD, off by default, are the brain's only other one: see `docs/version-watch.md`). In lab mode the brain is on an internal network with no route out, and only the test providers work.
 
 ## What the provider receives
 
@@ -81,7 +145,7 @@ Redaction is pattern matching and will miss things: secrets with no recognizable
 
 **Metadata-only mode** (`MOMUS_ANALYST_METADATA_ONLY=1`) drops the whole `untrusted` part of every tool result (so also the reasons people typed for marks) and the accepted notes. The provider then receives only identifiers, IP addresses, severities, scores, versions, counts, and vocabulary values, plus the system text, the task, and (for chat) the question you typed. Host names, IP addresses, and finding keys are still sent: they identify your systems.
 
-The key is sent only as the provider's credential. It is never logged, never stored in the database, never shown in the UI or the API, and never put in an error message.
+The key is sent only as the provider's credential. It is never logged, never stored in the database, never shown in the UI or the API, and never put in an error message. For Vertex AI the service account key never leaves the brain: it signs the token request, and only the short-lived access token is sent to the model's host; the key file's content and the access token are held the same way (never logged, stored, shown, or put in an error).
 
 To turn the analyst off, set `MOMUS_ANALYST_PROVIDER=none` (the default) and restart.
 
@@ -170,9 +234,10 @@ The answer schema uses one small dialect every provider accepts: an object root;
 | Anthropic | Messages (`messages.create`) | `output_config.format` with `type: json_schema` |
 | OpenAI | Responses (`responses.create`) | `text.format` with `type: json_schema`, `strict: true` |
 | Gemini | `models.generate_content` | `response_mime_type: application/json` with `response_json_schema` |
+| Vertex AI | REST `generateContent` (`v1beta1`, the version the pinned `google-genai` SDK uses for Vertex AI) | `generationConfig.responseMimeType: application/json` with `generationConfig.responseJsonSchema` |
 | Bedrock | Converse | `outputConfig.textFormat` with `type: json_schema` (the schema as a JSON string). A model on Bedrock that does not support structured output refuses the request, and the run stops with a fixed message. |
 
-SDK retries are turned off; the loop owns retries so its limits count every request.
+SDK retries are turned off, and the Vertex AI adapter makes one attempt per request; the loop owns retries so its limits count every request.
 
 ## Lab mode and the test providers
 

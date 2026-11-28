@@ -40,23 +40,38 @@
 <dl class="facts">
 <dt>provider</dt><dd><code>{{ analyst.provider }}</code> ({{ analyst.provider_label }})</dd>
 <dt>model</dt><dd><code>{{ analyst.model or "not set" }}</code></dd>
-{% if analyst.provider == "bedrock" %}<dt>region</dt><dd><code>{{ analyst.region or "not set" }}</code></dd>{% endif %}
-<dt>key</dt><dd>{{ analyst.key }}</dd>
+{% if analyst.provider == "vertex" %}<dt>project</dt><dd><code>{{ analyst.project or "not set" }}</code></dd>{% endif %}
+{% if analyst.provider in ("bedrock", "vertex") %}<dt>region</dt><dd><code>{{ analyst.region or "not set" }}</code></dd>{% endif %}
+{% if analyst.provider == "vertex" %}<dt>service account key file</dt><dd>{{ analyst.credentials_file }}</dd>{% else %}<dt>key</dt><dd>{{ analyst.key }}</dd>{% endif %}
+<dt>ready</dt><dd id="analyst-ready">{% if analyst.ready %}yes{% else %}no: {{ analyst.problem }}{% endif %}</dd>
 {% for k, v in analyst.limits.items() %}<dt>{{ k|replace("_"," ") }}</dt><dd><code>{{ v }}</code></dd>{% endfor %}
 <dt>automatic brief for each new snapshot</dt><dd><code>{{ analyst.auto_brief }}</code></dd>
 <dt>accepted notes in prompts, at most (characters)</dt><dd><code>{{ analyst.memory_chars }}</code></dd>
 <dt>prompts and responses stored (debug)</dt><dd><code>{{ analyst.debug }}</code>{% if analyst.debug_requested and not analyst.debug %} (requested, but never in lab mode){% endif %}</dd>
 <dt>tokens used today (UTC)</dt><dd><code>{{ analyst.tokens_today }}</code> of <code>{{ analyst.limits.daily_token_budget }}</code>, in {{ analyst.runs_today }} run(s)</dd>
 </dl>
-{% if analyst.problem %}
-<p class="rule">{{ analyst.problem }}</p>
-{% else %}
+<h3>Check connection</h3>
+<form method="post" action="/settings/analyst/check" class="row" id="analyst-check">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button>Check connection</button>
+  <span class="note">One request with the configured provider. {{ analyst.check_sends }} {{ analyst.check_when }}</span>
+</form>
+<details id="analyst-providers"><summary>The settings each provider needs</summary>
+<div class="scroll"><table><thead><tr><th>Provider</th><th>Settings in <code>.env</code></th><th>Credential</th><th>Hosts contacted</th><th>Check connection sends</th></tr></thead><tbody>
+{% for p in analyst_setup %}<tr><td class="nowrap"><a href="/docs/analyst#{{ p.doc }}">{{ p.name }}</a></td>
+<td>{% for v in p.settings %}<code>{{ v }}</code>{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+<td>{{ p.credential }}</td><td>{% for h in p.hosts %}<code>{{ h }}</code>{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+<td>{{ check_sends[p.provider] }}</td></tr>{% endfor %}
+</tbody></table></div>
+<p class="note">Then restart the brain and confirm the statement that appears here.</p>
+</details>
+{% if not analyst.problem %}
 <h3>What the analyst sends, and to whom</h3>
 <p class="pre">{{ analyst.statement }}</p>
 {% if analyst.consent_current %}
 <p class="note">Confirmed by {{ analyst.consent.by }} at <span class="nowrap">{{ analyst.consent.at|t }}</span>.</p>
 {% else %}
-{% if analyst.consent %}<p class="rule">The provider, its region or the metadata-only setting changed since the last confirmation ({{ analyst.consent.by }}, <span class="nowrap">{{ analyst.consent.at|t }}</span>). Confirm again before the analyst can run.</p>{% endif %}
+{% if analyst.consent %}<p class="rule">The statement changed since the last confirmation ({{ analyst.consent.by }}, <span class="nowrap">{{ analyst.consent.at|t }}</span>). Confirm again before the analyst can run.</p>{% endif %}
 <form method="post" action="/settings/analyst/consent">
   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="statement_sha256" value="{{ analyst.statement_sha256 }}">
   <label class="check"><input type="checkbox" name="confirm" value="yes" required> I have read the statement above and agree that this is sent to this provider.</label>

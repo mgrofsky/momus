@@ -6,10 +6,33 @@
 <h1>Analyst</h1>
 {% include "_flash.html" %}
 <p class="note">The analyst reads scan results and writes only proposals, which a person decides; it cannot start a scan or change the scope, a score, a verdict or a status (<a href="/docs/analyst">how it works</a>). Text written by the model is shown as plain text and labeled as the model's.</p>
-{% if d.state.problem %}
-<div class="empty" role="status"><strong>The analyst is not available.</strong> {{ d.state.problem }}
-{% if d.state.provider == "none" %}<p>Set <code>MOMUS_ANALYST_PROVIDER</code>, <code>MOMUS_ANALYST_MODEL</code> and a key (<code>MOMUS_ANALYST_API_KEY</code> or <code>MOMUS_ANALYST_API_KEY_FILE</code>), restart the brain, and confirm on the <a href="/settings#analyst">Settings page</a> what will be sent (<a href="/docs/analyst">details</a>).</p>{% endif %}
-</div>
+{% if d.state.provider == "none" %}
+<section class="analyst-section" id="analyst-setup">
+<h2>Setting up the analyst</h2>
+<p>No model provider is configured, so the analyst is off and sends nothing. Everything else in Momus works without it.</p>
+<h3>What it does</h3>
+<ul>
+<li>It reads the scan results of the latest verified snapshot through a fixed set of read-only tools.</li>
+<li>It writes a brief (the top three items, commentary on what changed, remediation grouped by cause) and answers questions typed here.</li>
+<li>It may propose marks and notes. A person accepts or rejects each one on its own page; until then nothing changes.</li>
+<li>It never queues a scan and never changes the scope, a score, a verdict or a status.</li>
+</ul>
+<h3>What it sends, and to whom</h3>
+<p>Only to the one provider you configure, and only after an admin confirms the statement on the Settings page: fixed instructions, the task, and the tool results (identifiers, severities, scores, versions, counts, the IP addresses of your hosts, and, unless metadata-only mode is on, text taken from the scanned sites after redaction). The details are in <a href="/docs/analyst#what-the-provider-receives">what the provider receives</a>.</p>
+<h3>Set-up</h3>
+<ol>
+<li>Choose a provider below and put its settings in <code>.env</code>. Put the credential in a file under <code>secrets/</code> beside <code>compose.yaml</code>, given to the brain as a Docker secret (the commented <code>secrets:</code> lines in <code>compose.yaml</code>).</li>
+<li>Restart the brain.</li>
+<li>On the <a href="/settings#analyst">Settings page</a>, use Check connection, then read and confirm the statement of what is sent.</li>
+</ol>
+<div class="scroll"><table><thead><tr><th>Provider</th><th>Settings in <code>.env</code></th><th>Credential</th><th>Hosts contacted</th></tr></thead><tbody>
+{% for p in setup %}<tr><td class="nowrap"><a href="/docs/analyst#{{ p.doc }}">{{ p.name }}</a></td>
+<td>{% for v in p.settings %}<code>{{ v }}</code>{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+<td>{{ p.credential }}</td><td>{% for h in p.hosts %}<code>{{ h }}</code>{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>{% endfor %}
+</tbody></table></div>
+</section>
+{% elif d.state.problem %}
+<div class="empty" role="status"><strong>The analyst is not available.</strong> {{ d.state.problem }} See the <a href="/settings#analyst">Settings page</a> and <a href="/docs/analyst">the analyst's documentation</a>.</div>
 {% else %}
 <p class="note">Provider: {{ d.state.provider_label }}, model <code>{{ d.state.model or "-" }}</code>{% if d.state.metadata_only %}; metadata-only mode is on{% endif %}.</p>
 {% endif %}

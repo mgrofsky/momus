@@ -43,7 +43,7 @@ These are enforced for every path, in this order:
    `MOMUS_ALLOWED_ORIGINS` (compared without case and without a trailing `/`; default `http://127.0.0.1:8080` and
    `http://localhost:8080`). Without an `Origin` header, the scheme, host, and port of the `Referer` header are used
    instead. Otherwise: `403`.
-2. **Session.** Every path except `/login`, `/bootstrap`, and `/static/` needs a valid session cookie. Otherwise, under
+2. **Session.** Every path except `/login`, `/bootstrap`, `/static/`, and `/favicon.ico` needs a valid session cookie. Otherwise, under
    `/api/`: `401` with `{"error": "sign in first"}`.
 3. **Anti-forgery token.** Every request whose method is not `GET` or `HEAD` must carry the session's token, in the
    `X-CSRF-Token` header (or, for a form-encoded or multipart body, in a form field named `csrf`). Otherwise: `403`.
@@ -94,7 +94,7 @@ session; every `POST` also needs `Origin` and `X-CSRF-Token`.
 | Method and path | Body | Response | Route errors |
 |---|---|---|---|
 | `GET /api/v1/me` | | `{"username", "role", "csrf_token"}` | |
-| `GET /api/v1/settings` | | `{"instance": {...}, "analyst": {...}, "sessions": [...]}`. `instance`: the configuration (folders, allowed origins, cookie and session settings, sign-in limits, snapshot limits, trusted proxy, scheduler, lab mode, schema version, folder states, model provider and model). `analyst`: the analyst's configuration, today's usage, the data statement, its SHA-256 (`statement_sha256`, the value the Settings form posts), and its confirmation. `sessions`: this account's sessions, each `{"created_at", "last_seen_at", "address", "user_agent", "id"}`, newest first. | |
+| `GET /api/v1/settings` | | `{"instance": {...}, "analyst": {...}, "sessions": [...]}`. `instance`: the configuration (folders, allowed origins, cookie and session settings, sign-in limits, snapshot limits, trusted proxy, scheduler, lab mode, schema version, folder states, model provider and model). `analyst`: the analyst's configuration (for Vertex AI also `project` and `credentials_file`, which says only whether the key file was read, never its path or content), `ready` and `problem` (the one setting that is missing, as a fixed sentence), today's usage, the data statement, its SHA-256 (`statement_sha256`, the value the Settings form and `POST /api/v1/settings/analyst/consent` send), and its confirmation. `sessions`: this account's sessions, each `{"created_at", "last_seen_at", "address", "user_agent", "id"}`, newest first. | |
 | `POST /api/v1/settings/password` | `current` (string, at most 1,024), `new` (string, at most 1,024) | `{"ok": true, "other_sessions_signed_out": <n>}` | `400` wrong current password or the new one breaks the rules |
 | `POST /api/v1/settings/accounts` | `username` (1 to 64 characters), `password` (at most 1,024) | `{"ok": true}` | `400` invalid, reserved, or taken name, or a password that breaks the rules |
 | `POST /api/v1/settings/sessions/revoke` | `session_id` (exactly 16 characters: an `id` from `GET /api/v1/settings`) | `{"ok": true}` | `400` `Unknown session.` |
@@ -163,7 +163,7 @@ Schedules queue jobs only when the brain runs with `MOMUS_SCHEDULER=1`.
 | `POST /api/v1/analyst/brief` | none | `{"agent_run_id"}` | `409` when a run cannot start (fixed sentence) |
 | `POST /api/v1/analyst/chat` | `question` (1 to 2,000 characters) | `{"agent_run_id"}` | `409` when a run cannot start |
 | `POST /api/v1/analyst/proposals/{proposal_id}/decide` | `decision` (`accept`, `reject`, `close`); for `accept` also `evidence_fp` and `snapshot_sha256` (each at most 64 characters): the `shown_evidence_fp` and `shown_snapshot_sha256` from `GET /api/v1/analyst/proposals/{proposal_id}` | `{"outcome"}`: `mark` or `note` (accepted), `rejected`, or `closed` | `409`, for example when the proposal was already decided, is out of date (it can then only be closed), or the evidence or snapshot changed since it was shown |
-| `POST /api/v1/settings/analyst/consent` | `confirm` (must be the JSON boolean `true`) | `{"confirmed": true, "statement"}` | `400` when `confirm` is not `true`; `409` when there is no usable model provider to confirm |
+| `POST /api/v1/settings/analyst/consent` | `confirm` (must be the JSON boolean `true`) and `statement_sha256` (at most 64 characters): the `analyst.statement_sha256` from `GET /api/v1/settings`, the statement the caller read | `{"confirmed": true, "statement"}` | `400` when `confirm` is not `true`; `409` when there is no usable model provider to confirm, or when `statement_sha256` is missing or is not the SHA-256 of the statement as it reads when the request arrives (`The statement changed since this page was loaded, so nothing was confirmed. Read the statement below again and confirm it if you agree.`) |
 
 ### API documentation page
 

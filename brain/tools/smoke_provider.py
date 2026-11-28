@@ -6,11 +6,12 @@
       --entrypoint python3 brain -B -m tools.smoke_provider
     (MOMUS_ANALYST_PROVIDER and MOMUS_ANALYST_MODEL come from .env, with MOMUS_ANALYST_API_KEY left empty there; the key
     file is written with an editor, so the key never appears on a command line. Bedrock: also MOMUS_ANALYST_REGION, and
-    the key is optional. See docs/analyst.md.)
+    the key is optional. Vertex AI: MOMUS_ANALYST_PROJECT and MOMUS_ANALYST_REGION, and the service account key file
+    mounted the same way and named by MOMUS_ANALYST_CREDENTIALS_FILE. See docs/analyst.md.)
 
 It reads the same MOMUS_ANALYST_* settings as the brain, and nothing else. It builds a small demo snapshot in a temporary
-folder (two hosts, three findings; no data of yours), checks the model (models.retrieve, models.get or Bedrock's
-get_foundation_model / get_inference_profile), then runs one real brief through the same loop, tools, schemas, limits
+folder (two hosts, three findings; no data of yours), checks the model (models.retrieve, models.get, Bedrock's
+get_foundation_model / get_inference_profile, or Vertex AI's countTokens), then runs one real brief through the same loop, tools, schemas, limits
 and redaction the brain uses, and prints the outcome, each step, the token use and the brief. The demo data and the
 prompts go to the provider: that is the point of the test. Nothing is written outside the temporary folder, and the
 key is never printed. Exit code 0 when the brief finished, 1 otherwise."""
@@ -68,7 +69,8 @@ def main():
     envguard.scrub_at_start()          # as run.py does: before any SDK is imported
     s = config.from_env()
     if s.analyst_provider in ("none", "mock", "susceptible", "invalid"):
-        print("Set MOMUS_ANALYST_PROVIDER to anthropic, openai, gemini or bedrock (and MOMUS_ANALYST_MODEL, and the key or region).")
+        print("Set MOMUS_ANALYST_PROVIDER to anthropic, openai, gemini, bedrock or vertex (and MOMUS_ANALYST_MODEL, and the key, "
+              "region, project or key file it needs).")
         return 1
     tmp = tempfile.mkdtemp(prefix="momus-smoke-")
     pub = os.path.join(tmp, "published")
@@ -83,7 +85,9 @@ def main():
                             scheduler_enabled=False, analyst_auto_brief=False, analyst_debug=False)
     os.makedirs(s.jobs_dir)
     dbm.migrate(s.db_path)
-    print(f"provider: {factory.label(s)}; model: {s.analyst_model}; key: {'set' if s.analyst_key else 'not set'}")
+    cred = ("key file: " + ("read" if s.analyst_credentials_state == "ok" else "not read")) if s.analyst_provider == "vertex" else \
+        ("key: " + ("set" if s.analyst_key else "not set"))
+    print(f"provider: {factory.label(s)}; model: {s.analyst_model}; {cred}")
     try:
         provider = factory.build(s)
         print("model check:", provider.check_model())

@@ -14,7 +14,7 @@ HTTP: the SDK gets an HTTP client built here: trust_env=False, so no proxy, CA b
 netrc variable has any effect; follow_redirects=False, so a redirect answer is an error, never followed with the key;
 the proxy is MOMUS_ANALYST_PROXY when set (passed explicitly), else none. Variables the SDK reads at import or that no
 constructor argument overrides (its log level, extra headers) are removed at start-up (envguard.py)."""
-from .base import (AuthError, BadModel, BadResponse, NotConfigured, Provider, RateLimited, Refused, Timeout,
+from .base import (check_failed, AuthError, BadModel, BadResponse, NotConfigured, Provider, RateLimited, Refused, Timeout,
                    Unavailable, by_status, log_failure, spent, status_of)
 from .schema import wire
 
@@ -110,5 +110,5 @@ class OpenAIProvider(Provider):
             m = self._client.models.retrieve(self.model)
         except self._sdk_mod.OpenAIError as e:
             log_failure(NAME, e)
-            raise self._classify(e)() from None
+            raise check_failed(self._classify(e), e) from None
         return f"model {getattr(m, 'id', self.model)} is available to this key"

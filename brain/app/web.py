@@ -1,12 +1,13 @@
 """The FastAPI application: security plumbing shared by every page and API route.
 
 Default deny: the middleware refuses every request without a valid session except the paths in PUBLIC_PATHS and
-the static files; every state-changing request needs a matching Origin (or Referer) from MOMUS_ALLOWED_ORIGINS and,
-through a dependency on the whole app, the anti-forgery token of its session (login and bootstrap: a pre-session
-token bound to a cookie). Every response gets the security headers. Pages are in pages.py, the API in api.py."""
+the static files (/static/ and /favicon.ico); every state-changing request needs a matching Origin (or Referer) from
+MOMUS_ALLOWED_ORIGINS and, through a dependency on the whole app, the anti-forgery token of its session (login and
+bootstrap: a pre-session token bound to a cookie). Every response gets the security headers. Pages are in pages.py, the API in api.py."""
 import hmac
 import ipaddress
 import json
+import os
 import re
 import secrets
 import urllib.parse
@@ -41,6 +42,7 @@ CONTENT_LENGTH_RE = re.compile(r"[0-9]{1,7}")        # always used with fullmatc
 NO_TOUCH_PATHS = ("/runs/live", "/analyst/live", "/scope/live", "/activity/live")
 NO_TOUCH_RE = re.compile(r"/runs/[a-z0-9][a-z0-9-]{0,62}[a-z0-9]/live")   # a job page's live lanes (polled every 2 s)
 STATIC_PREFIX = "/static/"
+FAVICON_PATH = "/favicon.ico"         # public like /static/: the icon a browser asks for at the site root
 SAFE_METHODS = ("GET", "HEAD")
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; "
        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -222,6 +224,12 @@ def create_app(settings: Settings, start_background=True):
     app.state.env = make_env(settings)
     app.mount("/static", StaticFiles(packages=[("app", "static")]), name="static")
 
+    @app.get(FAVICON_PATH, include_in_schema=False)
+    def favicon():
+        """The same file as /static/favicon.ico, served without a session (as /static/ is)."""
+        from fastapi.responses import FileResponse
+        return FileResponse(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "favicon.ico"), media_type="image/x-icon")
+
     @app.middleware("http")
     async def guard(request: Request, call_next):
         path = request.url.path
@@ -238,9 +246,10 @@ def create_app(settings: Settings, start_background=True):
                     return _headers(_refuse(request, 411, "The request must state its length."))
                 if int(cl) > PUBLIC_BODY_MAX:
                     return _headers(_refuse(request, 413, "The request is too large."))
-            public = path in PUBLIC_PATHS or path.startswith(STATIC_PREFIX)
+            static = path.startswith(STATIC_PREFIX) or path == FAVICON_PATH
+            public = path in PUBLIC_PATHS or static
             request.state.session = None
-            if not path.startswith(STATIC_PREFIX):
+            if not static:
                 conn = dbm.connect(settings.db_path)
                 request.state.db = conn
                 cookie = request.cookies.get(settings.cookie_name)

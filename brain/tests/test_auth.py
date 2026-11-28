@@ -22,8 +22,9 @@ def test_every_route_except_login_and_bootstrap_needs_a_session(app, anon, publi
             assert "a1b2" not in r.text and "momus-xss" not in r.text
         seen += 1
     assert seen >= 30
-    # static files are public assets, nothing else
+    # static files and the site icon are public assets, nothing else
     assert anon.get("/static/style.css").status_code == 200
+    assert anon.get("/favicon.ico", follow_redirects=False).status_code == 200
     assert "import" not in anon.get("/static/../app/auth.py").text
 
 

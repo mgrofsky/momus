@@ -399,6 +399,42 @@ def page_clean(watch, name):
     return check(f"{name}: no console error, page error, failed same-origin request or CSP violation", not p, p[:5])
 
 
+ICON_LINKS = ("/static/favicon.svg", "/static/favicon-32.png", "/static/apple-touch-icon.png")
+ICON_TYPES = {"/static/favicon.svg": ("image/svg+xml",), "/static/favicon-32.png": ("image/png",),
+              "/static/apple-touch-icon.png": ("image/png",), "/favicon.ico": ("image/x-icon", "image/vnd.microsoft.icon")}
+
+
+def favicon_checks(page, base, name, shots=""):
+    """The page's icon links point at the three files; each, and /favicon.ico, answers 200 with its type and a body."""
+    hrefs = page.eval_on_selector_all('head link[rel="icon"], head link[rel="apple-touch-icon"]',
+                                      "els => els.map(e => new URL(e.href).pathname)")
+    check(f"{name} favicon: the head links the SVG icon, the 32 px PNG and the touch icon", sorted(hrefs) == sorted(ICON_LINKS), hrefs)
+    bad = []
+    for path, types in ICON_TYPES.items():
+        r = page.request.get(base + path, max_redirects=0)
+        ctype = (r.headers.get("content-type") or "").split(";")[0].strip()
+        if r.status != 200 or ctype not in types or not r.body():
+            bad.append((path, r.status, ctype))
+    check(f"{name} favicon: each icon file and /favicon.ico answers 200 with its type and a body", not bad, bad)
+    if shots:
+        # a picture for a person to look at: the icon at 16 and 32 px on light and dark backgrounds, drawn in a separate
+        # browser context (no page of the brain, so none of its checks apply) from the bytes the brain served
+        import base64
+        data = {src: base64.b64encode(page.request.get(base + src).body()).decode()
+                for src in ("/static/favicon.svg", "/static/favicon-32.png")}
+        kinds = {"/static/favicon.svg": "image/svg+xml", "/static/favicon-32.png": "image/png"}
+        cells = "".join(f'<div style="background:{bg};padding:12px;display:inline-block">'
+                        + "".join(f'<img src="data:{kinds[src]};base64,{b64}" width="{n}" height="{n}" style="margin:6px">'
+                                  for src, b64 in data.items() for n in (16, 32)) + "</div>"
+                        for bg in ("#ffffff", "#f1f3f4", "#202124", "#000000"))
+        other = page.context.browser.new_context(viewport={"width": 600, "height": 120})
+        sp = other.new_page()
+        sp.set_content(f"<body style='margin:0'>{cells}</body>")
+        sp.wait_for_load_state("load")
+        sp.screenshot(path=os.path.join(shots, "favicon-16-32-light-dark.png"), full_page=True)
+        other.close()
+
+
 def nav(page, label):
     """Open a page from the sidebar (desktop) as a person would."""
     with page.expect_navigation():
@@ -1042,6 +1078,7 @@ def flows(page, ctx, base, token, watch, shots=""):
     # 1. first account
     page.goto(base + "/bootstrap")
     check("browser 1 the first-run page opens", page.get_by_role("heading", name="First run: create the admin account").is_visible())
+    favicon_checks(page, base, "browser 1 first run (no session)")
     page.get_by_label("Bootstrap token").fill(token)
     page.get_by_label("Username").fill(USER)
     page.get_by_label(re.compile(r"^Password \(at least")).fill(PASSWORD)
@@ -1051,6 +1088,7 @@ def flows(page, ctx, base, token, watch, shots=""):
         page.get_by_role("button", name="Create the admin account").click()
     check("browser 1 creating the admin lands signed in on the Scope page",
           urllib.parse.urlsplit(page.url).path == "/scope" and page.locator(".account-name").inner_text() == USER, page.url)
+    favicon_checks(page, base, "browser 1 signed in", shots)
     page_clean(watch, "browser 1 first run")
 
     # 2. scope: the lab targets, then a domain whose DNS proof record must appear without a reload
@@ -1191,6 +1229,26 @@ def flows(page, ctx, base, token, watch, shots=""):
         check("browser 5 the finding's page shows its stored evidence", page.locator("main h1").is_visible() and evidence
               and evidence != "-", evidence[:200] or page.url)
     page_clean(watch, "browser 5 findings")
+
+    # 6. the analyst's Check connection on Settings, against the lab's mock provider (nothing leaves the brain)
+    nav(page, "Settings")
+    card = page.locator("section#analyst")
+    check("browser 6 Settings shows that the analyst is ready, the provider table and the Check connection button",
+          card.locator("#analyst-ready").inner_text().strip() == "yes" and card.locator("#analyst-providers").count() == 1
+          and card.get_by_role("button", name="Check connection").is_visible(), card.inner_text()[:300])
+    with page.expect_navigation():
+        card.get_by_role("button", name="Check connection").click()
+    line = page.locator("p.flash.ok")
+    check("browser 6 Check connection reports the fixed result for the mock provider",
+          line.count() == 1 and line.inner_text().strip() == "Check connection: the provider is reachable and the model is available.",
+          page.locator("p.flash").all_inner_texts())
+    with page.expect_navigation():
+        page.locator("section#analyst").get_by_role("button", name="Check connection").click()
+    line = page.locator("p.flash.err")
+    check("browser 6 a second click within 10 seconds is refused with the fixed sentence",
+          line.count() == 1 and line.inner_text().strip().startswith("A connection check ran less than 10 seconds ago."),
+          page.locator("p.flash").all_inner_texts())
+    page_clean(watch, "browser 6 check connection")
     return found
 
 

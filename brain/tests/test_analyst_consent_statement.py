@@ -54,3 +54,80 @@ def test_the_proxy_setting_is_validated_and_an_invalid_value_stops_the_analyst()
         s = from_env({"MOMUS_ANALYST_PROXY": bad, "MOMUS_ANALYST_PROVIDER": "anthropic", "MOMUS_ANALYST_MODEL": "m", "MOMUS_ANALYST_API_KEY": "k"})
         assert (s.analyst_proxy, s.analyst_proxy_invalid) == ("", True), bad
         assert factory.problem(s) == factory.E_PROXY
+
+
+# ---------------------------------------------------------------- the statements of anthropic, openai, gemini and bedrock
+GOLDEN = {   # SHA-256 of each statement for _golden_settings(); "all" = metadata-only, automatic brief, proxy
+    ("anthropic", "plain"): "d0c74cb525ab7e65a10035b973d6400f9243c2596a25f1f1454ace201fea7d42",
+    ("anthropic", "all"): "f9e629ecf0cd3425f0bad31f76895cdcbc30203483188b35b6d6c021af9c26c1",
+    ("openai", "plain"): "7e3068c146edeef0852bfb105d2109a75003842198ce4f65207c930689d4dfc9",
+    ("openai", "all"): "b0d84df6f4f5edc017c9f56a79e8ae7eb7736a791b2833af3346a260c126718a",
+    ("gemini", "plain"): "0ab5b1129fdec4837a0207decb7eef8552558abf36bc75708ee8f2928b253ec2",
+    ("gemini", "all"): "4e8001f04c769f129e3ae1d22325a2820a35733bdd0d9e4730c0de09a038770d",
+    ("bedrock", "plain"): "06c792ce1ed74e560550a9b86ab122dbce5406d21f1f5efe2d6b069cbcc8f9e1",
+    ("bedrock", "all"): "59e9046188b7c27ebbf942498d01f0b4148052a1b50669c1e787830aa0c9d5fa",
+}
+
+
+def _golden_settings(provider, variant):
+    s = Settings(analyst_provider=provider, analyst_model="m-1", analyst_region="eu-west-1" if provider == "bedrock" else "")
+    if variant == "all":
+        s = dataclasses.replace(s, analyst_metadata_only=True, analyst_auto_brief=True, analyst_proxy="http://egress-proxy:3128")
+    return s
+
+
+def test_the_anthropic_openai_gemini_and_bedrock_statements_match_their_golden_hashes():
+    for (provider, variant), sha in GOLDEN.items():
+        assert consent.statement_sha(_golden_settings(provider, variant)) == sha, (provider, variant)
+
+
+def test_a_stored_confirmation_without_a_project_counts_for_the_other_providers(tmp_path, capsys):
+    """For anthropic, openai, gemini and bedrock the stored row holds provider, region, metadata_only and statement_sha256."""
+    import json
+    s = lab_settings(tmp_path)
+    from app.web import create_app
+    create_app(s, start_background=False)
+    db = app_db(s)
+    for provider in ("anthropic", "openai", "gemini", "bedrock"):
+        ps = _golden_settings(provider, "plain")
+        old = {"provider": provider, "region": ps.analyst_region if provider == "bedrock" else "", "metadata_only": False,
+               "statement_sha256": GOLDEN[(provider, "plain")]}
+        db.execute("INSERT INTO settings(key, value, updated_by, updated_at) VALUES('analyst_consent', ?, 'admin', '2030-01-01T00:00:00Z') "
+                   "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(old, sort_keys=True),))
+        assert consent.current(db, ps), provider
+        assert consent.basis(ps) == {k: v for k, v in old.items() if k != "statement_sha256"}
+
+
+VERTEX = Settings(analyst_provider="vertex", analyst_model="gemini-test-model", analyst_project="example-project",
+                  analyst_region="europe-west4")
+
+
+def test_the_vertex_statement_names_the_project_the_location_and_both_hosts():
+    t = consent.statement(VERTEX)
+    assert "Google Cloud Vertex AI, project example-project, location europe-west4" in t
+    assert "(europe-west4-aiplatform.googleapis.com and oauth2.googleapis.com), model gemini-test-model," in t
+    assert "is sent, as the credential, to europe-west4-aiplatform.googleapis.com." in t
+    assert "The service account key never leaves the brain" in t
+    assert "the provider, its project or location, the model" in t and "not controlled" not in t
+    assert "IP addresses of your hosts (sent in every mode, metadata-only included)" in t
+    g = consent.statement(dataclasses.replace(VERTEX, analyst_region="global"))
+    assert "location global (aiplatform.googleapis.com and oauth2.googleapis.com)" in g
+    assert consent.GLOBAL_NOTE in g and "region where the data is processed is not controlled" in g
+    p = consent.statement(dataclasses.replace(VERTEX, analyst_proxy="http://egress:3128"))
+    assert "through the proxy http://egress:3128" in p
+
+
+def test_a_change_of_vertex_project_or_region_asks_again(tmp_path, capsys):
+    import json
+    s = lab_settings(tmp_path)
+    from app.web import create_app
+    create_app(s, start_background=False)
+    db = app_db(s)
+    value = json.dumps({**consent.basis(VERTEX), "statement_sha256": consent.statement_sha(VERTEX)}, sort_keys=True)
+    db.execute("INSERT INTO settings(key, value, updated_by, updated_at) VALUES('analyst_consent', ?, 'admin', '2030-01-01T00:00:00Z')",
+               (value,))
+    assert consent.current(db, VERTEX)
+    assert consent.basis(VERTEX)["project"] == "example-project" and consent.basis(VERTEX)["region"] == "europe-west4"
+    for change in (dict(analyst_project="other-project"), dict(analyst_region="us-central1"), dict(analyst_region="global"),
+                   dict(analyst_model="gemini-other")):
+        assert not consent.current(db, dataclasses.replace(VERTEX, **change)), change
