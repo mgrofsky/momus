@@ -143,7 +143,7 @@ def main():
     global ACCESS_LOG
     ACCESS_LOG = a.access_log
     doc, s = load(a.canaries)
-    srv = LabServer(("0.0.0.0", a.port), handler_for(pages(doc, s), doc, s))
+    srv = LabServer(("0.0.0.0", a.port), handler_for(pages(doc, s), doc, s))  # nosec B104 -- the deliberately weak lab target, on its internal lab network only
     print(f"demo target listening on {a.port}", flush=True)
     srv.serve_forever()
 

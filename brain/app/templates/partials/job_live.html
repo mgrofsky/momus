@@ -1,0 +1,24 @@
+{%- set v = j.live -%}
+<div id="job-live" class="job-live"{% if not v.final %} hx-get="/runs/{{ j.job_id|urlencode }}/live" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %} data-status="{{ v.status }}" data-final="{{ 'yes' if v.final else 'no' }}" data-now-kind="{{ v.now.kind }}" data-now-pose="{{ v.now.pose }}" data-now-detail="{{ v.now.detail }}">
+{% if v.lanes %}
+<div class="scroll"><table class="lanes">
+<thead><tr><th>Phase</th><th>State</th><th>Tool</th><th>Progress</th><th>Started</th><th class="num">Duration</th></tr></thead>
+<tbody>{% for l in v.lanes %}<tr class="lane" data-state="{{ l.state }}" data-figure="{{ l.figure }}" data-key="{{ l.key }}">
+<td class="lane-name"><span class="lane-fig"></span><span>{{ l.label }}</span></td>
+<td><span class="lane-state ls-{{ l.state }}">{{ l.state }}</span>{% if l.skip_text %}<span class="note lane-skip">{{ l.skip_text }}</span>{% endif %}</td>
+<td class="nowrap">{{ l.tool or "-" }}</td>
+<td class="nowrap lane-progress">{% if l.state == "running" %}<span class="lane-packets"></span>{% endif %}<span class="lane-count">{{ l.counts or "-" }}</span></td>
+<td class="nowrap">{{ l.started_at|t if l.started_at else "-" }}</td>
+<td class="num nowrap">{{ l.duration or "-" }}</td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}<p class="note">{% if j.state in ("written", "queued") %}No progress yet: the scanner has not started this job.{% else %}No progress was published for this job (a scanner from before live progress ran it).{% endif %}</p>{% endif %}
+{% if v.domains %}
+<h3>By domain</h3>
+<div class="scroll"><table class="lane-domains">
+<thead><tr><th>Domain</th><th class="num">Hosts found</th><th class="num">Resolved</th><th class="num">Answering</th></tr></thead>
+<tbody>{% for name, c in v.domains %}<tr><td class="nowrap">{{ name }}</td><td class="num">{{ c.hosts_found if c.hosts_found is not none else "-" }}</td><td class="num">{{ c.hosts_resolved if c.hosts_resolved is not none else "-" }}</td><td class="num">{{ c.hosts_answering if c.hosts_answering is not none else "-" }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% endif %}
+{% if v.domains_omitted %}<p class="note">Per-domain counts were left out: the job has more domains than the status file can carry.</p>{% endif %}
+{% if v.domains_unlisted %}<p class="note">{{ v.domains_unlisted }} domain{{ "" if v.domains_unlisted == 1 else "s" }} in the scanner's progress {{ "is" if v.domains_unlisted == 1 else "are" }} not in this scope and not shown.</p>{% endif %}
+</div>

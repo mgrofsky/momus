@@ -312,7 +312,7 @@ class TestNoSecretReachesStorage(unittest.TestCase):
         db = sqlite3.connect(os.path.join(self.root, "data", "scan.sqlite"))
         try:
             for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'"):
-                rows = db.execute(f"SELECT * FROM {t}").fetchall()
+                rows = db.execute(f"SELECT * FROM {t}").fetchall()  # nosec B608 -- reads every table of a throwaway test database; names come from sqlite_master
                 out[f"table {t}"] = "\n".join(repr(r) for r in rows)
         finally:
             db.close()

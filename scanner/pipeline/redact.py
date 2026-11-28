@@ -371,7 +371,7 @@ def _config_like(text):
         try:
             json.loads(s)
             return True
-        except Exception:
+        except Exception:  # nosec B110 -- not JSON: falls through to the next test of the value
             pass
     lines = [l for l in s.splitlines() if l.strip() and not l.strip().startswith(("#", ";", "//"))]
     if not lines:

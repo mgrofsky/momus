@@ -7,6 +7,9 @@
 # the audit log, and a domain added last whose DNS proof record the Scope page's live part shows once published. Cleans up everything it created. Run it on its own (not at the same time as run_demo.sh: both
 # use the lab range 10.89.47.0/24).
 #   tests/e2e/run_demo_ui.sh
+# check() takes the exit status of a [ ] test as an argument on purpose, as "$([ ... ]; echo $?)"; that $? is the
+# test's own status, which is what shellcheck's SC2319 warns about
+# shellcheck disable=SC2319
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 2
 ROOT=$PWD
@@ -46,7 +49,7 @@ check "1 the browser bridge has no mounts and a read-only root filesystem" \
   "$([ "$(docker inspect -f '{{len .Mounts}} {{.HostConfig.ReadonlyRootfs}}' "$PX")" = '0 true' ]; echo $?)"
 proxy_env=$(docker inspect -f '{{json .Config.Env}}' "$PX" | python3 -I -B -c 'import json,sys; e=json.load(sys.stdin); print(" ".join(x.split("=",1)[0] for x in e if x.startswith(("MOMUS_","SCAN_","SEED_","AWS_","ANTHROPIC_","OPENAI_","GEMINI_"))))')
 check "1 the browser bridge has no app or provider environment settings" "$([ -z "$proxy_env" ]; echo $?)" "$proxy_env"
-TOKEN=""; for i in $(seq 1 60); do TOKEN=$(docker logs "$BR" 2>&1 | sed -n 's/^  BOOTSTRAP TOKEN: //p' | tail -1); [ -n "$TOKEN" ] && break; sleep 1; done
+TOKEN=""; for _ in $(seq 1 60); do TOKEN=$(docker logs "$BR" 2>&1 | sed -n 's/^  BOOTSTRAP TOKEN: //p' | tail -1); [ -n "$TOKEN" ] && break; sleep 1; done
 check "1 the brain printed a one-time bootstrap token to its log" "$([ -n "$TOKEN" ]; echo $?)"
 bind=$(docker port "$PX" 8080/tcp 2>/dev/null)
 check "1 the lab web UI is published only on the host loopback address" \
@@ -59,7 +62,7 @@ check "1 the browser bridge refuses forward-proxy requests" \
 probe=$(python3 -I -B -c 'import http.client,sys; host,port=sys.argv[1].rsplit(":",1); c=http.client.HTTPConnection(host,int(port),timeout=10); c.request("GET","/bootstrap",headers={"Host":"unrelated.example"}); print(c.getresponse().status)' "$bind" 2>&1); rc=$?
 check "1 the browser bridge refuses nonlocal Host headers" \
   "$([ "$rc" -eq 0 ] && [ "$probe" = 400 ]; echo $?)" "$probe"
-for i in $(seq 1 30); do docker logs "$SC" 2>&1 | grep -q 'runner: started' && break; sleep 1; done
+for _ in $(seq 1 30); do docker logs "$SC" 2>&1 | grep -q 'runner: started' && break; sleep 1; done
 asset=$(docker exec "$BR" python3 -B -c 'import urllib.request; r = urllib.request.urlopen("http://127.0.0.1:8080/static/vendor/htmx-2.0.7.min.js", timeout=10); body = r.read(); assert len(body) > 10000 and len(body) == int(r.headers.get("Content-Length", "0")) and b"htmx" in body; print(len(body))' 2>&1); rc=$?
 check "1 the browser script downloads in full from the non-root brain" "$rc" "$asset"
 [ "$rc" -eq 0 ] || { echo "SUMMARY: $PASS passed, $FAIL failed"; exit 1; }
@@ -74,7 +77,7 @@ if [ $rc -ne 0 ] && ! grep -q '^FAIL' "$WORK/driver.log"; then FAIL=$((FAIL+1));
 echo "== 10. canaries in the brain's own log and app database; tear down"
 docker logs "$BR" >"$WORK/brain.log" 2>&1
 docker cp "$BR:/data/brain.sqlite" "$WORK/brain.sqlite" >/dev/null 2>&1
-for f in "$BR:/data/brain.sqlite-wal"; do docker cp "$f" "$WORK/brain.sqlite-wal" >/dev/null 2>&1; done
+docker cp "$BR:/data/brain.sqlite-wal" "$WORK/brain.sqlite-wal" >/dev/null 2>&1
 out=$(python3 -I -B - "$ROOT/demo/canaries.json" "$WORK/brain.log" "$WORK/brain.sqlite" "$WORK/brain.sqlite-wal" <<'PY2'
 import json, os, sys
 canon = json.load(open(sys.argv[1]))

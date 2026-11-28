@@ -35,7 +35,7 @@ In the examples on this page, dates are written `YYYY-MM-DD` with only the day f
 | `scanner.json` | When idle, about every 30 seconds. When a job starts and ends. While a job runs, at every phase change and at least every 30 seconds. | `momus-scanner-v1`, [below](#scannerjson) | 256 KiB | overwritten |
 | `scope_status.json` | When the job runner starts; after a job's scope is written; and when a job ends (a `full` or `recheck` job rejected for its approval writes no scope and does not rewrite it) | `momus-scope-status-v1`, [below](#scope_statusjson) | 1 MiB; first 1,000 domains | overwritten |
 | `held_back.json` | After the recon step of every `full` and `recheck` job, whether or not recon succeeded. Absent until the first one. | `momus-held-back-v1`, [below](#held_backjson) | 4 MiB; first 5,000 hosts and 1,000 domains | overwritten |
-| `status/<key>.json` | For every job file the scanner sees, at every change of its status. `<key>` is the job id, or `invalid-<16 hex>` for a file whose name is not a valid job id. | `momus-status-v1`, see the job format reference | 64 KiB per file; the newest 300 files (by modification time) for lists; a single job's status is read by its id | never removed |
+| `status/<key>.json` | For every job file the scanner sees, at every change of its status; while recon runs, also when its live progress changes (at most every 2 seconds), and every 10 seconds when the runner reads recon's current phase from its log, whether or not that changed. `<key>` is the job id, or `invalid-<16 hex>` for a file whose name is not a valid job id. | `momus-status-v1`, see the job format reference; its `progress` object [below](#live-progress-in-status-files) | 64 KiB per file; the newest 300 files (by modification time) for lists; a single job's status is read by its id | never removed |
 | `snapshots/<run id>.sqlite` | After the ingest step of every `inventory`, `full`, and `recheck` job | SQLite database: a copy of the scan database made with SQLite's backup API, checked with `PRAGMA integrity_check` before it is renamed into place (a failed check fails the job and publishes nothing); mode 644 | only the file `latest.json` names; at most `MOMUS_SNAPSHOT_MAX_MB` (default 512, allowed 16 to 4096) | the newest `SCAN_KEEP_SNAPSHOTS` files by modification time (default 10, at least 1), always including the one `latest.json` names; pruned after each snapshot and by each `retention` job |
 | `snapshots/latest.json` | After each snapshot | `momus-snapshot-v1`, [below](#snapshotslatestjson) | 64 KiB | overwritten |
 | `reports/<run id>/<run id>.html` | After the report step of every `inventory`, `full`, and `recheck` job | self-contained HTML report | at most 20 files listed per run; downloads at most 512 MiB, served as attachments | never removed |
@@ -56,6 +56,27 @@ anything else loses those files but stays.
 
 **Not removed.** The scanner never removes status files or report folders from the published folder. They grow by one
 per job and one per scan run.
+
+## Live progress in status files
+
+A status file's `progress` object (fully described in the job format reference) lists one lane per phase of the job,
+with its state, times, the tool running, and counters, plus per-domain counts for scan jobs outside lab mode. What the
+brain does with it:
+
+| Part | Brain check | Shown |
+|---|---|---|
+| `phases` | a list; the first 40 entries are read; an entry is kept only when `key` is one of the fixed phase keys (each once) and `state` one of `waiting`, `running`, `done`, `skipped`, `failed` | one row per lane on the job's page, in order, with a fixed label per key |
+| lane `tool` | one of the fixed tool keys, kept on a `running` lane only | the tool name |
+| lane `skip` | one of `inventory`, `no-approval`, `lab`, `not-run`, kept on a `skipped` lane only | a fixed sentence per reason |
+| `started_at`, `ended_at` | the time pattern `YYYY-MM-DDTHH:MM:SSZ` | the start, and the duration |
+| `counts`, lane `counts`, each domain's counts | allowlisted keys only, integers (not booleans, floats or strings) clamped to 0 to 10^9 | numbers |
+| `domains` | at most 200 entries (more: none are read, and the omission is shown); each key a valid lower-case domain name | only for a domain the brain's own scope lists, under the brain's own copy of the name |
+| `domains_omitted` | `true` or absent | a note that the per-domain counts were left out |
+
+Lists of jobs (the Runs page, the JSON API, the inventories offered for approval) never carry `progress`: only a
+single job's page reads it. Anything else in the object is dropped; a `progress` that is missing or of another shape gives a page without lanes,
+never an error. No host name is published in `progress`: per-domain counts are numbers under the verified scope domain
+names, which `scope_status.json` already lists.
 
 ## `scanner.json`
 

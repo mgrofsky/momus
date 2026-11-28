@@ -1,7 +1,42 @@
 {% extends "base.html" %}
+{% import "_markdown.html" as md %}
 {% block title %}{{ title }}{% endblock %}
 {% block body %}
+<article class="doc" id="document">
 <h1>{{ title }}</h1>
-<p class="note">The repository file <code>{{ source }}</code>, shown as plain text.</p>
-<pre class="doc">{{ text }}</pre>
+<p class="note doc-source">From the repository file <code>{{ source }}</code>.</p>
+{% if missing %}
+<p class="empty">{{ missing }}</p>
+{% else %}
+{% if toc %}
+<nav class="doc-toc" aria-labelledby="on-this-page">
+<h2 class="label" id="on-this-page">On this page</h2>
+<ul class="plain">
+{%- for id, text in toc %}
+<li><a href="#{{ id }}">{{ text }}</a></li>
+{%- endfor %}
+</ul>
+</nav>
+{% endif %}
+{% if diagram %}
+<section aria-labelledby="diagram">
+<h2 id="diagram">Data flow diagram</h2>
+<figure class="diagram">
+<a href="{{ diagram.light }}" class="diagram-link"><picture><source media="(prefers-color-scheme: dark)" srcset="{{ diagram.dark }}"><img src="{{ diagram.light }}" width="{{ diagram.width }}" height="{{ diagram.height }}" alt="{{ diagram.alt }}"></picture></a>
+<figcaption class="note">Full size: <a href="{{ diagram.dark }}">dark</a> · <a href="{{ diagram.light }}">light</a> (SVG). From <code>docs/diagrams/</code>; the numbered flows and the color legend below come from <code>docs/diagrams/README.md</code>.</figcaption>
+</figure>
+</section>
+<section aria-labelledby="numbered-flows">
+<h2 id="numbered-flows">Numbered flows</h2>
+{% if flows is none %}<p class="empty">{{ diagram.flows_missing }}</p>{% else %}{{ md.blocks(flows) }}{% endif %}
+</section>
+<section aria-labelledby="colors-and-lines">
+<h2 id="colors-and-lines">Colors and lines</h2>
+{% if legend is none %}<p class="empty">{{ diagram.legend_missing }}</p>{% else %}{{ md.blocks(legend) }}{% endif %}
+</section>
+{% endif %}
+{% if body_heading %}<h2 id="what-is-sent">{{ body_heading }}</h2>{% endif %}
+{{ md.blocks(blocks) }}
+{% endif %}
+</article>
 {% endblock %}

@@ -1,0 +1,6 @@
+# hadolint configuration for tests/security/run_hadolint.sh (every Dockerfile in the repository). Each ignored rule
+# carries its reason on its own line; a rule ignored for one instruction only is marked in the Dockerfile instead,
+# with "# hadolint ignore=DLxxxx" and its reason on the line above (docs/security-checks.md).
+failure-threshold: style
+ignored:
+  - DL3066  # USER by name: every such user is created in the same image (useradd), and the name is resolved inside the container

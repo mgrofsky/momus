@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test_momus_host.sh - offline checks for momus-host.sh and startup.sh. Nothing here contacts Google Cloud.
 #   deploy/gcp/test_momus_host.sh
-# 1. bash -n on both scripts, and shellcheck (from the koalaman/shellcheck image) when Docker can provide it.
+# 1. bash -n on both scripts, and shellcheck (from the koalaman/shellcheck image, pinned by digest) when Docker can provide it.
 # 2. The default mode (and --delete without --apply) runs no command: the script runs in a container with no network
 #    and no variable from this machine, with a recording stand-in "gcloud" first on PATH, and the stand-in must
 #    record nothing. --apply is never passed, not even to the stand-in.
@@ -12,7 +12,7 @@ check(){ if [ "$2" = 0 ]; then pass=$((pass+1)); echo "PASS $1"; else fail=$((fa
 
 bash -n momus-host.sh; check "bash -n momus-host.sh" $?
 bash -n startup.sh; check "bash -n startup.sh" $?
-SC_IMAGE=koalaman/shellcheck:v0.10.0
+SC_IMAGE=koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d   # as tests/security/run_shellcheck.sh
 if docker image inspect "$SC_IMAGE" >/dev/null 2>&1 || docker pull -q "$SC_IMAGE" >/dev/null 2>&1; then
   out=$(docker run --rm --network none -v "$PWD:/mnt:ro" "$SC_IMAGE" momus-host.sh startup.sh test_momus_host.sh 2>&1)
   check "shellcheck (no findings)" $? "$out"

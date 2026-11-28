@@ -407,7 +407,7 @@ def test_secret_never_prints_itself():
     st = Settings(analyst_key=s)
     assert KEY not in repr(st)
     with pytest.raises(TypeError):
-        import pickle
+        import pickle  # nosec B403 -- imported only to prove the key wrapper refuses to be pickled
         pickle.dumps(s)
 
 

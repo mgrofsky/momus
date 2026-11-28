@@ -298,9 +298,9 @@ class ZonesAndShares(Base):
 class AwsClients(unittest.TestCase):
     PLANTED = {"AWS_ENDPOINT_URL": "http://endpoint-env-was-read.invalid", "AWS_ENDPOINT_URL_ROUTE53": "http://r53-env-was-read.invalid",
                "AWS_ENDPOINT_URL_STS": "http://sts-env-was-read.invalid", "HTTPS_PROXY": "http://proxy-env-was-read.invalid:3128",
-               "https_proxy": "http://proxy-env-was-read.invalid:3128", "AWS_CA_BUNDLE": "/tmp/ca-env-was-read.pem",
-               "REQUESTS_CA_BUNDLE": "/tmp/ca-env-was-read.pem", "AWS_USE_FIPS_ENDPOINT": "true",
-               "BOTOCORE_EXPERIMENTAL__PLUGINS": "planted=planted_module", "AWS_DATA_PATH": "/tmp/planted-data"}
+               "https_proxy": "http://proxy-env-was-read.invalid:3128", "AWS_CA_BUNDLE": "/tmp/ca-env-was-read.pem",  # nosec B108 -- a planted variable the test proves is never read; no file is made
+               "REQUESTS_CA_BUNDLE": "/tmp/ca-env-was-read.pem", "AWS_USE_FIPS_ENDPOINT": "true",  # nosec B108 -- a planted variable the test proves is never read; no file is made
+               "BOTOCORE_EXPERIMENTAL__PLUGINS": "planted=planted_module", "AWS_DATA_PATH": "/tmp/planted-data"}  # nosec B108 -- a planted variable the test proves is never read; no file is made
 
     def look(self, c):
         s = c._endpoint.http_session
@@ -352,7 +352,7 @@ class AwsClients(unittest.TestCase):
         env = dict(self.PLANTED, AWS_ACCESS_KEY_ID="kept", AWS_SECRET_ACCESS_KEY="kept", AWS_SESSION_TOKEN="kept",
                    AWS_SHARED_CREDENTIALS_FILE="/run/secrets/x", AWS_CONTAINER_CREDENTIALS_RELATIVE_URI="/v2/x",
                    AWS_WEB_IDENTITY_TOKEN_FILE="/x", AWS_ROLE_ARN="arn:aws:iam::000000000000:role/x", AWS_REGION="eu-west-1",
-                   AWS_EC2_METADATA_DISABLED="true", NO_PROXY="*", AWS_CSM_ENABLED="true", SSLKEYLOGFILE="/tmp/k", PATH="/bin",
+                   AWS_EC2_METADATA_DISABLED="true", NO_PROXY="*", AWS_CSM_ENABLED="true", SSLKEYLOGFILE="/tmp/k", PATH="/bin",  # nosec B108 -- a planted variable the test proves is never read; no file is made
                    SEED_ROUTE53="1")
         with Captured() as cap:
             gone = sd.scrub_environment(env)

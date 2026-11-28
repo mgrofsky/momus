@@ -143,11 +143,11 @@ def add_entry(db, actor, kind, value, address):
     v = cleaner(value)
 
     def go():
-        if db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] >= LIMITS[lim]:
+        if db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] >= LIMITS[lim]:  # nosec B608 -- table comes from the fixed _LIST mapping, keyed by kind
             raise ScopeError(f"At most {LIMITS[lim]} entries.")
-        if db.execute(f"SELECT 1 FROM {table} WHERE {col}=?", (v,)).fetchone():
+        if db.execute(f"SELECT 1 FROM {table} WHERE {col}=?", (v,)).fetchone():  # nosec B608 -- table and col come from the fixed _LIST mapping; the value is bound
             raise ScopeError("Already listed.")
-        db.execute(f"INSERT INTO {table}({col}, created_by, created_at) VALUES(?,?,?)", (v, actor, iso()))
+        db.execute(f"INSERT INTO {table}({col}, created_by, created_at) VALUES(?,?,?)", (v, actor, iso()))  # nosec B608 -- table and col come from the fixed _LIST mapping; the values are bound
         audit.write(db, actor, act, target=v, address=address)
         return v
     return _tx(db, go)
@@ -157,7 +157,7 @@ def remove_entry(db, actor, kind, value, address):
     table, col, _, _, _, act = _LIST[kind]
 
     def go():
-        if not db.execute(f"DELETE FROM {table} WHERE {col}=?", (value,)).rowcount:
+        if not db.execute(f"DELETE FROM {table} WHERE {col}=?", (value,)).rowcount:  # nosec B608 -- table and col come from the fixed _LIST mapping; the value is bound
             raise ScopeError("Not listed.")
         audit.write(db, actor, act, target=value, address=address)
     return _tx(db, go)

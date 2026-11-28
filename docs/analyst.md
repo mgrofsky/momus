@@ -41,20 +41,22 @@ The analyst reads **only** these variables (and, for Bedrock without a key, the 
 
 Kept: the AWS credential variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_PROFILE`, the shared config and credentials file paths, the container and web-identity variables, the instance metadata settings, `AWS_BEARER_TOKEN_BEDROCK`) and `AWS_REGION`/`AWS_DEFAULT_REGION` (the Bedrock clients pass the region explicitly). A test (`brain/tests/test_analyst_sdk_env.py::test_at_start_up_no_planted_variable_has_any_effect_on_any_client`) plants every exact name above, one example name for each prefix (such as `ANTHROPIC_*`), and a set of values chosen to act if read, applies the start-up step, builds each provider's client, and checks that no proxy, trust-store, extra-header, endpoint, or log-level setting from the environment reaches a client. A control test without the start-up step (`brain/tests/test_analyst_sdk_env.py::test_the_explicit_clients_alone_defeat_the_proxy_ca_and_endpoint_variables`) shows that Anthropic's log-level and header variables would otherwise act.
 
-Then, on the **Settings** page, an admin confirms a plain statement of what will be sent to which provider. Until then the analyst refuses to run. The confirmation is written to the audit log with the SHA-256 of the statement's exact text, and it counts only while that matches the statement as it reads now: any change to it (the provider, its region, the model, the metadata-only or automatic-brief setting, or the proxy) asks again.
+Then, on the **Settings** page, an admin confirms a plain statement of what will be sent to which provider. Until then the analyst refuses to run. The confirmation is written to the audit log with the SHA-256 of the statement's exact text, and it counts only while that matches the statement as it reads now: any change to it (the provider, its region, the model, the metadata-only or automatic-brief setting, or the proxy) asks again. The form carries the SHA-256 of the statement the page showed, and the confirmation is refused when that is not the statement as it reads when the form arrives (it changed after the page was loaded), so an admin confirms only the text they read.
 
 To check a provider by hand with your own key before using it in the app: Put `MOMUS_ANALYST_PROVIDER` and `MOMUS_ANALYST_MODEL` (and, for Bedrock, `MOMUS_ANALYST_REGION`) in `.env`; `docker compose run` gives the brain's settings from `.env` to this one-off container too. Leave `MOMUS_ANALYST_API_KEY` empty, because a key there is used instead of the file. Put the key in a file, `secrets/momus_analyst_api_key` beside `compose.yaml`, with an editor rather than `echo`, so that it never appears on a command line or in your shell history. The brain reads the first line of that file, and the file must be readable by the container's user (uid 10001). Never commit the `secrets` folder. Then run:
 
-    docker compose run --rm --no-deps \
-      -v "$PWD/secrets/momus_analyst_api_key:/run/secrets/momus_analyst_api_key:ro" \
-      -e MOMUS_ANALYST_API_KEY_FILE=/run/secrets/momus_analyst_api_key \
-      --entrypoint python3 brain -B -m tools.smoke_provider
+```
+docker compose run --rm --no-deps \
+  -v "$PWD/secrets/momus_analyst_api_key:/run/secrets/momus_analyst_api_key:ro" \
+  -e MOMUS_ANALYST_API_KEY_FILE=/run/secrets/momus_analyst_api_key \
+  --entrypoint python3 brain -B -m tools.smoke_provider
+```
 
 `tools/smoke_provider.py` checks the model, runs one brief on built-in demo data (no scan data of yours is sent), and prints the outcome and token use. It sends that demo data to the provider. The brain's network must allow the provider (next section).
 
 ## Network
 
-The brain needs outbound HTTPS only to the chosen provider: `api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, or `bedrock-runtime.<region>.amazonaws.com` and `bedrock.<region>.amazonaws.com` (plus the AWS credential endpoints your credential chain uses). Nothing in the stack limits it to that: the brain's network is an ordinary Docker bridge network, and Docker does not restrict a container's outbound destinations. If you need that limit, put a firewall rule in front of the brain, or an egress proxy and set `MOMUS_ANALYST_PROXY` to it (the proxy variables of the environment are ignored). With the provider `none`, the brain makes no outbound connection. In lab mode the brain is on an internal network with no route out, and only the test providers work.
+The brain needs outbound HTTPS only to the chosen provider: `api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, or `bedrock-runtime.<region>.amazonaws.com` and `bedrock.<region>.amazonaws.com` (plus the AWS credential endpoints your credential chain uses). Nothing in the stack limits it to that: the brain's network is an ordinary Docker bridge network, and Docker does not restrict a container's outbound destinations. If you need that limit, put a firewall rule in front of the brain, or an egress proxy and set `MOMUS_ANALYST_PROXY` to it (the proxy variables of the environment are ignored). With the provider `none`, the analyst makes no outbound connection (vulnerability lookups at NVD, off by default, are the brain's only other one: see `docs/version-watch.md`). In lab mode the brain is on an internal network with no route out, and only the test providers work.
 
 ## What the provider receives
 

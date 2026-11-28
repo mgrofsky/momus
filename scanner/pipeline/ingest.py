@@ -11,7 +11,7 @@
 Idempotent per run_id: re-ingesting replaces that run's observations and recomputes delta state.
 """
 import argparse, csv, datetime as dt, glob, gzip, io, json, os, re, shutil, sqlite3, sys, urllib.request
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET  # nosec B405 -- XML written by nmap or sslscan in this container; ElementTree resolves no external entity and expat >= 2.4.1 limits entity expansion
 
 
 def _readlines(path, **kw):
@@ -293,10 +293,10 @@ def carry_tables(cur, run_id, from_run, hosts_retested):
     for t in CARRY_TABLES:
         cols = [r[1] for r in cur.execute(f"PRAGMA table_info({t})").fetchall() if r[1] != "run_id"]
         cl = ", ".join(cols)
-        before = cur.execute(f"SELECT COUNT(*) FROM {t} WHERE run_id=?", (run_id,)).fetchone()[0]
-        cur.execute(f"INSERT OR IGNORE INTO {t}(run_id, {cl}) SELECT ?, {cl} FROM {t} WHERE run_id=? "
+        before = cur.execute(f"SELECT COUNT(*) FROM {t} WHERE run_id=?", (run_id,)).fetchone()[0]  # nosec B608 -- t is from the fixed CARRY_TABLES list; run_id is bound
+        cur.execute(f"INSERT OR IGNORE INTO {t}(run_id, {cl}) SELECT ?, {cl} FROM {t} WHERE run_id=? "  # nosec B608 -- t is from CARRY_TABLES, the columns from PRAGMA table_info of the scanner's own database
                     f"AND hostname NOT IN (SELECT hostname FROM _retested)", (run_id, from_run))
-        carried[t] = cur.execute(f"SELECT COUNT(*) FROM {t} WHERE run_id=?", (run_id,)).fetchone()[0] - before
+        carried[t] = cur.execute(f"SELECT COUNT(*) FROM {t} WHERE run_id=?", (run_id,)).fetchone()[0] - before  # nosec B608 -- t is from the fixed CARRY_TABLES list; run_id is bound
     return carried
 
 def carry_findings(cur, run_id, from_run):
@@ -306,7 +306,7 @@ def carry_findings(cur, run_id, from_run):
     cols = [r[1] for r in cur.execute("PRAGMA table_info(finding_observations)").fetchall() if r[1] != "run_id"]
     sel = ", ".join("'persistent'" if c == "state" else f"o.{c}" for c in cols)
     before = cur.execute("SELECT COUNT(*) FROM finding_observations WHERE run_id=?", (run_id,)).fetchone()[0]
-    cur.execute(f"INSERT OR IGNORE INTO finding_observations(run_id, {', '.join(cols)}) SELECT ?, {sel} FROM finding_observations o "
+    cur.execute(f"INSERT OR IGNORE INTO finding_observations(run_id, {', '.join(cols)}) SELECT ?, {sel} FROM finding_observations o "  # nosec B608 -- the columns come from PRAGMA table_info of the scanner's own database; values are bound
                 "JOIN findings f ON f.finding_key = o.finding_key WHERE o.run_id=? AND f.status='open' "
                 "AND NOT EXISTS (SELECT 1 FROM finding_observations x WHERE x.run_id=? AND x.finding_key=o.finding_key)", (run_id, from_run, run_id))
     return cur.execute("SELECT COUNT(*) FROM finding_observations WHERE run_id=?", (run_id,)).fetchone()[0] - before
@@ -328,7 +328,7 @@ def prune_snapshots(cur, run_id):
     pruned = []
     for old in holders[1:]:
         for t in CARRY_TABLES:
-            cur.execute(f"DELETE FROM {t} WHERE run_id=? AND hostname NOT IN (SELECT hostname FROM recheck_hosts WHERE run_id=?)", (old, old))
+            cur.execute(f"DELETE FROM {t} WHERE run_id=? AND hostname NOT IN (SELECT hostname FROM recheck_hosts WHERE run_id=?)", (old, old))  # nosec B608 -- t is from the fixed CARRY_TABLES list; values are bound
         cur.execute("DELETE FROM finding_observations WHERE run_id=? AND finding_key IN (SELECT finding_key FROM findings WHERE hostname NOT IN "
                     "(SELECT hostname FROM recheck_hosts WHERE run_id=?))", (old, old))
         cur.execute("DELETE FROM finding_triage WHERE run_id=? AND finding_key NOT IN (SELECT finding_key FROM finding_observations WHERE run_id=?)", (old, old))
@@ -365,7 +365,7 @@ def jsonl(path):
             continue
         try:
             yield json.loads(line)
-        except Exception:
+        except Exception:  # nosec B112 -- a malformed line of tool output is skipped
             continue
 
 def read_list(path):
@@ -403,7 +403,7 @@ def fetch_cached(url, cache_dir, prefix, ext, offline, max_age_days=1):
     if not os.path.exists(target) and not offline:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "momus-ingest/0.1.0"})
-            with urllib.request.urlopen(req, timeout=120) as r, open(target, "wb") as f:
+            with urllib.request.urlopen(req, timeout=120) as r, open(target, "wb") as f:  # nosec B310 -- the URL is one of two fixed https constants (EPSS_URL, KEV_URL), never input
                 f.write(r.read())
         except Exception as e:
             print(f"warn: could not fetch {url}: {e}", file=sys.stderr)
@@ -422,7 +422,7 @@ def load_epss(path):
         for row in csv.DictReader(rest):
             try:
                 scores[row["cve"].upper()] = float(row["epss"])
-            except Exception:
+            except Exception:  # nosec B110 -- a malformed EPSS row is skipped; the score stays unknown
                 pass
     return scores, date
 
@@ -445,7 +445,7 @@ def load_eol(run_dir, cache_dir, run_day):
         slug = os.path.basename(p)[:-5]
         try:
             json.load(open(p))
-        except Exception:
+        except Exception:  # nosec B112 -- an unreadable cached end-of-life file is skipped
             continue
         target = os.path.join(cache_dir, f"{slug}-{run_day.isoformat()}.json")
         if not os.path.exists(target):
@@ -457,7 +457,7 @@ def load_eol(run_dir, cache_dir, run_day):
         if files:
             try:
                 out[slug] = json.load(open(files[-1]))
-            except Exception:
+            except Exception:  # nosec B110 -- an unreadable cached end-of-life file is skipped; the product's end of life stays unknown
                 pass
     if not fetched:
         print(f"warn: no eol/ files in the run directory (older run, or enrich.py did not run); using cached copies for {len(out)} product(s)", file=sys.stderr)
@@ -525,7 +525,7 @@ def norm_nmap(run_dir, ip_to_host, asset_class):
     if not os.path.exists(p):
         return
     try:
-        root = ET.parse(p).getroot()
+        root = ET.parse(p).getroot()  # nosec B314 -- XML written by nmap or sslscan in this container; ElementTree resolves no external entity and expat >= 2.4.1 limits entity expansion
     except ET.ParseError as e:
         print(f"warn: nmap.xml unparsable: {e}", file=sys.stderr); return
     for h in root.iter("host"):
@@ -578,7 +578,7 @@ def _nmap_root(run_dir):
     if not os.path.exists(p):
         return None
     try:
-        return ET.parse(p).getroot()
+        return ET.parse(p).getroot()  # nosec B314 -- XML written by nmap or sslscan in this container; ElementTree resolves no external entity and expat >= 2.4.1 limits entity expansion
     except ET.ParseError:
         return None
 
@@ -589,7 +589,7 @@ def nmap_services(run_dir, ip_to_host):
     if not os.path.exists(p):
         return out
     try:
-        root = ET.parse(p).getroot()
+        root = ET.parse(p).getroot()  # nosec B314 -- XML written by nmap or sslscan in this container; ElementTree resolves no external entity and expat >= 2.4.1 limits entity expansion
     except ET.ParseError:
         return out
     for h in root.iter("host"):
@@ -615,12 +615,12 @@ def _sslscan_root(run_dir):
             continue
         txt = open(p, errors="ignore").read()
         try:
-            r = ET.fromstring(txt)
+            r = ET.fromstring(txt)  # nosec B314 -- XML written by nmap or sslscan in this container; ElementTree resolves no external entity and expat >= 2.4.1 limits entity expansion
         except ET.ParseError:
             # killed by timeout -> unclosed document; drop the partial last <ssltest> and close it
             cut = txt.rfind("<ssltest")
             try:
-                r = ET.fromstring(txt[:cut] + "</document>")
+                r = ET.fromstring(txt[:cut] + "</document>")  # nosec B314 -- XML written by nmap or sslscan in this container; ElementTree resolves no external entity and expat >= 2.4.1 limits entity expansion
                 print(f"warn: {os.path.basename(p)} was truncated; recovered the complete hosts", file=sys.stderr)
             except ET.ParseError as e:
                 print(f"warn: {os.path.basename(p)} unparsable: {e}", file=sys.stderr); continue
@@ -688,7 +688,7 @@ def norm_sslscan(run_dir, asset_class):
             for fmt in ("%b %d %H:%M:%S %Y GMT", "%b %d %H:%M:%S %Y %Z"):
                 try:
                     exp = dt.datetime.strptime(exp_txt, fmt).replace(tzinfo=dt.timezone.utc); break
-                except Exception:
+                except Exception:  # nosec B110 -- tries the next date format; the expiry stays unknown if none matches
                     pass
             if expired or (exp and exp < now):
                 yield ("finding", host, {**base, "check_id": "cert-expired", "title": f"TLS certificate expired ({exp_txt})", "severity": "high",
@@ -911,7 +911,7 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
     # ---- asset inventory evidence (evidence.py): certificates, TLS configuration, DNS and email posture, open ports,
     # discovery sources, application clusters, per-endpoint HTTP detail. Inventory only; nothing here scores or finds.
     for t in EVIDENCE_TABLES:
-        cur.execute(f"DELETE FROM {t} WHERE run_id=?", (a.run_id,))
+        cur.execute(f"DELETE FROM {t} WHERE run_id=?", (a.run_id,))  # nosec B608 -- t is from the fixed EVIDENCE_TABLES list; run_id is bound
     live_hosts = {x["hostname"] for x in assets if x["class"] in LIVE}
     certs, tls_cfg = E.sslscan_evidence(_sslscan_root(run_dir), run_day)
     hx = E.httpx_records(run_dir)

@@ -55,7 +55,7 @@ def migrate(path):
             with open(p, encoding="utf-8") as fh:
                 sql = fh.read()
             stamp = iso()
-            db.executescript(f"BEGIN;\n{sql}\nINSERT INTO schema_version VALUES({ver}, '{name}', '{stamp}');\nCOMMIT;")
+            db.executescript(f"BEGIN;\n{sql}\nINSERT INTO schema_version VALUES({ver}, '{name}', '{stamp}');\nCOMMIT;")  # nosec B608 -- a migration bundled in the image; its name matches _MIG_RE ([a-z0-9_]) and stamp is iso()
             applied.append(ver)
         return applied
     finally:

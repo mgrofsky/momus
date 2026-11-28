@@ -37,7 +37,7 @@ MISCONFIG_TAGS = {"misconfig", "tls-legacy", "weak-cipher", "cert-expired", "cer
 def finding_key(hostname, source, check_id, port):
     """Stable identity across runs: hostname (not IP) + source + check id + port."""
     raw = f"{hostname.lower()}|{source}|{check_id}|{port if port is not None else ''}"
-    return hashlib.sha1(raw.encode()).hexdigest()[:20]
+    return hashlib.sha1(raw.encode(), usedforsecurity=False).hexdigest()[:20]   # an identifier, not a security use
 
 def impact(f):
     cvss = f.get("cvss")

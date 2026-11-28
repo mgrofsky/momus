@@ -2,9 +2,9 @@
 
 This page says who can attack a Momus install, what each attacker controls, what the design stops, the test that shows each control, and what each attacker can still do. The "What it can still do" lists are the part to read first if you are deciding whether to run Momus. How each control behaves, and what an operator has to do about it, is on the page of the feature it belongs to.
 
-Momus has two core containers. The **scanner** sends the scan traffic. The **brain** is the web application: the user interface, the API, the scheduler, and the optional AI **analyst**. The optional **seeder** collects host names from your own DNS services. Lab mode adds a demo target and a small local browser bridge. The scanner and the brain share no network. They exchange files only: the brain writes **jobs** (one JSON file per job) into the `jobs` folder, and the scanner writes results into the **published folder** (`published/`), which the brain reads. The seeder writes a list of host names that the scanner reads; from the scanner it reads only the list of verified domains.
+Momus has two core containers. The **scanner** sends the scan traffic. The **brain** is the web application: the user interface, the API, the scheduler, the optional AI **analyst**, and optional **vulnerability lookups** at the National Vulnerability Database (NVD). The optional **seeder** collects host names from your own DNS services. Lab mode adds a demo target and a small local browser bridge. The scanner and the brain share no network. They exchange files only: the brain writes **jobs** (one JSON file per job) into the `jobs` folder, and the scanner writes results into the **published folder** (`published/`), which the brain reads. The seeder writes a list of host names that the scanner reads; from the scanner it reads only the list of verified domains.
 
-The one rule: only the scanner sends packets to scan targets, and only the brain talks to a model provider. The seeder is the one exception to the first half. It contacts the DNS services you configure, such as a zone's own name server, and that server can be a host in scope.
+The one rule: only the scanner sends packets to scan targets. The brain has two optional outbound connections, both off by default: the analyst's model provider, and NVD for vulnerability lookups; nothing else in the stack talks to either. The seeder is the one exception to the first half of the rule. It contacts the DNS services you configure, such as a zone's own name server, and that server can be a host in scope.
 
 Terms used below: a **domain** is an apex in scope; a domain is **verified** when the scanner has found its DNS proof record (a TXT record whose value is derived from a secret the scanner creates at install time); an **inventory** is a discovery-only run; an **approval** is an administrator's approval of an inventory, which active checks require; a host is **held back** when it is kept out of active checks; a **snapshot** is the read-only copy of the scan database the scanner publishes after each run; a **mark** is a person's label on a finding (false positive, duplicate, accepted risk); a **proposal** is a mark or note the analyst suggests and a person accepts or rejects.
 
@@ -29,6 +29,7 @@ What the design stops, and the test that shows it:
 - The scanner's own report escapes its output and guards spreadsheet cells against formulas. Test: `scanner/pipeline/test_report.py::TestOutputSafety::test_csv_cell`.
 - Text from scanned sites reaches the analyst only in a part of each tool result labeled as untrusted, and the analyst cannot act on it (see "A model that follows hostile instructions"). Test: `brain/tests/test_analyst_tools.py::test_text_from_scanned_sites_is_only_in_the_untrusted_part`.
 - Host names from the seeder pass the same name gate as every other name. Test: `scanner/pipeline/test_seed_input.py::SeedThroughTheGate::test_gate_drops_excluded_and_out_of_scope_seed_names`.
+- The live progress of a run carries no text from a target: recon reports phase numbers, a tool key and integers, and the job runner keeps only values from its fixed lists, clamped integers, and times: its own clock for its own steps, and for recon's lanes recon's epoch seconds, range-checked (2000 to 2100) and formatted by the runner. A line in `recon.log`, which also holds tool output, moves no lane. Tests: `scanner/pipeline/test_progress.py::Hostile::test_extra_keys_wrong_types_markup_and_huge_numbers`, `scanner/pipeline/test_progress.py::Domains::test_hosts_counted_under_the_longest_scope_domain`, `scanner/pipeline/test_progress.py::LogCannotMoveLanes::test_hostile_log_lines_move_no_lane_and_set_no_phase`.
 
 What it can still do:
 
@@ -37,6 +38,7 @@ What it can still do:
 - Hide secrets from redaction, or put them where redaction does not look.
 - Put misleading text in front of you: on result pages, on the analyst page through a model that obeys it, and in a downloaded HTML report you open from disk.
 - If the analyst is on and metadata-only mode is off, get its text, after redaction, sent to the model provider.
+- If vulnerability lookups are on, choose the digits NVD sees for it: the version is read from the site's own response headers and is the one value from a target that the brain sends. It travels only as digits and dots in a strict form (never a full four-part IPv4 address; short forms such as `10.1` are also valid versions and pass), never as other text from the site; a wrong version makes a wrong candidate list, never a changed verdict.
 
 The details are in `docs/scope-and-authorization.md` ("What these controls do not stop"), `docs/findings-and-evidence.md` (redaction and the fixed rule), and `docs/analyst.md`.
 
@@ -60,6 +62,7 @@ What the design stops, and the test that shows it:
 - The held-back and scope-status files are read strictly: names must parse, and an unknown code is shown as unknown. Test: `brain/tests/test_bounded_reads.py::test_held_back_is_read_strictly`.
 - Reports download as attachments, streamed in chunks, under a sandboxing content security policy. Test: `brain/tests/test_bounded_reads.py::test_a_very_large_report_is_streamed_in_chunks`.
 - Links are built only from values that fully match strict patterns. Test: `brain/tests/test_small_items.py::test_links_are_built_only_from_strict_values`.
+- The live progress in a status file is read strictly: phase keys, states, tools and skip reasons from fixed lists, times by pattern, integers clamped, at most 40 lanes and 200 domains, and a domain is shown only when the brain's own scope lists it, under the brain's own copy of its name. Tests: `brain/tests/test_live_progress.py::test_wrong_types_unknown_keys_and_markup_at_every_level`, `brain/tests/test_live_progress.py::test_ten_thousand_entries_and_deep_nesting`.
 
 What it can still do:
 
@@ -70,6 +73,9 @@ What it can still do:
 - Misreport which domains are verified and which hosts are held back.
 - Learn the account names written into job files.
 - Within the egress firewall, send whatever traffic it likes to public addresses.
+- Misreport a job's progress: show a phase as done that never ran, or counts that are wrong.
+
+**Domain names in status files.** A status file holds no job content except one: the live progress of a scan job outside lab mode lists per-domain counts under the names of the scope domains that passed that run's DNS proof. Who can read them: whoever can read the published folder, which is the scanner, the brain, and anyone with access to the `published` volume or a backup of it. What they reveal beyond `scope_status.json`, which already lists every scope domain with its verification state, is little: which of those domains passed the DNS proof in that particular run, and how many hosts each had found, resolved and answering then. Status files are never removed, so this history stays as long as the volume does. No host name is published in a status file; host names in live progress are an open decision (see `docs/roadmap.md`).
 
 ## A person on the network who is not signed in
 
@@ -115,7 +121,7 @@ What the design stops, and the test that shows it:
 - The five names the application uses for its own audit entries cannot be taken as account names. Test: `brain/tests/test_signin_limits.py::test_actor_names_cannot_be_taken_as_accounts`.
 - Lab targets are refused outside lab mode. Test: `brain/tests/test_jobs.py::test_lab_targets_refused_outside_lab_mode`.
 - A mark never changes a score, count, verdict, or status, and goes stale when the finding's evidence changes. Tests: `brain/tests/test_marks.py::test_mark_never_changes_counts_by_band`, `brain/tests/test_marks.py::test_changed_evidence_makes_mark_stale`.
-- The analyst sends nothing until an administrator confirms a statement of what goes to which provider, and asks again whenever that statement changes. Test: `brain/tests/test_analyst_consent.py::test_a_changed_provider_or_setting_asks_again`.
+- The analyst sends nothing until an administrator confirms a statement of what goes to which provider, and asks again whenever that statement changes. The Settings form confirms only the statement the page showed (its SHA-256 is posted with the form). Tests: `brain/tests/test_analyst_consent.py::test_a_changed_provider_or_setting_asks_again`, `brain/tests/test_analyst_consent.py::test_confirmation_must_name_the_statement_shown`.
 - The provider key never appears in a log, a page, a database row, or the API. Test: `brain/tests/test_analyst_consent.py::test_no_key_appears_in_logs_pages_rows_or_api`.
 - The recovery commands (reset a password, clear sign-in delays) run on the host, through `docker compose exec`, and read a new password from standard input. No web route reaches them. Test: `brain/tests/test_admin_tool.py::test_the_real_invocation_reads_the_password_from_standard_input`.
 
@@ -149,6 +155,30 @@ What it can still do:
 - Repeat anything it read, including text redaction missed, into answers that are sent back to the provider.
 - Spend the run's budget, which may run over by part of one request.
 
+## NVD and its answers (vulnerability lookups)
+
+When `MOMUS_NVD_LOOKUPS=1` and an admin has confirmed the statement on the Settings page, the brain asks NVD (`services.nvd.nist.gov`) which CVEs affect the product versions version watch reads, and stores the answers. Everything in an answer is untrusted input: NVD's data, or whoever can answer in its place (a TLS-intercepting proxy, or NVD itself if compromised). A network observer and NVD itself see the requests.
+
+What the design stops, and the test that shows it:
+
+- With the setting unset, or set but not confirmed, or confirmed for a statement that has since changed (a key added or removed, the proxy, the refresh interval), no client is built and no connection is attempted. Test: `brain/tests/test_nvd_store.py::test_off_unconfirmed_and_changed_statement_build_no_client`.
+- A request can hold only a product from a fixed table and a strictly parsed version, or CVE ids; a host name, a domain, a full four-part IPv4 address, markup, `&`, `#`, a line break, or a long string is refused before anything is sent. Tests: `brain/tests/test_nvd_client.py::test_hostile_versions_are_refused_before_any_request`, `brain/tests/test_nvd_store.py::test_hostnames_never_reach_a_request`.
+- The scheme, host, and path are constants, the final URL's host must be exactly `services.nvd.nist.gov`, no proxy or CA variable from the environment is used, and no redirect is followed. Tests: `brain/tests/test_nvd_client.py::test_any_other_destination_is_refused_and_nothing_is_sent`, `brain/tests/test_nvd_client.py::test_the_client_trusts_no_environment_and_follows_no_redirect`.
+- A redirect, an error status, a compressed answer, a body over 8 MiB (counted as it comes off the wire; reading stops at the cap), invalid JSON, or a wrong shape is a failed lookup with a fixed reason; only the reason and the status are logged. Tests: `brain/tests/test_nvd_client.py::test_each_failure_is_a_fixed_reason`, `brain/tests/test_nvd_review_fixes.py::test_a_compressed_answer_is_refused_and_identity_is_asked_for`, `brain/tests/test_nvd_review_fixes.py::test_a_9_mib_identity_answer_stops_at_the_cap`.
+- One 30-second deadline covers the whole request (connecting, a proxy's CONNECT, the status line, headers, and body): the request runs in its own thread, and at the deadline the client is closed and the lookup fails as a timeout. Tests: `brain/tests/test_nvd_review_fixes.py::test_a_stall_before_the_headers_ends_at_the_deadline`, `brain/tests/test_nvd_review_fixes.py::test_a_stall_in_the_body_ends_at_the_deadline`. Not covered: name resolution is done by the system resolver and cannot be interrupted; the lookup still returns at the deadline, the stuck thread ends when the resolver gives up, and no new request starts while it lives.
+- Any error while a lookup is built or sent is a failed lookup with a fixed reason and the usual back-off, never a silent stop; the paging numbers in an answer are checked before the next page is asked for; and the confirmation is checked again before every request, so a withdrawal stops the next page. Tests: `brain/tests/test_nvd_review_fixes.py::test_a_query_the_builder_refuses_is_a_failed_lookup_that_backs_off`, `brain/tests/test_nvd_review_fixes.py::test_paging_numbers_out_of_bounds_are_a_failed_lookup`, `brain/tests/test_nvd_review_fixes.py::test_withdrawing_between_pages_stops_the_next_page`.
+- Every field is validated before it is stored (ids, dates, scores clamped to 0 to 10, severities and statuses from fixed lists, text capped and stripped of control characters), the cache is bounded, and every value is escaped on the pages. Tests: `brain/tests/test_nvd_store.py::test_a_hostile_answer_is_cleaned_and_stored_bounded`, `brain/tests/test_nvd_pages.py::test_every_nvd_value_is_escaped`.
+- A listed CVE never changes a verdict, a count, or a stored or published result; a `PASS` host with candidates is shown as a neutral "review". Test: `brain/tests/test_nvd_pages.py::test_answered_review_counts_and_verdicts`.
+- Requests stay within NVD's rate limits, with a back-off after failures, also across a restart. Test: `brain/tests/test_nvd_limiter.py::test_the_state_survives_a_restart`.
+- The optional API key is held in the same never-printed type as the analyst's key and sent only as the `apiKey` header: never in a URL, a log line, an audit entry, an error, or the database. Tests: `brain/tests/test_nvd_client.py::test_the_key_never_reaches_an_error_or_a_log_line`, `brain/tests/test_nvd_store.py::test_the_key_is_sent_as_a_header_and_never_stored`.
+
+What it can still do:
+
+- NVD, or anything that can answer as it, can show wrong CVE lists, ranges, scores, or text: a CVE missing, one listed that does not apply, a misleading description. The text is shown escaped and capped; a person still reads it.
+- NVD learns that an install at your address runs, or is interested in, the product versions and CVE ids it is asked about, and when. With a key, it can link the requests to the key's owner.
+- A network observer learns that the brain contacts NVD, when, and roughly how much it asks; not which versions (TLS).
+- Anyone who obtains the key can use your NVD rate limit. It is not a credential to anything else.
+
 ## A hostile or careless job writer
 
 Whoever can write a file into the `jobs` folder controls a job: normally the brain, also the developer tool `scanner/jobctl.py`, and anyone with access to that volume. The scanner treats every job file as untrusted input.
@@ -179,5 +209,5 @@ What it can still do:
 - **Anyone with Docker access or root on the host.** They control every container and volume. For example, `docker exec -u 0` into the scanner gets its start-up capabilities and can change the firewall, and anyone who can read the scanner's data volume can read the install secret.
 - **An administrator acting in bad faith.** Every account is an administrator; the audit log records what each one does.
 - **The scan targets' own security.** Momus reports what it finds; it does not protect the sites it scans.
-- **The model provider and the services listed in `docs/data-flows.md`.** What they do with data sent to them is governed by their own terms.
+- **The model provider, NVD, and the services listed in `docs/data-flows.md`.** What they do with data sent to them is governed by their own terms.
 - **The cloud deployment examples** under `deploy/`, beyond what their READMEs state.

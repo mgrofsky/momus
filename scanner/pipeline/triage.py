@@ -558,7 +558,7 @@ def fam_claude(ctx):
             blob = json.dumps(srv)
             for s in R.find_secrets(blob):
                 ctx.secrets.append({"type": f"{s['type']} in MCP server {name}", "where": path_of(ctx.url), "line": 0})
-    except Exception:
+    except Exception:  # nosec B110 -- a malformed MCP configuration in a fetched page adds no fact; triage is best-effort
         pass
     for s in R.find_secrets(body, path_of(ctx.url)):
         if not any(x["line"] == s["line"] and x["line"] for x in ctx.secrets):
@@ -723,7 +723,7 @@ def fam_package_json(ctx):
         regs = sorted(set(re.findall(r'"resolved"\s*:\s*"https?://([^/"]+)', body)) - {"registry.npmjs.org"})
         if regs:
             facts.append("private registries " + ", ".join(regs[:4]))
-    except Exception:
+    except Exception:  # nosec B110 -- a malformed lockfile in a fetched page adds no fact; triage is best-effort
         pass
     for s in R.find_secrets(body, path_of(ctx.url)):
         ctx.secrets.append(s)

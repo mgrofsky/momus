@@ -109,9 +109,11 @@ def register(app, render, back, flash_url):
         return back(flash_url(here, msg="Closed as out of date. Nothing was changed."))
 
     @app.post("/settings/analyst/consent", include_in_schema=False)
-    def analyst_consent(confirm: str = Form(""), c: Ctx = Depends(get_ctx)):
+    def analyst_consent(confirm: str = Form(""), statement_sha256: str = Form(""), c: Ctx = Depends(get_ctx)):
         if confirm != "yes":
             return back(flash_url("/settings", err="Tick the box to confirm the statement."))
+        if statement_sha256 != consent.statement_sha(c.settings):          # confirm only the statement that was shown
+            return back(flash_url("/settings", err=consent.E_CHANGED))
         try:
             consent.confirm(c.db, c.settings, c.user, c.address)
         except ValueError as e:

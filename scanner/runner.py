@@ -5,7 +5,8 @@ process has dropped to uid 10001 with no capabilities. Standard library only.
 Two folders connect the scanner to the brain, and nothing else does:
   $SCAN_JOBS       (read-only here) one JSON file per job, <job id>.json, written by the brain
   $SCAN_PUBLISHED  (written here, read-only in the brain) everything the brain may read:
-      status/<job id>.json        state, phase, counts, times, exit codes (no target-derived text)
+      status/<job id>.json        state, phase, counts, times, exit codes, live progress (no target-derived text; the
+                                  only job content is the names of verified scope domains in progress.domains)
       snapshots/<run id>.sqlite   a consistent copy of the scan database after ingest (SQLite backup API)
       snapshots/latest.json       the newest snapshot and its SHA-256
       reports/<run id>/           the HTML report and CSVs
@@ -53,6 +54,7 @@ Finished jobs: every final status written for a job id is also kept in $SCAN_ROO
 scanner's own data volume, never published/). A job whose id is there never runs again, whatever published/ says
 (lost, restored from an older copy, or not final): the runner publishes the recorded final status again instead.
 """
+import copy
 import datetime as dt
 import hashlib
 import ipaddress
@@ -63,7 +65,7 @@ import shutil
 import signal
 import sqlite3
 import stat
-import subprocess
+import subprocess  # nosec B404 -- the runner starts the scan tools with argument lists and no shell; each call is reviewed where it is made
 import sys
 import time
 import traceback
@@ -111,6 +113,50 @@ HEARTBEAT_BUSY_SECONDS = 30            # scanner.json refresh while a job step r
 MAX_HELD_IPS = 64                       # addresses per host and per side in published/held_back.json
 HELD_COUNT_KEYS = ("held_back", "domains_scanned", "domains_held_back", "domains_pending")   # status counts kept past ingest
 LAB_KEYS = {"targets", "cidr"}
+
+# ---- live progress (the "progress" object of a status file). Everything in it comes from these fixed tuples, from
+# integers, from times (the runner's own clock for its own steps; for recon's lanes, recon's epoch seconds,
+# range-checked and formatted here), or from the names of this run's verified scope domains: never from tool output.
+RECON_PHASES = ((0, "preflight"), (1, "enumerate"), (2, "resolve"), (3, "probe"), (4, "classify"), (5, "fingerprint"),
+                (6, "portscan"), (7, "tls"), (8, "nuclei"), (9, "manifest"))
+RECON_LANES = tuple(f"recon:{n}-{name}" for n, name in RECON_PHASES)
+# a phase start exactly as recon.sh's log() writes it: a whole line, its timestamp, the marker. recon.log also holds tool
+# output, so a line of that form could still be imitated; it can then set only the phase string, to one of ten values.
+RECON_LOG_START = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z === phase (\d) ([a-z]+) start$", re.M)
+ACTIVE_LANES = RECON_LANES[6:9]            # port scan, TLS, nuclei: only under an approval
+SCAN_TAIL = ("ingest", "snapshot", "report", "publish-report")
+JOB_LANES = {
+    "scope-sync": ("scope", "dns-proof"),
+    "inventory": ("scope",) + RECON_LANES + SCAN_TAIL,
+    "full": ("scope",) + RECON_LANES + SCAN_TAIL,
+    "recheck": ("scope", "recheck-targets") + RECON_LANES + SCAN_TAIL,
+    "version-watch": ("scope", "dns-proof", "version-watch"),
+    "retention": ("scope", "retention"),
+    "update-templates": ("scope", "update-templates"),
+}
+PROGRESS_PHASE_KEYS = ("scope", "dns-proof", "recheck-targets") + RECON_LANES + SCAN_TAIL + ("version-watch", "retention",
+                                                                                             "update-templates")
+LANE_STATES = ("waiting", "running", "done", "skipped", "failed")
+SKIP_REASONS = ("inventory", "no-approval", "lab", "not-run")
+PROGRESS_TOOLS = ("dig", "seed", "subfinder", "assetfinder", "crtsh", "dnsrecon", "dnsx", "httpx", "classify", "whatweb",
+                  "wafw00f", "enrich", "hold-back", "nmap", "sslscan", "nuclei", "curl")
+LANE_TOOLS = {"dns-proof": "dig", "version-watch": "curl", "update-templates": "nuclei"}   # runner lanes: one tool each
+PROGRESS_COUNT_KEYS = ("hosts_found", "hosts_resolved", "hosts_answering", "bursts_done", "bursts_total", "passes_done",
+                       "passes_total")
+LANE_COUNTS = {"recon:1-enumerate": ("hosts_found",), "recon:2-resolve": ("hosts_resolved",),
+               "recon:3-probe": ("hosts_answering",), "recon:6-portscan": ("bursts_done", "bursts_total"),
+               "recon:8-nuclei": ("passes_done", "passes_total")}
+DOMAIN_LISTS = (("hosts_found", "subdomains.txt"), ("hosts_resolved", "resolved_hosts.txt"),
+                ("hosts_answering", os.path.join("coverage", "http.txt")))
+MAX_PROGRESS_COUNT = 10 ** 9
+MAX_PROGRESS_DOMAINS = 200
+MAX_PROGRESS_DOMAIN_BYTES = 32 * 1024     # the domains map as JSON; beyond it, domains_omitted (the brain reads 64 KiB)
+MAX_RECON_PROGRESS_BYTES = 64 * 1024      # recon's progress.json, read at most
+MAX_LIST_BYTES = 64 << 20                 # a target list read for the per-domain counts, at most
+PROGRESS_SECONDS = 2                      # a progress change is published at most this often while a step runs
+STEP_POLL_SECONDS = 1                     # run_step looks at the child and the progress file this often
+RECON_LOG_SECONDS = 10                    # the phase string from recon.log: read as often as before (every 10 s)
+EPOCH_MIN, EPOCH_MAX = 946684800, 4102444800   # 2000-01-01 .. 2100-01-01: recon times outside are dropped
 OPTION_KEYS = {"retention": {"retention_days"}, "version-watch": {"watches"}}
 STRICT_SLA_FILE = "strict_sla_hosts.txt"
 
@@ -437,6 +483,179 @@ def write_json(path, doc):
     write_atomic(path, json.dumps(doc, indent=1, sort_keys=True) + "\n")
 
 
+# ---------------------------------------------------------------- live progress
+def new_progress(jtype, lab):
+    """The progress object of a job that has not started: every lane of its job type in order, waiting, except the lanes
+    that cannot run for that job type, which are skipped now with their reason."""
+    lanes = []
+    for k in JOB_LANES.get(jtype, ("scope",)):
+        lane = {"key": k, "state": "waiting"}
+        if jtype == "inventory" and k in ACTIVE_LANES:
+            lane.update(state="skipped", skip="inventory")
+        elif lab and jtype == "version-watch" and k == "dns-proof":
+            lane.update(state="skipped", skip="lab")
+        lanes.append(lane)
+    return {"phases": lanes, "counts": {}}
+
+
+def _lanes(p):
+    return [x for x in ((p or {}).get("phases") or []) if isinstance(x, dict)]
+
+
+def _close(lane, state, t):
+    lane["state"] = state
+    lane.setdefault("started_at", iso(t))
+    lane["ended_at"] = iso(t)
+    lane.pop("tool", None)
+
+
+def progress_enter(p, phase, t):
+    """The runner moved to `phase`. The lane running until now is done and the lane of `phase` runs. "recon" starts no
+    lane itself, and no "recon:<n>-<name>" key moves a lane here: the recon lanes are driven only by recon's own
+    progress file (progress_recon), never by the phase string read from recon.log, which also holds tool output. None,
+    or anything else that is not a runner lane key, changes no lane."""
+    if phase != "recon" and (phase not in PROGRESS_PHASE_KEYS or phase in RECON_LANES):
+        return
+    lanes = _lanes(p)
+    if any(x["key"] == phase and x["state"] == "running" for x in lanes):
+        return
+    for x in lanes:
+        if x["state"] == "running":
+            _close(x, "done", t)
+    for x in lanes:
+        if x["key"] == phase and x["state"] == "waiting":
+            x.update(state="running", started_at=iso(t))
+            if phase in LANE_TOOLS:
+                x["tool"] = LANE_TOOLS[phase]
+
+
+def progress_final(p, state, t):
+    """A final job state: no lane stays running or waiting. Uses the status alone (recover() and stop() call it with
+    nothing else at hand): the running lane is done when the job is done and failed otherwise; a waiting lane did not run."""
+    for x in _lanes(p):
+        if x["state"] == "running":
+            _close(x, "done" if state == "done" else "failed", t)
+        elif x["state"] == "waiting":
+            x["state"] = "skipped"
+            x["skip"] = "not-run"
+
+
+def _count(v, hi=MAX_PROGRESS_COUNT):
+    """An integer clamped to 0..hi, or None (a bool, a float or a string is not a count)."""
+    if isinstance(v, bool) or not isinstance(v, int):
+        return None
+    return min(max(v, 0), hi)
+
+
+def _epoch_iso(v):
+    if isinstance(v, bool) or not isinstance(v, int) or not EPOCH_MIN <= v <= EPOCH_MAX:
+        return None
+    return iso(dt.datetime.fromtimestamp(v, dt.timezone.utc))
+
+
+def read_small_regular(path, limit):
+    """The bytes of a regular file of at most `limit` bytes, not following links; None otherwise."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            return None
+        chunks, n = [], 0
+        while n <= limit:
+            b = os.read(fd, limit + 1 - n)
+            if not b:
+                break
+            chunks.append(b)
+            n += len(b)
+        return None if n > limit else b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def read_recon_progress(path):
+    """recon.sh's progress.json as a dict, or None. Treated as untrusted: progress_recon takes from it only phase
+    numbers 0 to 9, a tool key from PROGRESS_TOOLS and integers."""
+    raw = read_small_regular(path, MAX_RECON_PROGRESS_BYTES)
+    if raw is None:
+        return None
+    try:
+        d = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    return d if isinstance(d, dict) else None
+
+
+def progress_recon(p, doc, jtype):
+    """Apply recon's progress file to the recon lanes of p: a phase with a start runs, a phase with an end and an exit
+    code is done (0) or failed; the tool shows on the current phase only; counts are copied by allowlisted key, clamped.
+    A full or recheck job that recon ran as an inventory (no valid approval) gets its active lanes skipped."""
+    if not isinstance(doc, dict):
+        return
+    lanes = {x["key"]: x for x in _lanes(p)}
+    phases = doc.get("phases") if isinstance(doc.get("phases"), dict) else {}
+    cur = doc.get("phase") if _count(doc.get("phase"), 9) == doc.get("phase") else None
+    tool = doc.get("tool") if isinstance(doc.get("tool"), str) and doc.get("tool") in PROGRESS_TOOLS else None
+    raw = doc.get("counts") if isinstance(doc.get("counts"), dict) else {}
+    counts = {k: _count(raw.get(k)) for k in PROGRESS_COUNT_KEYS if _count(raw.get(k)) is not None}
+    p["counts"] = counts
+    no_approval = jtype in ACTIVE_TYPES and doc.get("inventory_only") == 1 and doc.get("approved") == 0
+    for (n, _), key in zip(RECON_PHASES, RECON_LANES):
+        lane = lanes.get(key)
+        if lane is None or lane["state"] == "skipped":
+            continue
+        rec = phases.get(str(n))
+        start = _epoch_iso(rec[0]) if isinstance(rec, list) and rec else None
+        if start is None:
+            if no_approval and key in ACTIVE_LANES and lane["state"] == "waiting":
+                lane.update(state="skipped", skip="no-approval")
+            continue
+        end = _epoch_iso(rec[1]) if len(rec) >= 3 else None
+        rc = _count(rec[2], 255) if len(rec) >= 3 else None
+        lane["started_at"] = start
+        if end is not None and rc is not None:
+            lane.update(state="done" if rc == 0 else "failed", ended_at=end)
+            lane.pop("tool", None)
+        else:
+            lane["state"] = "running"
+            lane.pop("ended_at", None)
+            if n == cur and tool:
+                lane["tool"] = tool
+            else:
+                lane.pop("tool", None)
+        c = {k: counts[k] for k in LANE_COUNTS.get(key, ()) if k in counts}
+        if c:
+            lane["counts"] = c
+
+
+def _domain_of(host, domains):
+    """The longest scope domain that host is or lies under, or None."""
+    labels = host.split(".")
+    for i in range(len(labels) - 1):
+        d = ".".join(labels[i:])
+        if d in domains:
+            return d
+    return None
+
+
+def progress_domains(p, domains, omitted):
+    """Set the per-domain counts of p: {verified scope domain: counts}, or domains_omitted when there are more than
+    MAX_PROGRESS_DOMAINS domains or the map would take more than MAX_PROGRESS_DOMAIN_BYTES."""
+    p.pop("domains", None)
+    p.pop("domains_omitted", None)
+    if not omitted and domains and (len(domains) > MAX_PROGRESS_DOMAINS
+                                    or len(json.dumps(domains, indent=1, sort_keys=True)) > MAX_PROGRESS_DOMAIN_BYTES):
+        omitted = True
+    if omitted:
+        p["domains_omitted"] = True
+    elif domains:
+        p["domains"] = domains
+
+
 def sha256_file(path):
     h = hashlib.sha256()
     with open(path, "rb") as fh:
@@ -447,7 +666,7 @@ def sha256_file(path):
 
 # ---------------------------------------------------------------- the runner
 TOOL_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-SECRET_NOTICE = ("The install secret was replaced (the earlier one was lost), so every domain's DNS proof token changed: "
+SECRET_NOTICE = ("The install secret was replaced (the earlier one was lost), so every domain's DNS proof token changed: "  # nosec B105 -- a notice shown to people, not a password
                  "each affected domain is pending until its new TXT record is published and checked.")
 
 
@@ -472,6 +691,8 @@ class Runner:
         self.current = None
         self.profiles = None
         self._hb_static, self._hb_at = None, 0.0     # heartbeat content that changes only between jobs; last beat time
+        self._prog_at, self._log_at = 0.0, 0.0       # last progress publish; last read of recon.log for the phase string
+        self._dom_cache = {}                         # target list -> (size, mtime, per-domain counts), for one job
         try:
             for sub in ("status", "snapshots", "reports", "version-watch"):
                 os.makedirs(os.path.join(self.pub, sub), exist_ok=True)
@@ -522,7 +743,15 @@ class Runner:
         phase_changed = "phase" in kw and kw["phase"] != st.get("phase")
         st.update(kw)
         st["updated_at"] = iso()
-        assert st.get("state") in STATES
+        if st.get("state") not in STATES:          # an explicit check, kept under python -O
+            raise AssertionError(st.get("state"))
+        prog = st.get("progress")
+        if isinstance(prog, dict):   # the lanes follow the runner's phase, and no lane stays open once the job is final
+            t = now()
+            if "phase" in kw:
+                progress_enter(prog, kw["phase"], t)
+            if st["state"] in FINAL:
+                progress_final(prog, st["state"], t)
         if st["state"] in FINAL and ID_RE.fullmatch(key):
             write_json(self.finished_path(key), st)       # first: a job recorded as finished never runs again
         write_json(self.status_path(key), st)
@@ -776,7 +1005,7 @@ class Runner:
     def env(self, job, extra=None):
         """The clean environment every pipeline step gets: no proxy variables, nothing inherited."""
         e = {"PATH": self.tool_path, "HOME": os.environ.get("HOME", "/home/scanner"),
-             "LANG": "C.UTF-8", "TMPDIR": "/tmp", "SCAN_ROOT": self.root, "SCAN_EVIDENCE": job["scope"]["evidence"],
+             "LANG": "C.UTF-8", "TMPDIR": "/tmp", "SCAN_ROOT": self.root, "SCAN_EVIDENCE": job["scope"]["evidence"],  # nosec B108 -- TMPDIR for the scan tools inside the scanner container, whose /tmp is its own tmpfs
              # the seeder's volume, read-only here (recon phase 1 reads seed_hosts.txt from it as untrusted input)
              "SCAN_SEED_DIR": os.environ.get("SCAN_SEED_DIR", "/srv/seed")}
         if "lab" in job:
@@ -792,30 +1021,87 @@ class Runner:
         logp = os.path.join(self.root, "runs", job["id"], f"runner-{logname}.log")
         os.makedirs(os.path.dirname(logp), exist_ok=True)
         with open(logp, "ab") as lf:
-            self.child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT,
+            self.child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT,  # nosec B603 -- argv is a list the runner builds from fixed tool commands and validated scope files; no shell
                                           env=self.env(job, extra_env), cwd=cwd or self.root, start_new_session=True)
+            self._log_at = time.monotonic()
             while True:
                 try:
-                    rc = self.child.wait(timeout=10)
+                    rc = self.child.wait(timeout=STEP_POLL_SECONDS)
                     break
                 except subprocess.TimeoutExpired:
                     self.progress(key, job, phase)
                     self.beat()
         self.child = None
+        self.progress(key, job, phase, final=True)   # a short phase is published done with its times, never lost
         return rc
 
-    def progress(self, key, job, phase):
-        """While recon runs, name the recon phase from its own phases.jsonl (fixed names, no target text)."""
+    def progress(self, key, job, phase, final=False):
+        """While recon runs: every RECON_LOG_SECONDS, name the recon phase from recon.log as before (fixed names, no
+        target text); and publish the progress object when it changed, at most every PROGRESS_SECONDS (final: now)."""
         if phase != "recon":
             return
+        kw = {}
+        mono = time.monotonic()
+        if not final and mono - self._log_at >= RECON_LOG_SECONDS:
+            self._log_at = mono
+            try:
+                with open(os.path.join(self.root, "runs", job["id"], "recon.log"), errors="ignore") as fh:
+                    started = [(int(n), name) for n, name in RECON_LOG_START.findall(fh.read())
+                               if (int(n), name) in RECON_PHASES]
+                if started:
+                    n, name = started[-1]
+                    kw["phase"] = f"recon:{n}-{name}"     # sets the phase string only; never a lane
+            except OSError:
+                pass
+        prog = (self.read_status(key) or {}).get("progress")
+        if isinstance(prog, dict) and (final or "phase" in kw or mono - self._prog_at >= PROGRESS_SECONDS):
+            new = copy.deepcopy(prog)
+            rdir = os.path.join(self.root, "runs", job["id"])
+            progress_recon(new, read_recon_progress(os.path.join(rdir, "progress.json")), job["type"])
+            progress_domains(new, *self.domain_counts(rdir, "lab" in job))
+            if new != prog:
+                kw["progress"] = new
+        if kw:
+            self.set_status(key, **kw)
+            if "progress" in kw:
+                self._prog_at = mono
+
+    def domain_counts(self, rdir, lab):
+        """({verified scope domain: {hosts_found, hosts_resolved, hosts_answering}}, omitted). The names are the scope's
+        own domains (written by the runner from the validated job) that passed this run's DNS proof (<run>/apexes.txt);
+        each host of a target list is counted under the longest of them it lies under, and its name goes no further.
+        A lab run has no DNS proof, so no domain. Each list is read again only when its size or time changed."""
+        if lab:
+            return {}, False
         try:
-            with open(os.path.join(self.root, "runs", job["id"], "recon.log"), errors="ignore") as fh:
-                started = re.findall(r"=== phase (\d+) ([a-z]+) start", fh.read())
-            if started:
-                n, name = started[-1]
-                self.set_status(key, phase=f"recon:{int(n)}-{name}")
-        except OSError:
-            pass
+            scope = {n for n in (S.norm_name(x) for x in S.read_list(os.path.join(self.scope_dir(), "domains.txt"))) if n}
+            proven = {n for n in (S.norm_name(x) for x in S.read_list(os.path.join(rdir, "apexes.txt"))) if n}
+        except (OSError, S.ScopeError):
+            return {}, False
+        names = scope & proven
+        if len(names) > MAX_PROGRESS_DOMAINS:
+            return {}, True
+        out = {d: {k: 0 for k, _ in DOMAIN_LISTS} for d in sorted(names)}
+        for k, rel in DOMAIN_LISTS:
+            path = os.path.join(rdir, rel)
+            try:
+                st = os.stat(path, follow_symlinks=False)
+            except OSError:
+                continue
+            sig = (st.st_size, st.st_mtime_ns, frozenset(names))
+            hit = self._dom_cache.get(path)
+            if hit is None or hit[0] != sig:
+                per = {}
+                raw = read_small_regular(path, MAX_LIST_BYTES) if stat.S_ISREG(st.st_mode) else None
+                for line in (raw or b"").decode("utf-8", "ignore").splitlines():
+                    h = S.norm_name(line)
+                    d = _domain_of(h, names) if h else None
+                    if d:
+                        per[d] = per.get(d, 0) + 1
+                hit = self._dom_cache[path] = (sig, per)
+            for d, n in hit[1].items():
+                out[d][k] = min(n, MAX_PROGRESS_COUNT)
+        return out, False
 
     def py(self, script, *args):
         return ["python3", "-I", "-B", os.path.join(PIPE, script), *args]
@@ -887,7 +1173,7 @@ class Runner:
                     shutil.copyfile(p, os.path.join(tmp, f))
                     os.chmod(os.path.join(tmp, f), 0o644)
                     n += 1
-        os.chmod(tmp, 0o755)
+        os.chmod(tmp, 0o755)  # nosec B103 -- a folder: 755 lets the brain's user list the published report files; nothing in it is writable by others
         final = os.path.join(dst_base, run_id)
         if os.path.isdir(final):
             old = os.path.join(dst_base, f".{run_id}.old-{os.getpid()}")
@@ -962,8 +1248,9 @@ class Runner:
             return
         self.current = jid
         self.profiles = {k: job["scope"][k] for k in ("check_profile", "rate_profile", "evidence")}
+        self._prog_at, self._dom_cache = 0.0, {}
         self.set_status(key, state="running", type=jtype, run_id=jid if jtype in SCAN_TYPES else None, started_at=iso(),
-                        phase="scope", exit_codes={}, counts={}, lab=("lab" in job))
+                        phase="scope", exit_codes={}, counts={}, lab=("lab" in job), progress=new_progress(jtype, "lab" in job))
         self.heartbeat("busy")
         self.log(f"job {jid} ({jtype}) started")
         codes = {}
@@ -1263,7 +1550,7 @@ class Runner:
                 cur = self.read_status(key)
                 job = self.load(key, path, fid, st)
                 if job is not None and not cur:
-                    self.set_status(key, state="queued", type=job["type"])
+                    self.set_status(key, state="queued", type=job["type"], progress=new_progress(job["type"], "lab" in job))
                 return job
             job = self.guarded(key, "reading the job file", one, "rejected", "file: could not be read or validated")
             if job is not None:
@@ -1298,7 +1585,7 @@ def tool_versions():
     pk = ["nmap", "subfinder", "assetfinder", "dnsx", "dnsrecon", "httpx-toolkit", "whatweb", "wafw00f", "sslscan",
           "nuclei", "dnsutils", "curl", "python3", "iptables"]
     try:
-        p = subprocess.run(["dpkg-query", "-W", "-f", "${Package}\t${Version}\n", *pk], capture_output=True, text=True, timeout=20)
+        p = subprocess.run(["dpkg-query", "-W", "-f", "${Package}\t${Version}\n", *pk], capture_output=True, text=True, timeout=20)  # nosec B603, B607 -- dpkg-query from the scanner image's own PATH, fixed arguments and package names; no shell
         return {a: b for a, b in (l.split("\t", 1) for l in p.stdout.splitlines() if "\t" in l)}
     except (OSError, subprocess.TimeoutExpired):
         return {}

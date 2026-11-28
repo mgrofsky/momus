@@ -1,0 +1,131 @@
+# Security checks on every push to main and on every pull request, as parallel jobs. Each job runs the same script a
+# contributor runs locally (docs/security-checks.md lists them, with how to record an accepted exception):
+#   bandit      tests/security/run_bandit.sh       static analysis of the Python code (no network while checking)
+#   codeql      the CodeQL action, init and analyze, with the pinned bundle and tests/security/codeql-config.yml;
+#               results are written as SARIF and checked by tests/security/check_codeql.py (nothing is uploaded)
+#   lint        tests/security/run_shellcheck.sh, tests/security/run_hadolint.sh, tests/security/run_actionlint.sh
+#   zap         tests/security/run_zap.sh          the ZAP baseline scan of the lab brain, signed out and signed in
+#   pip-audit   tests/security/run_pip_audit.sh    the pinned Python requirements against PyPI's advisories
+#   images      tests/security/run_image_scan.sh   Grype on the brain, seeder and scanner images
+# Every check fails the run on a finding that is not accepted in its file under tests/security/ (or, for Bandit,
+# shellcheck and hadolint, on its line with the reason beside it).
+#
+# Network: the checks themselves run without it, except pip-audit (PyPI's advisory API) and the image scan (Grype's
+# database from grype.anchore.io); building the tools and images downloads what any build downloads, and the CodeQL
+# job downloads the pinned bundle from the codeql-action release (checked by SHA-256).
+#
+# Least privilege: the token can only read the repository and no secret is used. CodeQL normally uploads results to
+# code scanning, which needs "security-events: write"; here the upload is switched off (upload: never, and no database
+# upload) and the SARIF is checked in the job instead, so the token stays read-only. Nothing is published or pushed,
+# and the checkout does not keep the token in the local git configuration. Every action is pinned by its full commit
+# hash and every container image by digest (in the scripts).
+name: security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bandit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Bandit
+        run: tests/security/run_bandit.sh
+
+  codeql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, javascript-typescript]
+    env:
+      # Analyze the whole tree on a pull request too. By default the action reports, on a pull request, only the flows
+      # that touch its diff, so the same code would give different results there than on a push to main or in a local
+      # run (tests/security/run_codeql.sh), and the accepted list could not be checked the same way everywhere.
+      CODEQL_ACTION_DIFF_INFORMED_QUERIES: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned CodeQL bundle (SHA-256 checked)
+        id: bundle
+        # assigned first, so a failed download or hash check fails this step (an empty path would let the action pick a bundle)
+        run: |
+          bundle=$(tests/security/codeql_bundle.sh "$RUNNER_TEMP/codeql-bundle" linux64)
+          test -s "$bundle"
+          echo "path=$bundle" >> "$GITHUB_OUTPUT"
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          tools: ${{ steps.bundle.outputs.path }}
+          languages: ${{ matrix.language }}
+          build-mode: none
+          config-file: ./tests/security/codeql-config.yml
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
+          upload: never
+          upload-database: false
+          output: ${{ runner.temp }}/codeql-results
+      - name: Fail on any result that is not accepted
+        run: python3 -B tests/security/check_codeql.py . tests/security/codeql-accepted.json "$RUNNER_TEMP"/codeql-results/*.sarif
+
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: shellcheck (every shell script)
+        run: tests/security/run_shellcheck.sh
+      - name: hadolint (every Dockerfile)
+        run: tests/security/run_hadolint.sh
+      - name: actionlint (the workflow files)
+        run: tests/security/run_actionlint.sh
+
+  zap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: ZAP baseline scan of the lab brain (passive, signed out and signed in)
+        run: tests/security/run_zap.sh
+
+  pip-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: pip-audit (the pinned requirements)
+        run: tests/security/run_pip_audit.sh
+
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [brain, seeder, scanner]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Image scan (${{ matrix.image }}; every finding goes to the job summary)
+        run: tests/security/run_image_scan.sh . ${{ matrix.image }}

@@ -141,7 +141,7 @@ def findings(db, band=None, state=None, domain=None, klass=None, source=None, ma
     if host:
         where.append("f.hostname = ?"); args.append(str(host)[:253])
     if marked in ("marked", "unmarked"):
-        where.append(("" if marked == "marked" else "NOT ") + "f.finding_key IN (SELECT value FROM json_each(?))")
+        where.append(("" if marked == "marked" else "NOT ") + "f.finding_key IN (SELECT value FROM json_each(?))")  # nosec B608 -- fixed SQL text; the keys are bound as one JSON parameter
         args.append(json.dumps(sorted(marked_keys)))
     order = SORTS.get(sort, SORTS["priority"])
     sql = f"SELECT {FINDING_COLS} {FINDING_JOIN} WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ? OFFSET ?"
@@ -237,19 +237,29 @@ def reopened_after(db, keys_seqs):
 
 
 def _latest_run_with(db, table):
-    r = _one(db, f"SELECT t.run_id AS run_id FROM (SELECT DISTINCT run_id FROM {table}) t JOIN runs r ON r.run_id=t.run_id "
+    r = _one(db, f"SELECT t.run_id AS run_id FROM (SELECT DISTINCT run_id FROM {table}) t JOIN runs r ON r.run_id=t.run_id "  # nosec B608 -- table is a fixed table name passed by the callers in this module
                  "ORDER BY r.seq DESC LIMIT 1")
     return r["run_id"] if r else None
 
 
-def assets(db, run_id=None):
+def assets(db, run_id=None, host=None, klass=None, with_open=False):
+    """(run id, hosts of the latest inventory). Optional filters, already checked by the caller: host, a substring of
+    the host name (matched with instr(), so % and _ are plain characters); klass, one class; with_open, only hosts
+    with at least one open finding."""
     run_id = run_id or _latest_run_with(db, "asset_observations")
     if not run_id:
         return None, []
-    rows = _rows(db, "SELECT a.hostname, a.apex, a.class, a.reason, a.ips, a.cnames, a.tech, a.waf, a.status_code, a.title, a.server, "
+    where, args = ["a.run_id=?"], [run_id]
+    if host:
+        where.append("instr(a.hostname, ?) > 0"); args.append(str(host)[:253])
+    if klass:
+        where.append("a.class = ?"); args.append(str(klass)[:40])
+    if with_open:
+        where.append("a.hostname IN (SELECT hostname FROM findings WHERE status='open')")
+    rows = _rows(db, "SELECT a.hostname, a.apex, a.class, a.reason, a.ips, a.cnames, a.tech, a.waf, a.status_code, a.title, a.server, "  # nosec B608 -- where holds fixed clauses only; every value is a bound parameter
                      "a.cert_expiry, p.hosting, p.cdn, p.web_server, p.cms, p.framework, p.tls_max, p.cert_issuer "
                      "FROM asset_observations a LEFT JOIN asset_profiles p ON p.run_id=a.run_id AND p.hostname=a.hostname "
-                     "WHERE a.run_id=? ORDER BY a.class, a.hostname LIMIT 5000", (run_id,))
+                     f"WHERE {' AND '.join(where)} ORDER BY a.class, a.hostname LIMIT 5000", args)
     ports = {}
     for r in _rows(db, "SELECT hostname, port, proto FROM host_ports WHERE run_id=? ORDER BY hostname, port LIMIT 20000", (run_id,)):
         ports.setdefault(r["hostname"], []).append(f"{r['port']}/{r['proto']}")
@@ -258,6 +268,22 @@ def assets(db, run_id=None):
         r["tech"] = listish(r.get("tech"), 12)
         r["ports"] = ports.get(r["hostname"], [])[:30]
     return run_id, rows
+
+
+def latest_asset_run(db):
+    return _latest_run_with(db, "asset_observations")
+
+
+def asset_classes(db, run_id):
+    """The classes present in one inventory run (for the Assets page's class filter)."""
+    return [r["c"] for r in _rows(db, "SELECT DISTINCT class AS c FROM asset_observations WHERE run_id=? AND class IS NOT NULL "
+                                      "AND class != '' ORDER BY c LIMIT 50", (run_id,))]
+
+
+def open_counts(db):
+    """{host name: number of open findings}, from one grouped query with a row limit."""
+    return {r["h"]: r["n"] for r in _rows(db, "SELECT hostname AS h, COUNT(*) AS n FROM findings WHERE status='open' "
+                                              "GROUP BY hostname LIMIT 20000") if isinstance(r["h"], str)}
 
 
 def asset(db, host, cert_page=1, tls_page=1):
@@ -319,7 +345,7 @@ def components(db, host=None, limit=200):
     run_id = _latest_run_with(db, "asset_components")
     if not run_id:
         return None, []
-    sql = ("SELECT hostname, category, name, version, source, eol, eol_date FROM asset_components WHERE run_id=?"
+    sql = ("SELECT hostname, category, name, version, source, eol, eol_date FROM asset_components WHERE run_id=?"  # nosec B608 -- fixed SQL text; host and limit are bound parameters
            + (" AND hostname=?" if host else "") + " ORDER BY hostname, category, name LIMIT ?")
     args = (run_id, host, limit) if host else (run_id, limit)
     return run_id, _rows(db, sql, args)
@@ -368,11 +394,11 @@ def brief_facts(db, limit=200):
     out["previous_run_id"] = runs_[1]["run_id"] if len(runs_) > 1 else None
     cols = "f.finding_key, f.hostname, f.title, o.band"
     for state in ("new", "reopened"):
-        out[state] = _rows(db, f"SELECT {cols} FROM finding_observations o JOIN findings f ON f.finding_key=o.finding_key "
+        out[state] = _rows(db, f"SELECT {cols} FROM finding_observations o JOIN findings f ON f.finding_key=o.finding_key "  # nosec B608 -- cols is a fixed column list in this function; values are bound
                                "WHERE o.run_id=? AND o.state=? ORDER BY f.finding_key LIMIT ?", (rid, state, limit))
         n = _one(db, "SELECT COUNT(*) AS n FROM finding_observations WHERE run_id=? AND state=?", (rid, state))
         out["counts"][state] = (n or {}).get("n", 0)
-    out["fixed"] = _rows(db, f"SELECT {cols} FROM findings f LEFT JOIN finding_observations o ON o.finding_key=f.finding_key "
+    out["fixed"] = _rows(db, f"SELECT {cols} FROM findings f LEFT JOIN finding_observations o ON o.finding_key=f.finding_key "  # nosec B608 -- cols is a fixed column list in this function; values are bound
                              "AND o.run_id=f.last_seen_run WHERE f.fixed_run=? ORDER BY f.finding_key LIMIT ?", (rid, limit))
     n = _one(db, "SELECT COUNT(*) AS n FROM findings WHERE fixed_run=?", (rid,))
     out["counts"]["fixed"] = (n or {}).get("n", 0)

@@ -24,7 +24,7 @@ What the optional AI analyst is given, what it can produce, and what a person ha
 
 ## Ground rules
 
-**The one rule: only the scanner sends scan probes to targets, and only the brain talks to a model provider.** The one exception is the optional seeder, which sends its own DNS traffic (API calls and zone transfers) to the DNS servers you configure, outside the scanner's exclusions and firewall ([data flows](docs/data-flows.md#sent-by-the-seeder-optional-off-unless-the-seed-profile-is-used)). The two containers share no network. They exchange files through two folders, each written by one side and read by the other.
+**The one rule: only the scanner sends scan probes to targets.** The brain has two optional outbound connections, both off by default: the analyst's model provider, and the National Vulnerability Database for vulnerability lookups ([data flows](docs/data-flows.md)). The one exception is the optional seeder, which sends its own DNS traffic (API calls and zone transfers) to the DNS servers you configure, outside the scanner's exclusions and firewall ([data flows](docs/data-flows.md#sent-by-the-seeder-optional-off-unless-the-seed-profile-is-used)). The two containers share no network. They exchange files through two folders, each written by one side and read by the other.
 
 **Use it only on systems you own.** Before the scanner sends anything to a domain, an administrator must state that they own it, and the scanner must find a DNS record that only your install can produce. If a later lookup of that record fails (rather than finds a wrong value), a domain verified in the last 7 days still counts ([DNS proof](docs/scope-and-authorization.md#2-dns-proof)). These checks help you avoid mistakes. They do not make scanning someone else's systems permitted. Read [responsible use](docs/responsible-use.md) before your first scan.
 
@@ -48,7 +48,7 @@ The log shows a one-time bootstrap token. Open `http://127.0.0.1:8080/bootstrap`
 1. On **Scope**, add `target.demo.test` and `notice.demo.test` one at a time. Keep **Kind** set to **lab target (demo network only)** and confirm the ownership statement for each. Lab targets need no public DNS record.
 2. On **Runs**, queue an **inventory**. It discovers the two lab hosts and does web fingerprinting. Wait for the job to show **done**.
 3. On **Scope**, expand **Review inventory** and check the hosts and addresses, then click **Approve after review**. Under **Approved hosts (port scans allowed)**, add `target.demo.test` if you want the full lab check to include port scans of that target.
-4. On **Runs**, queue a **full** run and wait for **done**. Open **Findings**, **Assets**, and **Runs** to explore the results and download the report. The lab banner confirms that these are demo results.
+4. On **Runs**, queue a **full** run and wait for **done**. Open **Findings** and **Assets** to explore the results, and open the job on **Runs** to download its report. The lab banner confirms that these are demo results.
 
 The UI bridge publishes to `127.0.0.1` only. The scanner, brain, and demo target have no published ports, and the brain still has no network shared with the scanner. The bridge is the only lab container with a host-facing network; that network has an outbound route, although the bridge only connects to the brain. The optional analyst uses a built-in mock provider and sends nothing to a model service. For an automated walkthrough of the same web flow, run `tests/e2e/run_demo_ui.sh` on a fresh lab; its driver uses HTTP and does not test rendered layout.
 
@@ -103,6 +103,7 @@ Then, in this order:
 - [Version watch](docs/version-watch.md): tracking product versions against the fixed releases you name.
 - [Configuration](docs/configuration.md): every setting of every container.
 - [Operations](docs/operations.md): first start, backups, upgrades, a reverse proxy, and troubleshooting.
+- [Security checks](docs/security-checks.md): the static, dynamic, dependency, and image checks run on every pull request, and how to accept a finding.
 - [Updating the base image](docs/base-image.md).
 - Reference: [job file format](docs/reference/job-format.md), [published folder](docs/reference/published-layout.md), [version-watch output](docs/reference/version-watch-schema.md), [HTTP API](docs/reference/http-api.md).
 - Cloud examples: [AWS](deploy/aws/README.md) and [Google Cloud](deploy/gcp/README.md).

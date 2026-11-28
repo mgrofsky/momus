@@ -1,5 +1,5 @@
 import datetime as dt, json, os, sys, tempfile, unittest
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET  # nosec B405 -- parses fixed XML strings defined in this test file
 sys.path.insert(0, os.path.dirname(__file__))
 import evidence as E
 
@@ -71,7 +71,7 @@ def write(dirpath, name, content):
 
 class TestSslscan(unittest.TestCase):
     def test_certificate_and_tls_rows(self):
-        certs, tls = E.sslscan_evidence(ET.fromstring(SSLTEST), DAY)
+        certs, tls = E.sslscan_evidence(ET.fromstring(SSLTEST), DAY)  # nosec B314 -- parses a fixed XML string defined in this test file
         c = certs[("www.bravo.example", 443)]
         self.assertEqual((c["subject"], c["issuer"], c["key_type"], c["key_bits"], c["sig_alg"]), ("*.bravo.example", "DigiCert Example TLS DV Issuing CA 3", "RSA", 2048, "sha256WithRSAEncryption"))
         self.assertEqual(c["sans"], ["*.bravo.example", "bravo.example", "status.bravo.example"])
@@ -198,7 +198,7 @@ class TestDnsRecords(unittest.TestCase):
 
 class TestNmapSourcesGroups(unittest.TestCase):
     def test_host_ports_fan_out_and_ptr(self):
-        ports, ptr = E.host_ports(ET.fromstring(NMAP), {"203.0.113.66": ["a.foxtrot.example", "b.foxtrot.example"]}, {3306, 23}, {"ssh"}, {80, 443})
+        ports, ptr = E.host_ports(ET.fromstring(NMAP), {"203.0.113.66": ["a.foxtrot.example", "b.foxtrot.example"]}, {3306, 23}, {"ssh"}, {80, 443})  # nosec B314 -- parses a fixed XML string defined in this test file
         self.assertEqual(len(ports), 6)   # three open ports x two hostnames; the closed port is not a row
         a = {p["port"]: p for p in ports if p["hostname"] == "a.foxtrot.example"}
         self.assertEqual((a[443]["service"], a[443]["risky"], a[443]["web"]), ("tcpwrapped", 0, 1))

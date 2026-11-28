@@ -5,8 +5,11 @@
 # seeder, mounted as Compose mounts it, can list or read nothing under a "published" path.
 # Needs the scanner image (docker build -t momus-scanner scanner/). No host variable is passed into any container.
 #   seeder/tests/run_container_test.sh
+# check() takes the exit status of a [ ] test as an argument on purpose, as "$([ ... ]; echo $?)"; that $? is the
+# test's own status, which is what shellcheck's SC2319 warns about
+# shellcheck disable=SC2319
 set -u
-cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 2
 P=momus-seedtest-$$
 SEED=$P-seed SCOPE=$P-scope PUB=$P-pub NET=$P-net
 WORK=$(mktemp -d)
@@ -96,10 +99,16 @@ check "the seeder logged counts, no host name or address" \
 # 4. The scanner cannot write to the seed volume: neither through its read-only mount, nor with a writable mount
 #    (the files belong to uid 10002, mode 644 and 755).
 scanner_sh ro 'echo evil.example.test >> /srv/seed/seed_hosts.txt' 2>/dev/null
+# the status of the write attempt on the line above: it must have failed
+# shellcheck disable=SC2181
 check "the scanner cannot append to seed_hosts.txt (read-only mount)" "$([ $? -ne 0 ]; echo $?)"
 scanner_sh ro 'touch /srv/seed/new' 2>/dev/null
+# the status of the write attempt on the line above: it must have failed
+# shellcheck disable=SC2181
 check "the scanner cannot create a file in the seed volume (read-only mount)" "$([ $? -ne 0 ]; echo $?)"
 scanner_sh rw 'echo evil.example.test >> /srv/seed/seed_hosts.txt || touch /srv/seed/new' 2>/dev/null
+# the status of the write attempt on the line above: it must have failed
+# shellcheck disable=SC2181
 check "the scanner cannot write even with a writable mount (owner and mode)" "$([ $? -ne 0 ]; echo $?)"
 check "seed_hosts.txt is unchanged" "$([ "$(scanner_sh ro 'cat /srv/seed/seed_hosts.txt')" = "$want" ]; echo $?)"
 
@@ -172,10 +181,12 @@ for root, dirs, files in os.walk("/"):
             except OSError:
                 pass
 print("found:", sorted(hits))'
+# $mounts is a list of "-v source:target:ro" arguments without spaces, split on purpose into one argument each
 # shellcheck disable=SC2086
 seen=$(docker run --rm --network none --user 10002:10002 --read-only --cap-drop ALL $mounts --entrypoint python3 momus-seeder -I -B -c "$probe" 2>&1)
-echo "  seeder with the Compose mounts ($(echo $mounts | tr '\n' ' ')): $seen"
+echo "  seeder with the Compose mounts ($(echo "$mounts" | tr '\n' ' ')): $seen"
 check "the seeder cannot list or read anything under a published path" "$([ "$seen" = "found: []" ]; echo $?)" "$seen"
+# the same $mounts list, split on purpose, plus the published folder mounted where the seeder must not see it
 # shellcheck disable=SC2086
 ctl=$(docker run --rm --network none --user 10002:10002 --read-only --cap-drop ALL $mounts -v "$PUB:/srv/published:ro" --entrypoint python3 momus-seeder -I -B -c "$probe" 2>&1)
 check "control: with the published folder mounted, the same probe finds the canary" "$(echo "$ctl" | grep -q '/srv/published/snapshots/full-1.sqlite'; echo $?)" "$ctl"

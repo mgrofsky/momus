@@ -1,10 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Overview{% endblock %}
 {% block body %}
-<div class="overview-heading">
-  <h1>Overview</h1>
-  {% include "_snapshot_state.html" %}
-</div>
+<h1>Overview</h1>
+{% include "_snapshot_state.html" %}
 
 <section class="severity-strip" aria-labelledby="severity-heading">
   <h2 id="severity-heading">Open findings by band</h2>
@@ -22,10 +20,10 @@
     <h2>Scanner</h2>
     {% if d.scanner %}
     <ul class="scanner-details">
-      <li><strong>State</strong>{{ d.scanner.state or "unknown" }}{% if d.scanner.current_job %}, job <code>{{ d.scanner.current_job }}</code>{% endif %}</li>
-      <li><strong>Heartbeat</strong>{{ d.scanner.updated_at|t }}{% if d.scanner.stale %} <span class="tag stale">stale: older than 3 minutes, or dated in the future</span>{% endif %}</li>
-      <li><strong>Templates</strong>{{ d.scanner.templates.count|n }} ({{ d.scanner.templates.source or "unknown source" }}), dated {{ d.scanner.templates.date|t }}</li>
-      <li><strong>Profiles in effect</strong>{{ d.scanner.profiles.check_profile|n }} checks, {{ d.scanner.profiles.rate_profile|n }} rate, {{ d.scanner.profiles.evidence|n }} evidence</li>
+      <li><strong>State</strong><span>{{ d.scanner.state or "unknown" }}{% if d.scanner.current_job %}, job <code>{{ d.scanner.current_job }}</code>{% endif %}</span></li>
+      <li><strong>Heartbeat</strong><span><span class="nowrap">{{ d.scanner.updated_at|t }}</span>{% if d.scanner.stale %} <span class="tag stale">stale: older than 3 minutes, or dated in the future</span>{% endif %}</span></li>
+      <li><strong>Templates</strong><span>{{ d.scanner.templates.count|n }} ({{ d.scanner.templates.source or "unknown source" }}), dated <span class="nowrap">{{ d.scanner.templates.date|t }}</span></span></li>
+      <li><strong>Profiles in effect</strong><span>{{ d.scanner.profiles.check_profile|n }} checks, {{ d.scanner.profiles.rate_profile|n }} rate, {{ d.scanner.profiles.evidence|n }} evidence</span></li>
     </ul>
     {% else %}<p class="note">The scanner has not published a heartbeat (scanner.json). Is it running, with the published volume shared?</p>{% endif %}
   </section>
@@ -36,7 +34,7 @@
     <svg class="trend" viewBox="0 0 600 120" role="img" aria-label="Findings by band per scored run, oldest on the left">
       {% for b in bars %}{% for s in b.segs %}<rect class="seg-{{ s.band|lower }}" x="{{ b.x }}" y="{{ s.y }}" width="{{ b.w }}" height="{{ s.h }}"><title>{{ b.run_id }}: {{ s.band }}</title></rect>{% endfor %}{% endfor %}
     </svg>
-    <p class="note">Each bar is one scored run (from the scanner's stored run summaries), stacked Critical, High, Medium, Low.</p>
+    <p class="note">One bar per scored run, stacked Critical, High, Medium, Low.</p>
     {% else %}<p class="note">No run summaries yet.</p>{% endif %}
   </section>
 </div>
@@ -47,7 +45,7 @@
   <span class="change-stat">New <strong>{{ d.latest.new }}</strong></span>
   <span class="change-stat">Reopened <strong>{{ d.latest.reopened }}</strong></span>
   <span class="change-stat">Fixed <strong>{{ d.latest.fixed }}</strong></span>
-  <p class="note">Run <code>{{ d.latest.run_id }}</code> ({{ d.latest.kind or "full" }}), started {{ d.latest.started|t }}.</p>
+  <p class="note">Run <code>{{ d.latest.run_id }}</code> ({{ d.latest.kind or "full" }}), started <span class="nowrap">{{ d.latest.started|t }}</span>.</p>
   {% else %}<p class="note">No scored run yet. An inventory run lists hosts; findings come from a full run.</p>{% endif %}
 </section>
 
@@ -55,7 +53,7 @@
   <h2>Highest-priority open findings</h2>
   {% if d.top %}
   <div class="scroll"><table>
-    <thead><tr><th>Band</th><th>Score</th><th>Finding</th><th>Host</th><th>Source</th><th>Status</th><th>Verdict</th></tr></thead>
+    <thead><tr><th>Band</th><th class="num">Score</th><th>Finding</th><th>Host</th><th>Source</th><th>Status</th><th>Verdict</th></tr></thead>
     <tbody>{% for r in d.top %}{% include "_finding_row.html" %}{% endfor %}</tbody>
   </table></div>
   {% else %}<p class="note">No open findings.</p>{% endif %}

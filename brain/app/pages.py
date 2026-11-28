@@ -4,10 +4,10 @@ import re
 import urllib.parse
 
 from fastapi import Depends, Form, Path, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
 from starlette.exceptions import HTTPException
 
-from . import audit, auth, flash as flashm, marks as marksm, published, scope as scopem, services, watches as watchesm
+from . import audit, auth, flash as flashm, markdown, marks as marksm, published, scope as scopem, services, watches as watchesm
 from .web import DOWNLOAD_CSP, Ctx, get_ctx, new_pre_token
 
 NEXT_RE = re.compile(r"^/(?!/)[A-Za-z0-9/_.\-?=&%]{0,300}$")
@@ -15,6 +15,7 @@ KEY = Path(..., pattern=r"^[0-9a-f]{8,64}$")
 HOST = Path(..., pattern=r"^[a-z0-9_.-]{1,253}$")
 RUN = Path(..., pattern=r"^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$")
 WATCH = Path(..., pattern=r"^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$")
+NVD_VERSION = Path(..., pattern=r"^[0-9][0-9.]{0,18}[0-9a-z]$")     # then app/nvd/parse.VERSION_RE (fullmatch)
 
 
 def render(c: Ctx, name, nav=None, status=200, **kw):
@@ -43,6 +44,19 @@ def flash(request):
     """The status line for this request, looked up in the fixed table; never the query string's own text."""
     return flashm.read(request)
 
+
+DIAGRAM_DARK = "momus-dataflow.svg"
+DIAGRAM_LIGHT = "momus-dataflow-light.svg"
+DIAGRAM_SIZE = (3580, 3056)          # the exports' own width and height attributes (tests check they match)
+DIAGRAM_ALT = ("Momus data flow diagram: your browser and the brain (the web application) on top, the scanner below it, "
+               "joined only by the jobs and published folders; the optional seeder under the scanner; the model provider, "
+               "NVD for the optional vulnerability lookups, and the third-party services along the edges; red arrows mark the flows that carry a credential, and "
+               "numbered tabs mark the flows listed below.")
+# on the data flows page, the heading over the document itself, so its lead paragraphs do not read as part of the legend
+WHAT_IS_SENT = "What is sent, and how to turn it off"
+DIAGRAM_HEADERS = {"X-Content-Type-Options": "nosniff",
+                   "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src data:; sandbox",
+                   "Cross-Origin-Resource-Policy": "same-origin"}
 
 MAX_REPORT = 512 * 1024 * 1024
 CHUNK = 1024 * 1024
@@ -138,15 +152,17 @@ def register(app):
 
     def finding_params(request):
         q = request.query_params
-        if not any(k in q for k in ("band", "state", "domain", "class", "source", "marked", "sort", "page")):
-            return {"state": "open", "marked": "unmarked", "sort": "priority", "page": 1, "default": True}
+        # host: one host name, from the Assets page's open-findings link; anything that is not a host name is ignored
+        host = q.get("host") if published.is_hostname(q.get("host")) else None
+        if not any(k in q for k in ("band", "state", "domain", "class", "source", "marked", "sort", "page", "host")):
+            return {"state": "open", "marked": "unmarked", "sort": "priority", "page": 1, "default": True, "host": None}
         try:
             page = max(1, min(int(q.get("page") or 1), 10000))
         except ValueError:
             page = 1
         return {"band": q.get("band") or None, "state": q.get("state") or None, "domain": (q.get("domain") or None),
                 "klass": q.get("class") or None, "source": q.get("source") or None, "marked": q.get("marked") or None,
-                "sort": q.get("sort") or "priority", "page": page, "default": False}
+                "sort": q.get("sort") or "priority", "page": page, "default": False, "host": host}
 
     @app.get("/findings", response_class=HTMLResponse, include_in_schema=False)
     def findings_page(request: Request, c: Ctx = Depends(get_ctx)):
@@ -179,8 +195,8 @@ def register(app):
         return back(flash_url(f"/findings/{key}", msg="Mark withdrawn."))
 
     @app.get("/assets", response_class=HTMLResponse, include_in_schema=False)
-    def assets_page(c: Ctx = Depends(get_ctx)):
-        return render(c, "assets.html", nav="assets", d=services.assets(c))
+    def assets_page(request: Request, c: Ctx = Depends(get_ctx)):
+        return render(c, "assets.html", nav="assets", d=services.assets(c, services.asset_filters(request.query_params)))
 
     @app.get("/assets/{host}", response_class=HTMLResponse, include_in_schema=False)
     def asset_page(request: Request, host: str = HOST, c: Ctx = Depends(get_ctx)):
@@ -204,6 +220,21 @@ def register(app):
     def runs_live(request: Request, c: Ctx = Depends(get_ctx)):
         return render(c, "partials/jobs_table.html", d=services.runs(c, 1, request.query_params.get("jobs_page")))
 
+    # after /runs/live, which the id pattern would also match
+    @app.get("/runs/{job_id}", response_class=HTMLResponse, include_in_schema=False)
+    def job_page(job_id: str, c: Ctx = Depends(get_ctx)):
+        d = services.job(c, job_id)          # None for anything that is not a job id (published.is_id) or an unknown job
+        if not d:
+            raise HTTPException(404, "No such job.")
+        return render(c, "job.html", nav="runs", j=d)
+
+    @app.get("/runs/{job_id}/live", response_class=HTMLResponse, include_in_schema=False)
+    def job_live(job_id: str, c: Ctx = Depends(get_ctx)):
+        d = services.job(c, job_id)          # the live lanes of the job page, for its own refresh
+        if not d:
+            raise HTTPException(404, "No such job.")
+        return render(c, "partials/job_live.html", j=d)
+
     @app.get("/runs/{run_id}/files/{name}", include_in_schema=False)
     def report_download(run_id: str = RUN, name: str = Path(..., pattern=r"^[a-z0-9][a-z0-9_.-]{1,200}$"), c: Ctx = Depends(get_ctx)):
         try:
@@ -225,8 +256,10 @@ def register(app):
                       form=form or watchesm.form_values({}), error=error)
 
     def watch_detail(c, request, d, form=None, error=None, status=200):
+        from .nvd import views as nvd_views
         return render(c, "version_watch_detail.html", nav="version-watch", status=status, d=d, f=flash(request),
-                      form=form or watchesm.form_values(d["definition"] or {}), error=error)
+                      form=form or watchesm.form_values(d["definition"] or {}), error=error,
+                      nvd_marks=nvd_views.host_marks(d["nvd"], (d.get("result") or {}).get("hosts")))
 
     @app.get("/version-watch", response_class=HTMLResponse, include_in_schema=False)
     def version_watch(request: Request, c: Ctx = Depends(get_ctx)):
@@ -259,6 +292,36 @@ def register(app):
             return back(flash_url(f"/version-watch/{w['id']}", msg=f"Watch {w['id']} saved. The next version-watch job carries the change."))
         return back(flash_url(f"/version-watch/{w['id']}", msg="Nothing changed."))
 
+    @app.get("/version-watch/{watch_id}/nvd/{version}", response_class=HTMLResponse, include_in_schema=False)
+    def version_watch_nvd(watch_id: str = WATCH, version: str = NVD_VERSION, c: Ctx = Depends(get_ctx)):
+        """One version's candidate CVEs from the lookup cache (read-only)."""
+        from .nvd import parse as nvd_parse, views as nvd_views
+        d = services.version_watch_one(c, watch_id)
+        if not d or not nvd_parse.valid_version(version) or d["nvd"]["state"] == "off":
+            raise HTTPException(404, "No lookup data for that version.")
+        v = next((x for x in d["nvd"]["versions"] if x["version"] == version), None)
+        if v is None:
+            raise HTTPException(404, "No host in this watch's result reports that version.")
+        from .nvd import store as nvd_store
+        kept, _ = nvd_store.limited(nvd_store.wanted(c.settings, c.db))
+        info = nvd_views.version_info(c.settings, c.db, d["nvd"]["product"], version, d["nvd"]["state"] in ("on", "failed"),
+                                      kept=kept)
+        hosts = [h for h in d["result"]["hosts"] if h.get("version") == version]
+        return render(c, "version_watch_nvd.html", nav="version-watch", d=d, v=info, hosts=hosts)
+
+    @app.post("/version-watch/{watch_id}/nvd-refresh", include_in_schema=False)
+    def version_watch_nvd_refresh(watch_id: str = WATCH, c: Ctx = Depends(get_ctx)):
+        """"Look up now": queue this watch's lookups for the next allowed tick (the same limiter applies)."""
+        from .nvd import store as nvd_store
+        here = f"/version-watch/{watch_id}"
+        if not watchesm.get(c.db, watch_id):
+            raise HTTPException(404, "No such watch.")
+        why = nvd_store.gate(c.settings, c.db)
+        if why:
+            return back(flash_url(here, err="Vulnerability lookups are off or not confirmed; nothing was queued."))
+        n = nvd_store.queue_watch(c.settings, c.db, watch_id)
+        return back(flash_url(here, msg=f"{n} lookup(s) queued. They run one at a time within NVD's rate limits."))
+
     @app.post("/version-watch/watches/{watch_id}/remove", include_in_schema=False)
     def version_watch_remove(watch_id: str = WATCH, confirm: str = Form(""), c: Ctx = Depends(get_ctx)):
         try:
@@ -283,25 +346,70 @@ def register(app):
         older = {**{k: v for k, v in sel.items() if v}, "before": rows[-1]["id"]} if more and rows else None
         return render(c, "audit.html", nav="audit", rows=rows, actions=audit.ACTIONS, sel=sel, older=older, newest=bool(before))
 
-    def doc_page(c, name, title):
-        try:
-            with open(os.path.join(c.settings.docs_dir, name), encoding="utf-8") as fh:
-                text = fh.read()
-        except OSError:
-            text = f"docs/{name} is not in this image. Read it in the repository: docs/{name}"
-        return render(c, "doc.html", nav=None, title=title, text=text, source=f"docs/{name}")
+    def doc_page(c, name, title, nav, diagram=False):
+        """A documentation page rendered from its docs/ file by app/markdown.py (escaped, links rewritten by rule)."""
+        text, why = markdown.read_doc(os.path.join(c.settings.docs_dir, name))
+        kw = {"source": f"docs/{name}", "title": title, "missing": None, "toc": [], "blocks": [], "diagram": None,
+              "body_heading": None}
+        if text is None:
+            kw["missing"] = (f"docs/{name} is not in this image. Read it in the repository: docs/{name}" if why == "missing" else
+                             f"docs/{name} is too large to show here (over 512 KiB). Read it in the repository: docs/{name}")
+            return render(c, "doc.html", nav=nav, **kw)
+        slug = markdown.Slugger()
+        heading, blocks = markdown.document(text, slug)
+        kw.update(title=heading or title, blocks=blocks, toc=markdown.outline(blocks))
+        if diagram:
+            kw.update(_diagram_parts(c, slug), body_heading=WHAT_IS_SENT)
+            kw["toc"] = [("diagram", "Data flow diagram"), ("numbered-flows", "Numbered flows"),
+                         ("colors-and-lines", "Colors and lines"), ("what-is-sent", WHAT_IS_SENT)] + kw["toc"]
+        return render(c, "doc.html", nav=nav, **kw)
+
+    def _diagram_parts(c, slug):
+        """The diagram, and the numbered flows and color legend taken by heading from docs/diagrams/README.md."""
+        text, why = markdown.read_doc(os.path.join(c.settings.docs_dir, "diagrams", "README.md"))
+        blocks = markdown.parse(text, slug) if text is not None else []
+
+        def missing(what, heading):
+            if why == "missing":
+                return f"The {what} is not shown: docs/diagrams/README.md is not in this image."
+            if why:
+                return f"The {what} is not shown: docs/diagrams/README.md is over 512 KiB."
+            return f"The {what} is not shown: docs/diagrams/README.md has no section headed \"{heading}\"."
+        return {"diagram": {"dark": "/docs/diagrams/" + DIAGRAM_DARK, "light": "/docs/diagrams/" + DIAGRAM_LIGHT,
+                            "width": DIAGRAM_SIZE[0], "height": DIAGRAM_SIZE[1], "alt": DIAGRAM_ALT,
+                            "flows_missing": missing("list of numbered flows", "Numbered flows"),
+                            "legend_missing": missing("color legend", "Colors and lines")},
+                "flows": markdown.section(blocks, "Numbered flows"),
+                "legend": markdown.section(blocks, "Colors and lines")}
 
     @app.get("/docs/data-flows", response_class=HTMLResponse, include_in_schema=False)
     def data_flows(c: Ctx = Depends(get_ctx)):
-        return doc_page(c, "data-flows.md", "What leaves the machine during a scan")
+        return doc_page(c, "data-flows.md", "Data flows", "docs-data-flows", diagram=True)
 
     @app.get("/docs/version-watch", response_class=HTMLResponse, include_in_schema=False)
     def version_watch_doc(c: Ctx = Depends(get_ctx)):
-        return doc_page(c, "version-watch.md", "Version watch")
+        return doc_page(c, "version-watch.md", "Version watch", "docs-version-watch")
 
     @app.get("/docs/analyst", response_class=HTMLResponse, include_in_schema=False)
     def analyst_doc(c: Ctx = Depends(get_ctx)):
-        return doc_page(c, "analyst.md", "The analyst")
+        return doc_page(c, "analyst.md", "The analyst", "docs-analyst")
+
+    # The two data flow diagram exports, served from the docs folder by fixed name (no path parameter). Shown through
+    # <img> an SVG runs no script; opened directly, this policy still forbids script and allows only the file's own
+    # inline styles and its embedded (data:) font.
+    def diagram_file(c, name):
+        path = os.path.join(c.settings.docs_dir, "diagrams", name)
+        if not os.path.isfile(path):
+            raise HTTPException(404, "The diagram is not in this image. It is in the repository under docs/diagrams/.")
+        return FileResponse(path, media_type="image/svg+xml", headers=DIAGRAM_HEADERS)
+
+    @app.get("/docs/diagrams/" + DIAGRAM_DARK, include_in_schema=False)
+    def diagram_dark(c: Ctx = Depends(get_ctx)):
+        return diagram_file(c, DIAGRAM_DARK)
+
+    @app.get("/docs/diagrams/" + DIAGRAM_LIGHT, include_in_schema=False)
+    def diagram_light(c: Ctx = Depends(get_ctx)):
+        return diagram_file(c, DIAGRAM_LIGHT)
 
     # ---------------------------------------------------------------- schedules
     @app.get("/schedules", response_class=HTMLResponse, include_in_schema=False)
@@ -327,9 +435,33 @@ def register(app):
             s["id"] = s.pop("token_hash")[:16]
         users = [dict(r) for r in c.db.execute("SELECT username, role, created_at, password_changed_at FROM users ORDER BY username")]
         from .analyst import views as analyst_views
+        from .nvd import views as nvd_views
         return render(c, "settings.html", nav="settings", sessions=sess, users=users, inst=services.instance(c), f=flash(request),
                       proxy_warning=services.proxy_warning(c.settings),
-                      min_len=c.settings.password_min_length, analyst=analyst_views.settings_info(c))
+                      min_len=c.settings.password_min_length, analyst=analyst_views.settings_info(c),
+                      nvd=nvd_views.settings_info(c))
+
+    @app.post("/settings/nvd/consent", include_in_schema=False)
+    def settings_nvd_consent(confirm: str = Form(""), statement_sha256: str = Form(""), c: Ctx = Depends(get_ctx)):
+        from .nvd import consent as nvd_consent
+        if confirm != "yes":
+            return back(flash_url("/settings", err="Tick the box to confirm the statement."))
+        if nvd_consent.problem(c.settings):
+            return back(flash_url("/settings", err=nvd_consent.problem(c.settings)))
+        if statement_sha256 != nvd_consent.statement_sha(c.settings):      # confirm only the statement that was shown
+            return back(flash_url("/settings", err=nvd_consent.E_CHANGED))
+        try:
+            nvd_consent.confirm(c.db, c.settings, c.user, c.address)
+        except ValueError as e:
+            return back(flash_url("/settings", err=str(e)))
+        return back(flash_url("/settings", msg="Confirmed. Lookups start at the next scheduler tick."))
+
+    @app.post("/settings/nvd/withdraw", include_in_schema=False)
+    def settings_nvd_withdraw(c: Ctx = Depends(get_ctx)):
+        from .nvd import consent as nvd_consent
+        gone = nvd_consent.withdraw(c.db, c.user, c.address)
+        return back(flash_url("/settings", msg="Confirmation withdrawn. No request is made to NVD until someone confirms again."
+                              if gone else "There was no confirmation to withdraw."))
 
     @app.post("/settings/password", include_in_schema=False)
     def settings_password(request: Request, current: str = Form(""), new: str = Form(""), new2: str = Form(""), c: Ctx = Depends(get_ctx)):

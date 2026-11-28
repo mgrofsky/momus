@@ -219,12 +219,16 @@ now(){ date -u +%FT%TZ; }
 count(){ if [ -f "$1" ]; then grep -c . "$1" || true; else echo 0; fi; }
 
 # gate STAGE KIND IN OUT [COVER]: the scope filter, run immediately before the tool that reads OUT.
+# called only from the phase functions, which are started by name; shellcheck cannot follow that
+# shellcheck disable=SC2329
 gate(){
   local stage=$1 kind=$2 in=$3 out=$4 cover=${5:-}
   rm -f "$out"
   python3 -I -B "$PIPE/scope.py" filter --scope "$SCOPE" --run-dir "$RUN_DIR" --stage "$stage" --kind "$kind" \
     --in "$in" --out "$out" ${cover:+--cover "$cover"} || { echo "scope gate $stage failed"; rm -f "$out"; return 1; }
 }
+# called only from the phase functions, which are started by name; shellcheck cannot follow that
+# shellcheck disable=SC2329
 cover_reset(){ local s; for s in "$@"; do : > "$RUN_DIR/coverage/$s.txt"; done; }
 # the approval must carry the inventory it was bound to, and that inventory must cover every domain in the scope
 # as it is now (in lab mode: every lab target); approve.py is the one place that decides
@@ -240,6 +244,38 @@ exclude_tags(){
   printf '%s' "$t"
 }
 
+# Live progress: $RUN_DIR/progress.json, rewritten (temporary name, then rename) when a phase starts or ends, when a
+# tool starts and when a counter moves. It holds the current phase number, a fixed tool key, and integers only (epoch
+# seconds and counts): no name, no path, no tool output. The runner publishes it through its own allowlists. Every pg_*
+# call returns 0 and prints nothing, so it never changes a phase's result.
+PG_PHASE=0; PG_TOOL=""; PG_S=(); PG_E=(); PG_RC=()
+PG_KEYS="hosts_found hosts_resolved hosts_answering bursts_done bursts_total passes_done passes_total"
+for k in $PG_KEYS; do printf -v "PG_C_$k" '%d' 0; done
+pg_write(){
+  {
+    local n k v ph="" c=""
+    for n in 0 1 2 3 4 5 6 7 8 9; do
+      [ -n "${PG_S[$n]:-}" ] || continue
+      if [ -n "${PG_E[$n]:-}" ]; then ph="$ph${ph:+,}\"$n\":[${PG_S[$n]},${PG_E[$n]},${PG_RC[$n]}]"
+      else ph="$ph${ph:+,}\"$n\":[${PG_S[$n]}]"; fi
+    done
+    for k in $PG_KEYS; do v="PG_C_$k"; c="$c${c:+,}\"$k\":${!v}"; done
+    printf '{"phase":%d,"tool":"%s","inventory_only":%d,"approved":%d,"phases":{%s},"counts":{%s}}\n' \
+      "$PG_PHASE" "$PG_TOOL" "$INVENTORY_ONLY" "$APPROVED" "$ph" "$c" > "$RUN_DIR/.progress.json.tmp" \
+      && mv -f "$RUN_DIR/.progress.json.tmp" "$RUN_DIR/progress.json"
+  } >/dev/null 2>&1
+  return 0
+}
+# pg_start N: phase N starts (a start already recorded and not ended is kept); pg_end N RC; pg_tool KEY; pg_count KEY N
+pg_start(){ PG_PHASE=$1; PG_TOOL=""; if [ -z "${PG_S[$1]:-}" ] || [ -n "${PG_E[$1]:-}" ]; then PG_S[$1]=$(date -u +%s); PG_E[$1]=""; PG_RC[$1]=""; fi; pg_write; }
+pg_end(){ PG_E[$1]=$(date -u +%s); printf -v "PG_RC[$1]" '%d' "$2" 2>/dev/null || PG_RC[$1]=1; PG_TOOL=""; pg_write; }
+pg_tool(){ PG_TOOL=$1; pg_write; }
+pg_count(){ printf -v "PG_C_$1" '%d' "$2" 2>/dev/null || printf -v "PG_C_$1" '%d' 0; pg_write; }
+# pg_will_run N: phase N is not left out by --from-phase or --phases (the same rule as run_phase)
+pg_will_run(){ [ "$1" -ge "$FROM_PHASE" ] && { [ -z "$PHASES" ] || printf ',%s,' "$PHASES" | grep -q ",$1,"; }; }
+# a phase started and not ended (a fatal error or a signal): ended now with the run's exit code
+pg_close(){ if [ -n "${PG_S[$PG_PHASE]:-}" ] && [ -z "${PG_E[$PG_PHASE]:-}" ]; then pg_end "$PG_PHASE" "$1"; fi; return 0; }
+
 # run_phase N name -- runs the shell function phase_<name>, records rc. Critical phases abort the run.
 CRITICAL_PHASES=",1,2,4,"
 run_phase(){
@@ -249,8 +285,15 @@ run_phase(){
   log "=== phase $n $name start"
   local start rc end
   start=$(now)
+  pg_start "$n"
   "phase_$name" >>"$LOG" 2>&1; rc=$?
   end=$(now)
+  case $n in
+    1) pg_count hosts_found "$(count subdomains.txt)";;
+    2) pg_count hosts_resolved "$(count resolved_hosts.txt)";;
+    3) pg_count hosts_answering "$(count coverage/http.txt)";;
+  esac
+  pg_end "$n" "$rc"
   printf '{"phase":%d,"name":"%s","start":"%s","end":"%s","rc":%d}\n' "$n" "$name" "$start" "$end" "$rc" >> "$PHASES_FILE"
   log "=== phase $n $name end rc=$rc"
   if [ "$rc" -ne 0 ] && printf '%s' "$CRITICAL_PHASES" | grep -q ",$n,"; then log "fatal: phase $n $name failed; nothing later runs"; finish 1; fi
@@ -259,7 +302,10 @@ run_phase(){
 
 finish(){
   local rc=${1:-0}
+  pg_close "$rc"
+  pg_start 9
   phase_manifest "$rc" >>"$LOG" 2>&1
+  pg_end 9 $?
   touch "$RUN_DIR/.done"
   log "run finished rc=$rc"
   exit "$rc"
@@ -271,6 +317,7 @@ NUCLEI_TEMPLATES=$(python3 -I -B -c 'import json,os;print(json.load(open(os.path
 APPROVED=0
 
 # ---------------------------------------------------------------- 0 start: rule, profiles, scope, DNS proof, approval
+pg_start 0
 log "rule: $(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import scope; print(scope.OWNERSHIP_RULE)' "$PIPE")"
 log "$PROFILE_LINE"
 exclude_tags >/dev/null 2>>"$LOG" || fatal "excluded-tags file missing, unreadable or empty: refusing to run (nuclei must never run without it)"
@@ -291,6 +338,7 @@ if [ "$LAB" -eq 1 ]; then
   : > apexes.txt
 else
   log "dns proof: re-checking $(count scope_apexes.txt) apex(es) at their own nameservers"
+  pg_tool dig
   python3 -I -B "$PIPE/scope.py" recheck-dns --scope "$SCOPE" --run-dir "$RUN_DIR" --state "$BASE/state" > apexes.txt 2>>"$LOG" || fatal "DNS proof check failed to run"
   [ "$(count apexes.txt)" -gt 0 ] || fatal "no apex passed the DNS proof check; nothing may be scanned"
   log "dns proof: $(count apexes.txt) of $(count scope_apexes.txt) apex(es) usable: $(paste -sd, - < apexes.txt)"
@@ -305,6 +353,8 @@ fi
 APEXES=$(cat apexes.txt)
 
 # ---------------------------------------------------------------- 1 enumerate
+# started by name ("phase_$name" in run_phase), which shellcheck cannot follow
+# shellcheck disable=SC2329
 phase_enumerate(){
   if [ "$LAB" -eq 1 ]; then
     gate enumerate names "$TARGETS_FILE" subdomains.txt || return 1
@@ -313,6 +363,8 @@ phase_enumerate(){
   fi
   if [ -n "$RECHECK_BASE" ]; then
     # recheck: the host list is given (and gated like everything else); discovery sources come from the base run
+    # host names are ASCII (an international name arrives in its xn-- form); a byte-wise A-Z to a-z is what is wanted
+    # shellcheck disable=SC2018,SC2019
     grep -vE '^\s*(#|$)' "$SCOPE/recheck_hosts.txt" | tr -d '\r' | tr 'A-Z' 'a-z' | sort -u > recheck_hosts_raw.txt
     gate recheck names recheck_hosts_raw.txt recheck_hosts.txt || return 1
     cp recheck_hosts.txt subdomains.txt
@@ -331,16 +383,22 @@ PY
   # Seed names from the optional seeder container (its own volume, read-only here; nothing in the scope folder).
   # Untrusted input: no symlink, size and line caps, host-name lines only (seed_input.py); the names then pass the
   # name gate below with every other source. A missing or bad file is skipped and discovery goes on without it.
+  pg_tool seed
   python3 -I -B "$PIPE/seed_input.py" --seed-dir "$SEED_DIR" --out sub_seed.txt --record seed_read.json \
     || { echo "seed reader failed; passive enumeration only"; : > sub_seed.txt; }
   # Only DNS-verified apexes reach here (phase 0). These tools ask third-party sources about the apex; dnsrecon
   # also asks the apex's nameservers for its standard records, so it runs only for an apex whose every nameserver
   # address passes the DNS proof's address check again now (scope.py ns-check; a failure skips them all).
+  # APEXES is the list of DNS-verified apex names (apexes.txt), split on purpose into one argument each
+  # shellcheck disable=SC2086
   python3 -I -B "$PIPE/scope.py" ns-check --scope "$SCOPE" --run-dir "$RUN_DIR" --stage dnsrecon $APEXES > dnsrecon_apexes.txt 2>>"$LOG" \
     || { echo "dnsrecon gate failed; dnsrecon skipped for every apex"; : > dnsrecon_apexes.txt; }
+  pg_tool subfinder
   timeout 20m subfinder -duc -dL apexes.txt -all -silent -o sub_subfinder.txt || echo "subfinder rc=$?"
   for d in $APEXES; do
+    pg_tool assetfinder
     timeout 5m assetfinder --subs-only "$d" >> sub_assetfinder.txt 2>/dev/null || echo "assetfinder $d rc=$?"
+    pg_tool crtsh
     curl -sS -m 60 "https://crt.sh/?q=%25.$d&output=json" \
       | python3 -I -B -c 'import sys,json
 try: data=json.load(sys.stdin)
@@ -351,6 +409,7 @@ for e in data:
     if ! grep -qxF "$d" dnsrecon_apexes.txt; then
       echo "dnsrecon $d skipped: a nameserver address failed the address check (scope_rejected.jsonl)"; continue
     fi
+    pg_tool dnsrecon
     timeout 5m dnsrecon -d "$d" -t std -j "dnsrecon_$d.json" >/dev/null 2>&1 || echo "dnsrecon $d rc=$?"
     python3 -I -B - "dnsrecon_$d.json" >> sub_dnsrecon.txt <<'PY' || true
 import sys,json
@@ -401,12 +460,15 @@ PY
 }
 
 # ---------------------------------------------------------------- 2 resolve
+# started by name ("phase_$name" in run_phase), which shellcheck cannot follow
+# shellcheck disable=SC2329
 phase_resolve(){
   cover_reset dns
   gate resolve names subdomains.txt dnsx_targets.txt dns || return 1
   [ "$(count dnsx_targets.txt)" -gt 0 ] || { echo "no names left after the scope gate"; return 1; }
   # lab mode: the container's own resolver (LAB_NS, set once at the top)
   local lab_dns=(); [ -n "$LAB_NS" ] && lab_dns=(-r "$LAB_NS")
+  pg_tool dnsx
   dnsx -duc -l dnsx_targets.txt -a -aaaa -cname -resp -json -silent -retry "$DNSX_RETRY" -t "$DNSX_THREADS" "${lab_dns[@]}" -o dns.jsonl || return 1
   [ -f dns.jsonl ] || return 1
   # email / DNS posture of each apex itself (MX, TXT incl. SPF, NS, CAA, SOA) and its _dmarc record
@@ -414,6 +476,7 @@ phase_resolve(){
     { cat apexes.txt; sed 's/^/_dmarc./' apexes.txt; } > apex_names_raw.txt
     gate posture names apex_names_raw.txt apex_names.txt dns || return 1
     dnsx -duc -l apex_names.txt -mx -txt -ns -caa -soa -resp -json -silent -retry "$DNSX_RETRY" -o dns_apex.jsonl || echo "dnsx apex posture query failed (non-fatal; posture falls back to nuclei DNS templates)"
+    pg_tool dig
     # AXFR attempt against each apex's nameserver addresses that pass the address gate (read-only; success ==
     # misconfiguration). The address is asked directly, so the nameserver name is never re-resolved by dig.
     python3 -I -B - "$RUN_DIR" "$SCOPE" "$PIPE" "$DIG_TIME" <<'PY' || echo "axfr check failed (non-fatal)"
@@ -459,6 +522,8 @@ open("resolved_raw.txt","w").write("".join(h+"\n" for h in sorted(hs) if h))'
 }
 
 # ---------------------------------------------------------------- 3 probe
+# started by name ("phase_$name" in run_phase), which shellcheck cannot follow
+# shellcheck disable=SC2329
 phase_probe(){
   cover_reset http
   local lab_args=(-e private-ips); [ "$LAB" -eq 1 ] && lab_args=()
@@ -468,6 +533,7 @@ phase_probe(){
   # resolver, 0 of 100). So, as dnsx does in lab mode, ask the container's own resolver.
   local lab_dns=(); [ -n "$LAB_NS" ] && lab_dns=(-r "$LAB_NS")
   gate probe hosts resolved_hosts.txt httpx_targets.txt || return 1
+  pg_tool httpx
   # -fhr: redirects are followed on the same host only; -e private-ips: never a private address (not in lab mode)
   httpx-toolkit -duc -l httpx_targets.txt -silent -json -o httpx.jsonl \
     -sc -title -td -cpe -ip -cname -cdn -favicon -tls-grab -location -server -cl -ct \
@@ -492,21 +558,27 @@ PY
 }
 
 # ---------------------------------------------------------------- 4 classify
+# started by name ("phase_$name" in run_phase), which shellcheck cannot follow
+# shellcheck disable=SC2329
 phase_classify(){
+  pg_tool classify
   python3 -I -B "$PIPE/classify.py" --run-dir "$RUN_DIR" --scope "$SCOPE" --config "$CONF" || return 1
   for f in owned_hosts owned_ips cdn_hosts tp_hosts unverified_hosts internal_hosts dead_hosts owned_urls cdn_urls tp_urls unverified_urls https_hosts all_urls; do
     [ -f "$f.txt" ] || : > "$f.txt"
-    echo "$f: $(count $f.txt)"
+    echo "$f: $(count "$f.txt")"
   done
 }
 
 # ---------------------------------------------------------------- 5 fingerprint
+# started by name ("phase_$name" in run_phase), which shellcheck cannot follow
+# shellcheck disable=SC2329
 phase_fingerprint(){
   gate fingerprint urls all_urls.txt fingerprint_urls.txt || return 1
   if [ "$(count fingerprint_urls.txt)" -gt 0 ]; then
     # caps scale with the target count (with fixed floors): about 5 s per URL for whatweb, 3 s per host for wafw00f
     local n cap; n=$(count fingerprint_urls.txt); cap=$(( n / 10 > 40 ? n / 10 : 40 ))
     echo "whatweb: $n urls, cap ${cap}m"
+    pg_tool whatweb
     # --follow-redirect=never: whatweb's other modes include "same-site", which is not "same host"
     timeout "${cap}m" whatweb -a 1 --no-errors -q --follow-redirect=never --max-threads "$WHATWEB_THREADS" \
       --open-timeout "$WHATWEB_OPEN_TIMEOUT" --read-timeout "$WHATWEB_READ_TIMEOUT" --log-json=whatweb.json -i fingerprint_urls.txt || echo "whatweb rc=$?"
@@ -520,15 +592,19 @@ print("\n".join(sorted(best.values())))' > waf_targets_raw.txt
     gate wafw00f urls waf_targets_raw.txt waf_targets.txt || return 1
     n=$(count waf_targets.txt); cap=$(( n / 15 > 30 ? n / 15 : 30 ))
     echo "wafw00f: $n hosts, cap ${cap}m"
+    pg_tool wafw00f
     # -r: wafw00f has no same-host option, so redirect following is off
     timeout "${cap}m" wafw00f -r -i waf_targets.txt -o waf.json -f json || echo "wafw00f rc=$?"
   fi
   # passive enrichment: ASN per public address (Team Cymru whois) and endoflife.date cycles; nothing is sent to a target
+  pg_tool enrich
   timeout 15m python3 -I -B "$PIPE/enrich.py" "$RUN_DIR" "$CONF/eol_products.txt" || echo "enrich rc=$?"
   return 0
 }
 
 # ---------------------------------------------------------------- 6 portscan (approved addresses only)
+# started by name ("phase_$name" in run_phase), which shellcheck cannot follow
+# shellcheck disable=SC2329
 phase_portscan(){
   cover_reset nmap
   approval_ok || { echo "no valid scope/approval.json: port scan refused"; return 1; }
@@ -541,13 +617,18 @@ phase_portscan(){
   # so its http library follows a redirect only to that same address (nselib/http.lua redirect_ok_rules).
   mkdir -p nmap_parts; rm -f nmap_parts/*
   split -l "$NMAP_CHUNK" -d -a 3 owned_ips_v4.txt nmap_parts/chunk_
-  local i=0 total; total=$(ls nmap_parts/chunk_* | wc -l)
+  local i=0 total
+  # only counts the chunk files split made just above (chunk_000, chunk_001, ...); their names are fixed
+  # shellcheck disable=SC2012
+  total=$(ls nmap_parts/chunk_* | wc -l)
+  pg_tool nmap; pg_count bursts_total "$total"
   for c in nmap_parts/chunk_*; do
     i=$((i+1)); echo "nmap burst $i/$total ($(count "$c") hosts)"
     nmap -sT -sV --version-intensity 5 -p "$SCAN_PORTS" -T3 -Pn --open \
       --script=banner,ssl-cert,http-headers,http-title,http-server-header \
       --max-retries "$NMAP_RETRIES" --host-timeout "$NMAP_HOST_TIMEOUT" --max-parallelism "$NMAP_PARALLELISM" --max-rate "$NMAP_MAX_RATE" \
       -iL "$c" -oX "$c.xml" -oN "$c.txt" >/dev/null 2>&1 || echo "nmap burst $i rc=$?"
+    pg_count bursts_done "$i"
     sleep "$NMAP_PAUSE"
   done
   python3 -I -B - <<'PY'
@@ -569,6 +650,8 @@ PY
 }
 
 # ---------------------------------------------------------------- 7 tls
+# started by name ("phase_$name" in run_phase), which shellcheck cannot follow
+# shellcheck disable=SC2329
 phase_tls(){
   cover_reset sslscan
   gate tls hostports https_hosts.txt sslscan_targets.txt sslscan || return 1
@@ -577,6 +660,9 @@ phase_tls(){
   mkdir -p sslscan; rm -f sslscan/*.xml
   local n cap; n=$(count sslscan_targets.txt); cap=$(( n / 8 > 60 ? n / 8 : 60 ))   # about 7.5 s per host
   echo "sslscan: $n hosts, cap ${cap}m"
+  pg_tool sslscan
+  # single quotes on purpose: the inner sh expands $1 and the timeout, once per target
+  # shellcheck disable=SC2016
   SSLSCAN_CONNECT_TIMEOUT=$SSLSCAN_CONNECT_TIMEOUT timeout "${cap}m" xargs -a sslscan_targets.txt -P "$SSLSCAN_PARALLEL" -I{} \
     sh -c 'sslscan --no-colour --xml="sslscan/$(echo "$1" | tr : _).xml" --connect-timeout="$SSLSCAN_CONNECT_TIMEOUT" "$1" >/dev/null 2>&1' _ {} || echo "sslscan rc=$?"
   python3 -I -B - <<'PY'
@@ -593,6 +679,8 @@ PY
 }
 
 # ---------------------------------------------------------------- 8 nuclei
+# started by name ("phase_$name" in run_phase), which shellcheck cannot follow
+# shellcheck disable=SC2329
 phase_nuclei(){
   # coverage per pass: a finding is only marked fixed by a pass that could have observed it (ingest.py)
   cover_reset nuclei nuclei_tp nuclei_dns nuclei_fp
@@ -662,6 +750,11 @@ with open(os.path.join(run,"coverage","nuclei.txt"),"a") as f:
 PY
   local n; n=$(count nuclei_targets.txt)
   want(){ printf ',%s,' "$NUCLEI_PASSES" | grep -q ",$1,"; }
+  local pt=0 p; for p in generic tech tp dns fp; do want "$p" && pt=$((pt+1)); done
+  pg_tool nuclei; pg_count passes_total "$pt"
+  # PG_C_passes_done is set with printf -v (the PG_KEYS loop and pg_count), which shellcheck cannot follow
+  # shellcheck disable=SC2154
+  pass_done(){ want "$1" && pg_count passes_done $((PG_C_passes_done+1)); return 0; }   # a pass with no target counts too
   if [ "$n" -gt 0 ] && want generic; then
     # -nmhe: never drop a host for "too many errors". With a max-host-errors limit, a lossy network path makes
     # nuclei silently skip hosts part-way through a pass, and findings still live on those hosts come back as
@@ -671,12 +764,14 @@ PY
       -etags "cve,$etags" -severity low,medium,high,critical -rl "$NUC_GENERIC_RL" -c "$NUC_GENERIC_C" -bs "$NUC_GENERIC_BS" -timeout "$NUC_TIMEOUT" \
       "${common[@]}" -elog nuclei_errors_generic.jsonl -o nuclei_owned.jsonl >/dev/null || { rc=$?; echo "nuclei generic rc=$rc"; echo "generic $rc" >> nuclei_failed_passes.txt; }
   fi
+  pass_done generic
   if [ "$n" -gt 0 ] && want tech; then
     # technology-matched checks (CVEs etc.): nuclei fingerprints the stack, then runs only matching templates
     nuclei -l nuclei_targets.txt -t "$templates" -as \
       -etags "$etags" -severity medium,high,critical -rl "$NUC_TECH_RL" -c "$NUC_TECH_C" -bs "$NUC_TECH_BS" -timeout "$NUC_TIMEOUT" \
       "${common[@]}" -elog nuclei_errors_tech.jsonl -o nuclei_tech.jsonl >/dev/null || { rc=$?; echo "nuclei tech rc=$rc"; echo "tech $rc" >> nuclei_failed_passes.txt; }
   fi
+  pass_done tech
   gate nuclei-tp urls tp_urls.txt tp_targets.txt nuclei_tp || return 1
   if [ "$(count tp_targets.txt)" -gt 0 ] && want tp; then
     # third-party hosted: takeover + misconfig only (the vendor owns the stack)
@@ -684,12 +779,14 @@ PY
       -etags "cve,exposure,$etags" -severity low,medium,high,critical -rl "$NUC_TP_RL" -c "$NUC_TP_C" -bs "$NUC_TP_BS" -timeout "$NUC_TIMEOUT" \
       "${common[@]}" -elog nuclei_errors_tp.jsonl -o nuclei_tp.jsonl >/dev/null || { rc=$?; echo "nuclei tp rc=$rc"; echo "tp $rc" >> nuclei_failed_passes.txt; }
   fi
+  pass_done tp
   # DNS-level takeover/misconfig templates: gated names only (exclusions hold here too)
   gate nuclei-dns names resolved_hosts.txt nuclei_dns_targets.txt nuclei_dns || return 1
   if [ "$(count nuclei_dns_targets.txt)" -gt 0 ] && want dns; then
     nuclei -l nuclei_dns_targets.txt -t "$templates/dns" -etags "$etags" -rl "$NUC_DNS_RL" -c "$NUC_DNS_C" -timeout "$NUC_DNS_TIMEOUT" \
       "${common[@]}" -elog nuclei_errors_dns.jsonl -o nuclei_dns.jsonl >/dev/null || { rc=$?; echo "nuclei dns rc=$rc"; echo "dns $rc" >> nuclei_failed_passes.txt; }
   fi
+  pass_done dns
   if [ "$n" -gt 0 ] && want fp; then
     # technology fingerprint: info-level "tech" templates on every live app; inventory only, never findings
     cat nuclei_targets.txt tp_targets.txt 2>/dev/null | sort -u > fp_targets_raw.txt
@@ -698,7 +795,8 @@ PY
       -etags "cve,$etags" -rl "$NUC_FP_RL" -c "$NUC_FP_C" -bs "$NUC_FP_BS" -timeout "$NUC_TIMEOUT" \
       "${common[@]}" -elog nuclei_errors_fp.jsonl -o nuclei_fp.jsonl >/dev/null || { rc=$?; echo "nuclei fp rc=$rc"; echo "fp $rc" >> nuclei_failed_passes.txt; }
   fi
-  for f in nuclei_owned nuclei_tech nuclei_tp nuclei_dns nuclei_fp; do [ -f "$f.jsonl" ] || : > "$f.jsonl"; echo "$f: $(count $f.jsonl)"; done
+  pass_done fp
+  for f in nuclei_owned nuclei_tech nuclei_tp nuclei_dns nuclei_fp; do [ -f "$f.jsonl" ] || : > "$f.jsonl"; echo "$f: $(count "$f.jsonl")"; done
   # -elog: one line per request nuclei could not complete (timeout, reset, ...), with its host. ingest.py does not
   # mark a nuclei finding fixed on a host that had such an error in the pass that would have observed it.
   for p in generic tech tp dns fp; do [ -f "nuclei_errors_$p.jsonl" ] && echo "nuclei $p errors: $(count "nuclei_errors_$p.jsonl") request(s)"; done
@@ -818,6 +916,7 @@ PY
 
 # ---------------------------------------------------------------- main
 log "run $RUN_ID start inventory_only=$INVENTORY_ONLY${INVENTORY_REASON:+ ($INVENTORY_REASON)} recheck=${RECHECK_BASE:-no} lab=$LAB from_phase=$FROM_PHASE phases=${PHASES:-all} templates=${SCAN_NUCLEI_TEMPLATES:-$NUCLEI_TEMPLATES} (baked into the image; update with update-templates.sh)"
+pg_end 0 0
 run_phase 1 enumerate
 run_phase 2 resolve
 run_phase 3 probe
@@ -829,6 +928,8 @@ if [ "$INVENTORY_ONLY" -eq 1 ]; then log "inventory-only ($INVENTORY_REASON): st
 # inventory did not cover, are held back: from here on every scope gate refuses them (held_back.json), so they reach
 # no active tool this run.
 HB_LAB=(); [ "$LAB" -eq 1 ] && HB_LAB=(--lab-targets-file "$TARGETS_FILE")
+# the hold-back decides which hosts the active phases may reach: the port scan lane starts here, when phase 6 will run
+if pg_will_run 6; then pg_start 6; pg_tool hold-back; fi
 python3 -I -B "$PIPE/approve.py" --root "$BASE" --scope "$SCOPE" hold-back --run-dir "$RUN_DIR" --config "$CONF" "${HB_LAB[@]}" >>"$LOG" 2>&1 \
   || fatal "could not decide which hosts the approved inventory covers; no active phase runs"
 run_phase 6 portscan

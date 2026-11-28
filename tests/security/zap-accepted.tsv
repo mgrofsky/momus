@@ -1,0 +1,4 @@
+# Accepted ZAP baseline alerts for tests/security/run_zap.sh, in the baseline's own rule file format: one rule per line,
+# tab-separated: rule id, IGNORE (accepted) or FAIL, the rule's name in brackets, and the reason. A rule not listed
+# here is a WARN, and any WARN fails the check. Each accepted alert is explained in docs/security-checks.md.
+2	IGNORE	(Private IP Disclosure)	lab only: the lab banner on every page names the lab range 10.89.47.0/24 (MOMUS_LAB=1); a real install shows no banner, and its signed-in pages show your own hosts' addresses on purpose

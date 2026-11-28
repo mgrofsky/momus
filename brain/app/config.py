@@ -110,6 +110,13 @@ class Settings:
     analyst_mock_record: str = ""             # lab only: the mock provider appends every prompt it is sent to this file
     analyst_proxy: str = ""                   # MOMUS_ANALYST_PROXY: http(s)://host:port, passed explicitly to each SDK client
     analyst_proxy_invalid: bool = False       # set but not a valid proxy URL: the analyst refuses to run (factory.problem)
+    # ---- vulnerability lookups at NVD (app/nvd). Off unless MOMUS_NVD_LOOKUPS is exactly 1.
+    nvd_lookups: bool = False                 # MOMUS_NVD_LOOKUPS=1; anything else: no client is built, no request made
+    nvd_key: Secret = field(default_factory=Secret, repr=False, compare=False)
+    nvd_key_source: str = ""                  # "MOMUS_NVD_API_KEY", "file", or "" (never the key itself)
+    nvd_proxy: str = ""                       # MOMUS_NVD_PROXY: same rules as MOMUS_ANALYST_PROXY
+    nvd_proxy_invalid: bool = False           # set but not a valid proxy URL: lookups stop (never a direct connection)
+    nvd_refresh_hours: int = 24               # a cached answer older than this is asked again (2 at least)
 
     @property
     def db_path(self):
@@ -168,6 +175,7 @@ def from_env(env=None):
         snapshot_query_seconds=float(_int(e.get("MOMUS_SNAPSHOT_QUERY_SECONDS"), 2, 1, 60)),
         snapshot_max_mb=_int(e.get("MOMUS_SNAPSHOT_MAX_MB"), 512, 16, 4096),
         **_analyst(e),
+        **_nvd(e),
     )
 
 
@@ -210,20 +218,42 @@ def _analyst(e):
     )
 
 
+def _nvd(e):
+    """The NVD lookup settings. On only when MOMUS_NVD_LOOKUPS is exactly "1". The optional key comes from
+    MOMUS_NVD_API_KEY or the file named by MOMUS_NVD_API_KEY_FILE (a Docker secret), read like the analyst's key and
+    held in the same never-printed Secret type. MOMUS_NVD_PROXY is parsed by the same function as the analyst's."""
+    key, source = (e.get("MOMUS_NVD_API_KEY") or "").strip(), ""
+    if key:
+        source = "MOMUS_NVD_API_KEY"
+    else:
+        path = (e.get("MOMUS_NVD_API_KEY_FILE") or "").strip()
+        if path:
+            key = _read_key_file(path)
+            source = "file" if key else ""
+    return dict(
+        nvd_lookups=(e.get("MOMUS_NVD_LOOKUPS") or "").strip() == "1",
+        nvd_key=Secret(key),
+        nvd_key_source=source,
+        nvd_refresh_hours=_int(e.get("MOMUS_NVD_REFRESH_HOURS"), 24, 2, 24 * 365),
+        **_proxy((e.get("MOMUS_NVD_PROXY") or "").strip(), prefix="nvd"),
+    )
+
+
 PROXY_RE = __import__("re").compile(r"(https?)://([A-Za-z0-9.-]{1,253}|\[[0-9A-Fa-f:.]{2,45}\]):([0-9]{1,5})/?", __import__("re").I)
 
 
-def _proxy(v):
-    """MOMUS_ANALYST_PROXY: one http:// or https:// URL with a host and a port, nothing else (no user name or password,
+def _proxy(v, prefix="analyst"):
+    """MOMUS_ANALYST_PROXY (and MOMUS_NVD_PROXY, prefix "nvd"): one http:// or https:// URL with a host and a port, nothing else (no user name or password,
     no path, query or fragment). Anything else is invalid, and an invalid value stops the analyst instead of letting it
     go direct (factory.problem)."""
+    name, bad = f"{prefix}_proxy", f"{prefix}_proxy_invalid"
     if not v:
-        return dict(analyst_proxy="", analyst_proxy_invalid=False)
+        return {name: "", bad: False}
     m = PROXY_RE.fullmatch(v[:300])
     ok = bool(m) and 1 <= int(m.group(3)) <= 65535 and not m.group(2).startswith(("-", ".")) and ".." not in m.group(2)
     if not ok:
-        return dict(analyst_proxy="", analyst_proxy_invalid=True)
-    return dict(analyst_proxy=f"{m.group(1).lower()}://{m.group(2).lower()}:{int(m.group(3))}", analyst_proxy_invalid=False)
+        return {name: "", bad: True}
+    return {name: f"{m.group(1).lower()}://{m.group(2).lower()}:{int(m.group(3))}", bad: False}
 
 
 def _mock_record(path):

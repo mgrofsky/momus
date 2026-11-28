@@ -50,4 +50,8 @@
     <path d="M6 2.5h9l4 4v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-17a1 1 0 0 1 1-1z"/>
     <path d="M15 2.5v4h4M8 11h8M8 15h8M8 18h5"/>
   </symbol>
+  <symbol id="docs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 6.5c-1.8-1.4-4.5-2-8.5-2v14c4 0 6.7.6 8.5 2 1.8-1.4 4.5-2 8.5-2v-14c-4 0-6.7.6-8.5 2z"/>
+    <path d="M12 6.5v14"/>
+  </symbol>
 </svg>

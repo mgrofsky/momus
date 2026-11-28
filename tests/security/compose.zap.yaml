@@ -1,0 +1,33 @@
+# Used only by tests/security/run_zap.sh, on top of compose.yaml and compose.lab.yaml (project momus-zap). Starts the
+# lab brain alone and a ZAP container that joins only the brain's internal network and scans http://brain:8080.
+# Nothing is published on the host.
+#
+# No name lookup leaves the machine: Docker's resolver answers the container names itself and forwards every other
+# name to the resolver given with "dns:". The brain's lab network gets a fixed range here (10.89.49.0/24, apart from
+# the lab range 10.89.47.0/24 and run_demo.sh's decoy 10.89.48.0/24), and both containers are given 10.89.49.53, an
+# unused address on that internal network, as their resolver: an outside name gets no answer. run_zap.sh proves it.
+services:
+  ui-proxy:
+    ports: !reset []
+
+  brain:
+    dns: [10.89.49.53]
+
+  zap:
+    image: zaproxy/zap-stable:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af
+    command: ["sleep", "infinity"]
+    init: true
+    user: zap
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    dns: [10.89.49.53]
+    networks:
+      - brain_lab
+    depends_on: [brain]
+    restart: "no"
+
+networks:
+  brain_lab:
+    ipam:
+      config:
+        - subnet: 10.89.49.0/24

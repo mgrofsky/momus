@@ -13,6 +13,9 @@ ACTIONS = (
     # the analyst: consent and run requests by a signed-in person (or the scheduler); proposals stored by the
     # analyst itself under the fixed actor "analyst"; decisions by a signed-in person
     "analyst-consent", "analyst-run", "analyst-proposal", "proposal-accept", "proposal-reject",
+    # vulnerability lookups at NVD: consent and its withdrawal by a signed-in person; "nvd-failed" written once by the
+    # scheduler when repeated errors turn lookups to a failed state
+    "nvd-consent", "nvd-withdraw", "nvd-failed",
     # written only by the host recovery command (tools/admin.py), with the fixed actor "host-admin"
     "login-delay-clear", "password-reset",
 )
@@ -41,7 +44,8 @@ def clean(s, n=300):
 def write(db, actor, action, target=None, detail=None, address=None):
     """Every value passes through clean(): a detail can hold text derived from the scanner's files or from a model
     (a heartbeat's job, a reason), so no control, format or line-separator character reaches the log."""
-    assert action in ACTIONS, action
+    if action not in ACTIONS:                  # an explicit check, kept under python -O
+        raise AssertionError(action)
     db.execute("INSERT INTO audit_log(at, actor, action, target, detail, address) VALUES(?,?,?,?,?,?)",
                (iso(), clean(actor, 100) or "-", action, clean(target), clean(detail, DETAIL_MAX), clean(address, 64)))
 

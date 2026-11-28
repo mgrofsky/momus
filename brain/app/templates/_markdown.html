@@ -1,0 +1,47 @@
+{#- Renders the node tree from app/markdown.py. Fixed tags only; every text value is escaped by autoescape; nothing is marked safe.
+    href values come from markdown.link(), which returns only "#fragment", a /docs/ route, or a checked https URL. -#}
+{%- macro inl(nodes) -%}
+{%- for n in nodes -%}
+{%- if n.t == "text" -%}{{ n.s }}
+{%- elif n.t == "code" -%}<code>{{ n.s }}</code>
+{%- elif n.t == "strong" -%}<strong>{{ inl(n.c) }}</strong>
+{%- elif n.t == "em" -%}<em>{{ inl(n.c) }}</em>
+{%- elif n.t == "link" and n.external -%}<a href="{{ n.href }}" rel="noopener noreferrer">{{ inl(n.c) }}</a>
+{%- elif n.t == "link" -%}<a href="{{ n.href }}">{{ inl(n.c) }}</a>
+{%- elif n.t == "path" -%}{{ inl(n.c) }} (<code>{{ n.s }}</code>)
+{%- endif -%}
+{%- endfor -%}
+{%- endmacro -%}
+
+{%- macro list_node(b) -%}
+{%- if b.ordered %}<ol{% if b.start and b.start != 1 %} start="{{ b.start|int }}"{% endif %}>{% else %}<ul>{% endif -%}
+{%- for e in b.entries %}
+<li>{{ inl(e.c) }}{% if e.sub %}{{ list_node(e.sub) }}{% endif %}</li>
+{%- endfor %}
+{% if b.ordered %}</ol>{% else %}</ul>{% endif -%}
+{%- endmacro -%}
+
+{%- macro blocks(bs) -%}
+{%- for b in bs %}
+{% if b.t == "heading" -%}
+{%- set h = [[b.level|int, 2]|max, 4]|min -%}
+<h{{ h }} id="{{ b.id }}">{{ inl(b.c) }}</h{{ h }}>
+{%- elif b.t == "para" -%}
+<p>{{ inl(b.c) }}</p>
+{%- elif b.t == "code" -%}
+<pre><code>{{ b.s }}</code></pre>
+{%- elif b.t == "quote" -%}
+<blockquote>{{ blocks(b.c) }}</blockquote>
+{%- elif b.t == "table" -%}
+<div class="scroll"><table>
+<thead><tr>{% for cell in b.head %}<th scope="col">{{ inl(cell) }}</th>{% endfor %}</tr></thead>
+<tbody>
+{%- for row in b.rows %}
+<tr>{% for cell in row %}<td>{{ inl(cell) }}</td>{% endfor %}</tr>
+{%- endfor %}
+</tbody></table></div>
+{%- elif b.t == "list" -%}
+{{ list_node(b) }}
+{%- endif -%}
+{%- endfor %}
+{% endmacro -%}

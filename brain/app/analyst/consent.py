@@ -44,6 +44,10 @@ def statement(settings):
             "setting, or the proxy.")
 
 
+E_CHANGED = ("The statement changed since this page was loaded, so nothing was confirmed. Read the statement below "
+             "again and confirm it if you agree.")
+
+
 def statement_sha(settings):
     return hashlib.sha256(statement(settings).encode("utf-8")).hexdigest()
 

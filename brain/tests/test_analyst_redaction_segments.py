@@ -17,7 +17,7 @@ CARD_KEY = "ab4111111111111111cd"            # hex, and holds a 16-digit run tha
 
 def test_a_finding_key_that_looks_like_a_card_number_reaches_the_prompt_unchanged(settings, app):
     tables = ("findings", "finding_observations", "finding_triage")
-    edit_snapshot(settings.published_dir, [(f"UPDATE {t} SET finding_key=? WHERE finding_key=?", (CARD_KEY, KEYS["env"])) for t in tables])
+    edit_snapshot(settings.published_dir, [(f"UPDATE {t} SET finding_key=? WHERE finding_key=?", (CARD_KEY, KEYS["env"])) for t in tables])  # nosec B608 -- test SQL on a throwaway snapshot; t is from the test's fixed table list
     p = mock([tool("search_findings", {}), final("brief")])
     run(settings, p)
     user = p.prompts[1][1]

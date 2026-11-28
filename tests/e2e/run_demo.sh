@@ -3,6 +3,9 @@
 #   tests/e2e/run_demo.sh
 # Uses only internal Docker networks (no route off the machine) and cleans up everything it created, including
 # volumes and networks, on success and on failure. Needs Docker with Compose; builds both images first.
+# check() takes the exit status of a [ ] test as an argument on purpose, as "$([ ... ]; echo $?)"; that $? is the
+# test's own status, which is what shellcheck's SC2319 warns about
+# shellcheck disable=SC2319
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 2
 ROOT=$PWD
@@ -41,6 +44,8 @@ cleanup(){
   docker rm -f momus-e2e-decoy momus-e2e-nocap momus-e2e-nolab momus-e2e-resolver >/dev/null 2>&1
   dc --profile dev down -v --remove-orphans >/dev/null 2>&1
   docker network rm "$DECOY_NET" "$NOLAB_NET" >/dev/null 2>&1
+  # NOLAB_VOLS is a fixed list of three volume names, split on purpose into one argument each
+  # shellcheck disable=SC2086
   docker volume rm $NOLAB_VOLS >/dev/null 2>&1
   rm -rf "$WORK"
 }
@@ -61,7 +66,7 @@ for c in "$SCN" "$PROJECT-demo-target-1"; do
   bad=""; for n in $nets; do [ "$(docker network inspect -f '{{.Internal}}' "$n")" = true ] || bad="$bad $n"; done
   check "1 every network attached to $c is internal ($nets)" "$([ -n "$nets" ] && [ -z "$bad" ]; echo $?)" "not internal:$bad"
 done
-for i in $(seq 1 30); do docker logs "$SCN" 2>&1 | grep -q 'runner: started' && break; sleep 1; done
+for _ in $(seq 1 30); do docker logs "$SCN" 2>&1 | grep -q 'runner: started' && break; sleep 1; done
 docker logs "$SCN" >"$WORK/scanner-start.log" 2>&1
 check "1 the scanner installed and verified its firewall, then started the runner as uid 10001" \
   "$(grep -q 'egress firewall installed and verified' "$WORK/scanner-start.log" && grep -q 'runner: started as uid 10001' "$WORK/scanner-start.log"; echo $?)" "$(tail -3 "$WORK/scanner-start.log")"
@@ -84,10 +89,75 @@ LABARGS=(--lab-target target.demo.test --lab-target notice.demo.test --lab-cidr 
 jc submit inventory --id e2e-inv "${LABARGS[@]}" >/dev/null
 jc wait e2e-inv --timeout 900 --quiet >"$WORK/inv.json"; check "2 inventory job ends done" $? "$(grep -E '"state"|reason' "$WORK/inv.json")"
 jc approve e2e-inv --by "Demo Operator" >/dev/null; check "2 inventory approved through jobctl" $?
+# live progress: the full job's status file is sampled while it runs (a copy kept at every change), checked below
+mkdir -p "$WORK/progress"
+( n=0; last=""; while [ -d "$WORK/progress" ] && [ ! -e "$WORK/progress/.stop" ]; do   # ends with the folder too (cleanup)
+    cur=$(docker exec -u 10001 "$SCN" cat /srv/published/status/e2e-full.json 2>/dev/null)
+    if [ -n "$cur" ] && [ "$cur" != "$last" ]; then n=$((n+1)); printf '%s' "$cur" > "$WORK/progress/$(printf %05d "$n").json"; last=$cur; fi
+    sleep 0.5
+  done ) &
+SAMPLER=$!
 jc submit full --id e2e-full "${LABARGS[@]}" --approved-host target.demo.test >/dev/null
 t0=$(date +%s)
 jc wait e2e-full --timeout 2400 --quiet >"$WORK/full.json"; rc=$?
 check "2 full job ends done ($(( $(date +%s) - t0 ))s)" $rc "$(grep -E '"state"|reason|recon|ingest' "$WORK/full.json")"
+sleep 1; touch "$WORK/progress/.stop"; wait "$SAMPLER"
+
+echo "== 2c. live progress of the full job, from the status file sampled while it ran"
+out=$(python3 -I -B - "$WORK/progress" "$ROOT/demo/canaries.json" <<'PY' 2>&1
+import json, os, sys
+d, canaries = sys.argv[1:3]
+RECON = ["recon:0-preflight", "recon:1-enumerate", "recon:2-resolve", "recon:3-probe", "recon:4-classify", "recon:5-fingerprint",
+         "recon:6-portscan", "recon:7-tls", "recon:8-nuclei", "recon:9-manifest"]
+LANES = ["scope"] + RECON + ["ingest", "snapshot", "report", "publish-report"]
+ORDER = {"waiting": 0, "running": 1, "done": 2, "skipped": 2, "failed": 2}
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name + ("" if ok or not detail else f"  [{detail}]"))
+raw = [open(os.path.join(d, f), encoding="utf-8", errors="replace").read() for f in sorted(os.listdir(d)) if f.endswith(".json")]
+docs = []
+for r in raw:
+    try:
+        docs.append(json.loads(r))
+    except ValueError:
+        pass
+docs = [x for x in docs if isinstance(x.get("progress"), dict)]
+check(f"2c the full job's status was sampled while it ran ({len(docs)} distinct versions with progress)", len(docs) >= 3)
+if not docs:
+    sys.exit(0)
+lanes = lambda doc: [(x.get("key"), x.get("state")) for x in doc["progress"].get("phases", [])]
+first = lanes(docs[0])
+check("2c every lane of the full job is listed, in order, from the first sample", [k for k, _ in first] == LANES, str(first))
+cur = max([i for i, (_, st) in enumerate(first) if st != "waiting"] or [0])
+check("2c in the first sample, every lane after the current one is waiting",
+      all(st == "waiting" for _, st in first[cur + 1:]) and cur < len(LANES) - 5, f"current lane {first[cur]}")
+seen = {k: [] for k in LANES}
+for doc in docs:
+    for k, st in lanes(doc):
+        if k in seen and (not seen[k] or seen[k][-1] != st):
+            seen[k].append(st)
+back = {k: v for k, v in seen.items() if any(ORDER[a] > ORDER[b] for a, b in zip(v, v[1:]))}
+check("2c no lane ever goes back (waiting, then running, then done)", not back, str(back))
+never_waiting = [k for k in LANES[1:] if not seen[k] or seen[k][0] != "waiting"]
+check("2c every lane after scope was published as waiting before it ran", not never_waiting, str(never_waiting))
+last = docs[-1]
+end = last["progress"]["phases"]
+check("2c the last sample is the final status (done)", last.get("state") == "done", last.get("state"))
+bad = [x for x in end if not ((x.get("state") == "done" and x.get("started_at") and x.get("ended_at"))
+                              or (x.get("state") == "skipped" and x.get("skip")))]
+check("2c at the end every lane is done with its start and end time, or skipped with a reason", not bad, str(bad))
+check("2c the approved lab job ran its active lanes (port scan, TLS, templates)",
+      all(x.get("state") == "done" for x in end if x.get("key") in RECON[6:9]), str([x for x in end if x.get("key") in RECON[6:9]]))
+ran = [k for k in RECON if "running" in seen[k]]
+check(f"2c recon lanes were seen running while recon ran ({len(ran)} of 10)", len(ran) >= 3, str(ran))
+c = json.load(open(canaries))
+needles = ["target.demo.test", "notice.demo.test"] + ["".join(v["parts"]) for v in c["secrets"].values()]
+hits = sorted({n for n in needles for r in raw if n in r or n.lower() in r.lower()})
+check(f"2c no sampled status ({len(raw)}) holds a host name of the demo target or a canary", not hits, ", ".join(hits))
+PY
+)
+printf '%s\n' "$out"
+PASS=$((PASS + $(printf '%s\n' "$out" | grep -c '^PASS'))); FAIL=$((FAIL + $(printf '%s\n' "$out" | grep -c '^FAIL')))
+printf '%s\n' "$out" | grep -qE '^(PASS|FAIL)' || { FAIL=$((FAIL+1)); echo "FAIL 2c the progress check did not run"; }
 
 echo "== 3 and 5. snapshot, latest.json, findings with verdicts, escaped title"
 py_check results --job e2e-full --expect generic-env,git-config,configuration-listing
@@ -149,7 +219,7 @@ want(){ case "$1" in
 for f in bad-unknown bad-shell bad-big bad-verified bad-labcidr bad-token bad-watch bad-nested Bad_ID; do jcv submit --raw "/e2e/$f.json" >/dev/null; done
 jc submit scope-sync --id e2e-after-nested >/dev/null
 BADKEY="invalid-$(python3 -I -B -c 'import hashlib; print(hashlib.sha256(b"Bad_ID.json").hexdigest()[:16])')"
-for i in $(seq 1 60); do [ -n "$(status_field "$BADKEY" state)" ] && [ -n "$(status_field bad-labcidr state)" ] && break; sleep 2; done
+for _ in $(seq 1 60); do [ -n "$(status_field "$BADKEY" state)" ] && [ -n "$(status_field bad-labcidr state)" ] && break; sleep 2; done
 for k in bad-unknown bad-shell bad-big bad-verified bad-labcidr bad-token bad-watch bad-nested; do
   s=$(status_field "$k" state); r=$(status_field "$k" reason)
   check "8 $k is rejected ($r)" "$([ "$s" = rejected ] && [[ "$r" == *"$(want "$k")"* ]]; echo $?)" "state=$s reason=$r"
@@ -160,9 +230,13 @@ check "8 the runner was not restarted by the nested file (container restart coun
   "$([ "$(docker inspect -f '{{.RestartCount}}' "$SCN")" = 0 ]; echo $?)"
 s=$(status_field "$BADKEY" state); r=$(status_field "$BADKEY" reason)
 check "8 bad ID (file Bad_ID.json) is rejected under a sanitized key ($r)" "$([ "$s" = rejected ] && [[ "$r" == *"file name"* ]]; echo $?)" "state=$s"
+# the exit status of the grep just before it, inverted: no match must be found
+# shellcheck disable=SC2181
 check "8 no rejection reason echoes the offending value" \
   "$(for k in bad-unknown bad-shell bad-big bad-verified bad-labcidr bad-token bad-watch; do status_field "$k" reason; done | grep -qE 'curl|evil|IFS|h5999|10\.89\.48|0123456789abcdef|\.\*'; [ $? -ne 0 ]; echo $?)"
 runs=$(docker exec -u 10001 "$SCN" ls /var/lib/scan/runs)
+# the exit status of the grep just before it, inverted: no match must be found
+# shellcheck disable=SC2181
 check "8 nothing ran for any rejected job (no run directory)" "$(printf '%s\n' "$runs" | grep -qE '^(bad-|Bad_ID)'; [ $? -ne 0 ]; echo $?)" "$runs"
 
 echo "== 6. firewall"
@@ -203,12 +277,12 @@ check "6 after the drop, a scanner process cannot change the rules (insert $c1, 
 
 echo "== 9. restart during a run"
 jc submit full --id e2e-restart "${LABARGS[@]}" --approved-host target.demo.test >/dev/null
-ph=""; for i in $(seq 1 120); do ph=$(status_field e2e-restart phase); [[ "$ph" == recon:* ]] && break; sleep 1; done
+ph=""; for _ in $(seq 1 120); do ph=$(status_field e2e-restart phase); [[ "$ph" == recon:* ]] && break; sleep 1; done
 check "9 the job is running (phase $ph) before the kill" "$([[ "$ph" == recon:* ]]; echo $?)"
 docker logs "$SCN" >"$WORK/logs/scanner-before-kill.log" 2>&1
 docker kill "$SCN" >/dev/null; check "9 the scanner is killed (SIGKILL) during the run" $?
 dc start scanner >/dev/null 2>&1
-for i in $(seq 1 60); do [ "$(status_field e2e-restart state)" = interrupted ] && break; sleep 1; done
+for _ in $(seq 1 60); do [ "$(status_field e2e-restart state)" = interrupted ] && break; sleep 1; done
 check "9 after the restart the killed job is marked interrupted" "$([ "$(status_field e2e-restart state)" = interrupted ]; echo $?)" "$(status_field e2e-restart state)"
 jc submit inventory --id e2e-after "${LABARGS[@]}" >/dev/null
 jc wait e2e-after --timeout 900 --quiet >"$WORK/after.json"; check "9 a new job runs normally after the restart" $? "$(grep -E '"state"|reason' "$WORK/after.json")"
@@ -233,9 +307,11 @@ check "7 without NET_ADMIN the scanner exits non-zero (rc $rc: $(grep FATAL "$WO
 check "7 without NET_ADMIN no job ran (no status, no run directory)" \
   "$([ -z "$pubfiles" ] && [ -z "$(docker run --rm --network none --entrypoint ls -v momus-e2e-nolab-data:/d:ro momus-scanner /d/runs 2>/dev/null)" ]; echo $?)" "$pubfiles"
 docker run -d --name momus-e2e-nolab --network "$NOLAB_NET" "${SC_OPTS[@]}" --cap-add NET_ADMIN momus-scanner >/dev/null
-r=""; for i in $(seq 1 60); do
+r=""; for _ in $(seq 1 60); do
   r=$(docker run --rm --network none --entrypoint sh -v momus-e2e-nolab-pub:/p:ro momus-scanner -c 'cat /p/status/e2e-nocap.json 2>/dev/null'); [ -n "$r" ] && break; sleep 1; done
 check "8 lab fields without lab mode: the job is rejected" "$(printf '%s' "$r" | grep -q '"state": "rejected"' && printf '%s' "$r" | grep -q 'not started in lab mode'; echo $?)" "$r"
+# the exit status of the grep just before it, inverted: no match must be found
+# shellcheck disable=SC2181
 check "8 lab fields without lab mode: nothing ran" "$(docker exec -u 10001 momus-e2e-nolab sh -c 'ls /var/lib/scan/runs 2>/dev/null' | grep -q .; [ $? -ne 0 ]; echo $?)"
 docker logs momus-e2e-nolab >"$WORK/nolab.log" 2>&1
 check "7 control: the same container with NET_ADMIN starts (firewall verified, no lab range)" \
@@ -245,7 +321,7 @@ echo "== 7b. firewall details: a non-global resolver from the DNS configuration 
 printf 'nameserver 127.0.0.11\n# ExtServers: [10.20.30.40]\n' > "$WORK/resolv.conf"
 docker run -d --name momus-e2e-resolver --network none --cap-drop ALL --cap-add NET_ADMIN --cap-add SETUID --cap-add SETGID --cap-add SETPCAP \
   --security-opt no-new-privileges:true -v "$WORK/resolv.conf:/etc/resolv.conf:ro" momus-scanner >/dev/null
-for i in $(seq 1 30); do docker logs momus-e2e-resolver 2>&1 | grep -q 'runner: started' && break; sleep 1; done
+for _ in $(seq 1 30); do docker logs momus-e2e-resolver 2>&1 | grep -q 'runner: started' && break; sleep 1; done
 docker logs momus-e2e-resolver >"$WORK/resolver.log" 2>&1
 rules6=$(docker exec -u 0 momus-e2e-resolver ip6tables -w 5 -S MOMUS_EGRESS | grep -c 'icmpv6-type')
 nd_any=$(docker exec -u 0 momus-e2e-resolver ip6tables -w 5 -S MOMUS_EGRESS | grep 'icmpv6-type' | grep -vcE ' -d (fe80::/10|ff02::/16) ')

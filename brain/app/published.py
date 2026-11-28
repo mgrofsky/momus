@@ -9,6 +9,8 @@ import os
 import re
 import stat
 
+from .scope import norm_name
+
 # Patterns are always used with fullmatch (re.match with "$" would accept a trailing newline).
 ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}[a-z0-9]")
 REPORT_FILE_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}[a-z0-9](\.html|-[a-z0-9][a-z0-9_-]{0,60}\.csv)")
@@ -227,7 +229,77 @@ def _status(d, key):
         "counts": {s(k, 40): count(v) for k, v in list(counts.items())[:30] if isinstance(k, str) and count(v) is not None},
         "exit_codes": {s(k, 40): s(v, 40) for k, v in list(codes.items())[:20] if isinstance(k, str)},
         "report_files": i(d.get("report_files")),
+        "progress": clean_progress(d.get("progress")),
     }
+
+
+# ---------------------------------------------------------------- live progress (the "progress" object of a status)
+# Mirrors of the scanner's fixed tuples (scanner/runner.py); tests/test_scanner_contract.py pins them equal.
+RECON_LANES = ("recon:0-preflight", "recon:1-enumerate", "recon:2-resolve", "recon:3-probe", "recon:4-classify",
+               "recon:5-fingerprint", "recon:6-portscan", "recon:7-tls", "recon:8-nuclei", "recon:9-manifest")
+PROGRESS_PHASE_KEYS = ("scope", "dns-proof", "recheck-targets") + RECON_LANES + (
+    "ingest", "snapshot", "report", "publish-report", "version-watch", "retention", "update-templates")
+LANE_STATES = ("waiting", "running", "done", "skipped", "failed")
+SKIP_REASONS = ("inventory", "no-approval", "lab", "not-run")
+PROGRESS_TOOLS = ("dig", "seed", "subfinder", "assetfinder", "crtsh", "dnsrecon", "dnsx", "httpx", "classify", "whatweb",
+                  "wafw00f", "enrich", "hold-back", "nmap", "sslscan", "nuclei", "curl")
+PROGRESS_COUNT_KEYS = ("hosts_found", "hosts_resolved", "hosts_answering", "bursts_done", "bursts_total", "passes_done",
+                       "passes_total")
+DOMAIN_PROGRESS_KEYS = ("hosts_found", "hosts_resolved", "hosts_answering")
+MAX_PROGRESS_PHASES = 40
+MAX_PROGRESS_DOMAINS = 200
+PROGRESS_TIME_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+
+
+def _fixed(v, allowed):
+    return v if isinstance(v, str) and v in allowed else None
+
+
+def _progress_counts(d, keys):
+    """{allowlisted key: count} from an untrusted mapping; anything else is dropped."""
+    if not isinstance(d, dict):
+        return {}
+    out = {}
+    for k in keys:
+        n = d.get(k)
+        n = count(n) if isinstance(n, int) and not isinstance(n, bool) else None
+        if n is not None:
+            out[k] = n
+    return out
+
+
+def clean_progress(p):
+    """The status file's progress object, validated: a list of at most MAX_PROGRESS_PHASES lanes, each with a key, state,
+    skip reason and tool from fixed tuples, times through the timestamp pattern, and allowlisted counts; per-domain
+    counts keyed by valid domain names (at most MAX_PROGRESS_DOMAINS; the page shows only the brain's own scope domains).
+    A lane with an unknown key or state is dropped; any other shape gives an empty progress, never an error."""
+    out = {"phases": [], "counts": {}, "domains": {}, "domains_omitted": False}
+    if not isinstance(p, dict):
+        return out
+    seen = set()
+    for x in _list(p.get("phases"), MAX_PROGRESS_PHASES):
+        if not isinstance(x, dict):
+            continue
+        key, state = _fixed(x.get("key"), PROGRESS_PHASE_KEYS), _fixed(x.get("state"), LANE_STATES)
+        if key is None or state is None or key in seen:
+            continue
+        seen.add(key)
+        out["phases"].append({
+            "key": key, "state": state,
+            "skip": _fixed(x.get("skip"), SKIP_REASONS) if state == "skipped" else None,
+            "tool": _fixed(x.get("tool"), PROGRESS_TOOLS) if state == "running" else None,
+            "started_at": _pat(x.get("started_at"), PROGRESS_TIME_RE),
+            "ended_at": _pat(x.get("ended_at"), PROGRESS_TIME_RE),
+            "counts": _progress_counts(x.get("counts"), PROGRESS_COUNT_KEYS),
+        })
+    out["counts"] = _progress_counts(p.get("counts"), PROGRESS_COUNT_KEYS)
+    doms = p.get("domains")
+    if isinstance(doms, dict) and len(doms) <= MAX_PROGRESS_DOMAINS:
+        for k, v in doms.items():
+            if isinstance(k, str) and norm_name(k) == k:
+                out["domains"][k] = _progress_counts(v, DOMAIN_PROGRESS_KEYS)
+    out["domains_omitted"] = p.get("domains_omitted") is True or (isinstance(doms, dict) and len(doms) > MAX_PROGRESS_DOMAINS)
+    return out
 
 
 def count(v):
@@ -256,6 +328,7 @@ def all_status(pub, limit=MAX_STATUS_FILES):
         for f in newest_names(d, _status_name, min(limit, MAX_STATUS_FILES)):
             st = _status(read_json(f, MAX_STATUS_JSON, dir_fd=d), f[:-5])
             if st:
+                st.pop("progress", None)   # lists never carry the live lanes: only a job's own page shows them
                 out.append(st)
     finally:
         os.close(d)

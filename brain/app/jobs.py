@@ -522,6 +522,11 @@ def tick(settings, now):
             analyst_runner.auto_brief(settings)
         except Exception as e:
             print(f"analyst: automatic brief not started: {type(e).__name__}", flush=True)
+        try:          # vulnerability lookups at NVD (MOMUS_NVD_LOOKUPS=1 and confirmed; off by default): at most one
+            from .nvd import store as nvd_store         # lookup, in its own thread, so it never holds up the schedules
+            nvd_store.kick(settings, now)
+        except Exception as e:
+            print(f"nvd: lookup not started: {type(e).__name__}", flush=True)
         if not settings.scheduler_enabled:
             return
         for row in [dict(r) for r in db.execute("SELECT * FROM schedules ORDER BY kind")]:

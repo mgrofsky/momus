@@ -39,10 +39,10 @@ All services are defined in `compose.yaml`. The lab demo target is in `compose.l
 
 ### Brain
 
-- **Holds:** the web application (UI and API), the scheduler, the analyst and its model client, and the app database. Python 3.13 slim base image pinned by digest; Python packages installed from exact versions with hashes.
+- **Holds:** the web application (UI and API), the scheduler, the analyst and its model client, the NVD lookup client, and the app database. Python 3.13 slim base image pinned by digest; Python packages installed from exact versions with hashes.
 - **User and capabilities:** uid and gid 10001 (the same uid as the scanner, so both can use the shared `jobs` volume whichever container creates it first). All capabilities dropped. No-new-privileges.
 - **Root filesystem:** read-only. The writable volumes are `brain_data` at `/data` and `jobs` at `/srv/jobs`, and `/tmp` is a 64 MiB in-memory filesystem.
-- **Network:** its own network, `brain_net`, an ordinary bridge network. Port 8080 is published on `127.0.0.1` only. It has no route to the scanner. Docker places no limit on its outbound traffic, so the brain can reach any address the host can. With the analyst off (`MOMUS_ANALYST_PROVIDER=none`, the default) the brain makes no outbound connection. With a provider set, it connects to that provider (see `docs/analyst.md`).
+- **Network:** its own network, `brain_net`, an ordinary bridge network. Port 8080 is published on `127.0.0.1` only. It has no route to the scanner. Docker places no limit on its outbound traffic, so the brain can reach any address the host can. The brain has two optional outbound connections, both off by default: the analyst's model provider (`MOMUS_ANALYST_PROVIDER`, see `docs/analyst.md`) and NVD for vulnerability lookups (`MOMUS_NVD_LOOKUPS=1`, see `docs/version-watch.md`). With both off (the defaults) it makes no outbound connection.
 - **Mounts:**
 
   | Volume | Path in the container | Access |

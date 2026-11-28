@@ -6,17 +6,18 @@
 {% include "_flash.html" %}
 {% block queue %}{% include "_queue.html" %}{% endblock %}
 <h2>Jobs</h2>
-<p class="note">Live status from the scanner's status files; refreshes every 5 seconds. Reports download as files and are never shown inside this application.</p>
+<p class="note">Live from the scanner's status files; open a job for its details and report downloads.</p>
 {% include "partials/jobs_table.html" %}
 {{ pager("jobs_page", d.jobs_page, d.jobs_more) }}
 {% if d.abandonable %}
 <section class="card">
-<h3>Jobs with no final status</h3>
-<p class="note">A job stays "in flight" until the scanner writes its final status, and nothing new is queued meanwhile. If its status file was lost (for example, the published volume was replaced), mark it abandoned: the brain removes the job file and leaves a marker so the scanner never runs it. Only do this when the scanner is not running it.</p>
+<h2>Jobs with no final status</h2>
+<p class="note">If a job's status file was lost, mark it abandoned so new jobs can be queued; only do this when the scanner is not running it.</p>
+<p class="note">Abandoning is permanent for that job: the brain removes its job file and leaves a marker, so the scanner never runs it.</p>
 {% for jid in d.abandonable %}
-<form method="post" action="/runs/abandon" class="inline">
+<form method="post" action="/runs/abandon" class="row">
   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="job_id" value="{{ jid }}">
-  <code>{{ jid }}</code>
+  <p><code>{{ jid }}</code></p>
   <label class="check"><input type="checkbox" name="confirm" value="yes" required> The scanner is not running this job</label>
   <button class="secondary">Mark abandoned</button>
 </form>
@@ -27,7 +28,7 @@
 {% include "_snapshot_state.html" %}
 {% if d.scan_runs %}
 <div class="scroll"><table><thead><tr><th>Run</th><th>Kind</th><th>Started</th><th>Finished</th><th>Evidence</th></tr></thead><tbody>
-{% for r in d.scan_runs %}<tr><td><code>{{ r.run_id }}</code></td><td>{{ r.kind or "-" }}</td><td>{{ r.started|t }}</td><td>{{ r.finished|t }}</td><td>{{ r.evidence_level or "-" }}</td></tr>{% endfor %}
+{% for r in d.scan_runs %}<tr><td class="clip"><code>{{ r.run_id }}</code></td><td class="nowrap">{{ r.kind or "-" }}</td><td class="nowrap">{{ r.started|t }}</td><td class="nowrap">{{ r.finished|t }}</td><td class="nowrap">{{ r.evidence_level or "-" }}</td></tr>{% endfor %}
 </tbody></table></div>
 {% endif %}
 {{ pager("runs_page", d.runs_page, d.runs_more) }}

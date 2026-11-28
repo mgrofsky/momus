@@ -115,7 +115,7 @@ def main():
     for line in open(os.path.join(rd, "dns.jsonl"), errors="ignore"):
         try:
             d = json.loads(line)
-        except Exception:
+        except Exception:  # nosec B112 -- a malformed line of tool output is skipped
             continue
         h = d.get("host", "").lower().rstrip(".")
         if not h:
@@ -135,7 +135,7 @@ def main():
         for line in open(hx, errors="ignore"):
             try:
                 d = json.loads(line)
-            except Exception:
+            except Exception:  # nosec B112 -- a malformed line of tool output is skipped
                 continue
             h = (d.get("input") or d.get("host") or "").lower().split(":")[0]
             if h not in hosts:

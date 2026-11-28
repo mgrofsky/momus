@@ -42,6 +42,7 @@ PARAMS = {
 def _messages():
     from . import auth, watches
     from .llm import factory
+    from .nvd import consent as nvd_consent
     m = {
         # ---- done (msg=)
         "job-queued": "Queued {jtype} job {job}.",
@@ -71,6 +72,10 @@ def _messages():
         "proposal-rejected": "Rejected. Nothing was changed.",
         "proposal-closed": "Closed as out of date. Nothing was changed.",
         "consent-given": "Confirmed. The analyst can now be used.",
+        "nvd-confirmed": "Confirmed. Lookups start at the next scheduler tick.",
+        "nvd-withdrawn": "Confirmation withdrawn. No request is made to NVD until someone confirms again.",
+        "nvd-nothing-withdrawn": "There was no confirmation to withdraw.",
+        "nvd-queued": "{n} lookup(s) queued. They run one at a time within NVD's rate limits.",
         # ---- refused (err=): accounts and sign-in
         "pw-differ": "The two new passwords differ.",
         "pw-short": "The password must be at least {n} characters.",
@@ -137,6 +142,10 @@ def _messages():
         "proposal-decided": "That proposal was already decided.",
         "proposal-out-of-date": "This proposal is out of date: it can only be closed. Nothing was saved.",
         "consent-tick": "Tick the box to confirm the statement.",
+        "nvd-not-allowed": "Vulnerability lookups are off or not confirmed; nothing was queued.",
+        "nvd-off": nvd_consent.E_OFF,
+        "nvd-proxy": nvd_consent.E_PROXY,
+        "nvd-changed": nvd_consent.E_CHANGED,
         "consent-none": "There is no usable model provider to confirm.",
         "consent-needed": "An admin must first confirm on the Settings page what the analyst sends and to whom.",
         "question-length": "Type a question of 1 to {n} characters.",
@@ -190,7 +199,8 @@ def table():
         exact, pats = {}, []
         for code, text in t.items():
             names = PLACEHOLDER.findall(text)
-            assert all(n in PARAMS for n in names), (code, names)
+            if not all(n in PARAMS for n in names):    # an explicit check, kept under python -O
+                raise AssertionError((code, names))
             if not names:
                 exact.setdefault(text, code)
                 continue

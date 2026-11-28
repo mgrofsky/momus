@@ -30,7 +30,7 @@ def public_ips(run_dir):
     for line in open(os.path.join(run_dir, "assets.jsonl"), errors="ignore"):
         try:
             a = json.loads(line)
-        except Exception:
+        except Exception:  # nosec B112 -- a malformed line of tool output is skipped
             continue
         if a.get("class") not in ("owned", "cdn_fronted", "third_party", "unverified"):
             continue

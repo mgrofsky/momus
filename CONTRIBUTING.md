@@ -24,7 +24,7 @@ The other suites build their own images.
 
 ## Run the tests
 
-Run the suites one at a time. The two end-to-end scripts and the lab demo share one fixed lab range, so never run two of them at once.
+Run the suites one at a time. The three end-to-end scripts and the lab demo share one fixed lab range, so never run two of them at once.
 
 | Suite | Command | What it covers |
 |---|---|---|
@@ -35,15 +35,24 @@ Run the suites one at a time. The two end-to-end scripts and the lab demo share 
 | Seeder container test | `seeder/tests/run_container_test.sh` | The seeder container on an internal Docker network, with its Compose mounts. Needs `momus-scanner`. |
 | End-to-end, scanner | `tests/e2e/run_demo.sh` | The lab stack: firewall, jobs, an inventory, approval, a full scan, version watch, and job validation against the demo target, on internal networks only. Cleans up after itself. |
 | End-to-end, UI | `tests/e2e/run_demo_ui.sh` | The same lab driven through the brain's web pages, including the analyst with the mock provider. |
+| End-to-end, browser | `tests/e2e/run_browser.sh` | The same lab in Chromium: the first account, a domain's DNS proof record appearing without a reload, an inventory, its approval, a full run, assets, a finding, sign-out, then every page at desktop and narrow widths in light and dark, failing on a script error, a failed request, a content-security-policy violation, or sideways scrolling. Needs Docker; it builds a test-only image from the official Playwright image (`tests/browser/`), which joins only the brain's internal network. Set `MOMUS_BROWSER_SHOTS` to a folder outside the repository to save a screenshot of each page. |
 | AWS example | see "Checks" in [the AWS example](deploy/aws/README.md) | Static checks of the CloudFormation template, offline. |
 | Google Cloud example | `deploy/gcp/test_momus_host.sh` | Static checks of the script; a stand-in `gcloud` must record no call. |
 | Documentation | `python3 -B -m unittest discover -s tests/docs` | Every link, path, command, variable, and test name in the documentation exists; `docs/configuration.md` and `.env.example` name exactly the settings the code reads. |
+| Bandit | `tests/security/run_bandit.sh` | Static analysis of every Python file, in a throwaway container with no network. Accepted lines carry `# nosec BXXX -- reason` ([security checks](docs/security-checks.md)). |
+| CodeQL | `tests/security/run_codeql.sh` | CodeQL's `security-extended` queries on the Python and JavaScript code, with the pinned bundle (downloaded once, about 700 MB, to `~/.cache/momus-codeql`), no network while it runs. |
+| shellcheck | `tests/security/run_shellcheck.sh` | Every shell script, found by name and by its first line. |
+| hadolint | `tests/security/run_hadolint.sh` | Every Dockerfile, with `.hadolint.yaml`. |
+| actionlint | `tests/security/run_actionlint.sh` | The workflow files. |
+| ZAP baseline | `tests/security/run_zap.sh` | A passive ZAP scan of the lab brain, signed out and signed in, from a container on the brain's internal network only. Run it on its own. |
+| pip-audit | `tests/security/run_pip_audit.sh` | The pinned Python requirements against PyPI's advisories (uses the network). |
+| Image scan | `tests/security/run_image_scan.sh` | Grype on the brain, seeder, and scanner images, with the policy in [security checks](docs/security-checks.md) (uses the network for its database). |
 
 Every suite prints a summary line (`Ran N tests ... OK`, `N passed`, or `SUMMARY: N passed, 0 failed`). A change is ready when all of them pass and the tree holds no `__pycache__`, `.pyc`, or `.pytest_cache`.
 
 ## Rules a change must keep
 
-- **The one rule.** Only the scanner sends scan probes to targets, and only the brain talks to a model provider. The optional seeder sends its own DNS traffic (API calls and zone transfers) to the DNS servers its operator configures, and nothing else. The scanner and the brain share no network; they exchange files only. Do not add a network path between them.
+- **The one rule.** Only the scanner sends scan probes to targets. The brain has two optional outbound connections, both off by default: the analyst's model provider and NVD for vulnerability lookups. The optional seeder sends its own DNS traffic (API calls and zone transfers) to the DNS servers its operator configures, and nothing else. The scanner and the brain share no network; they exchange files only. Do not add a network path between them.
 - **The scanner uses the Python standard library only.** Its pipeline runs on the host for its unit tests, and its image installs no Python package. Shell scripts call tools that Kali's packages install.
 - **No new dependency without discussion.** Open an issue first. The brain's and the seeder's packages are pinned with hashes (`brain/requirements.txt`, `seeder/requirements.txt`) and installed with `--require-hashes`; a new one needs its whole dependency tree pinned the same way, and an entry in [THIRD-PARTY-TOOLS.md](THIRD-PARTY-TOOLS.md) with its license read from the package itself.
 - **Every Python call passes `-B`,** so no bytecode cache is written into the tree: `python3 -B ...` in scripts, Dockerfiles, Compose files, and documentation alike.
@@ -54,7 +63,7 @@ Every suite prints a summary line (`Ran N tests ... OK`, `N passed`, or `SUMMARY
 
 ## Updating Python packages
 
-Dependabot updates the GitHub Actions and the base images (`.github/dependabot.yml`), not the Python packages. The requirements files are kept by hand, because the images install them with `--require-hashes --no-deps` and Dependabot changes one file and one package at a time without re-checking the whole set. To update a package:
+Dependabot updates the GitHub Actions and the base images (`.github/dependabot.yml`), not the Python packages. The requirements files are kept by hand, because the images install them with `--require-hashes --no-deps` and Dependabot changes one file and one package at a time without re-checking the whole set. `tests/security/run_pip_audit.sh` checks the pins for known vulnerabilities instead ([security checks](docs/security-checks.md)). To update a package:
 
 1. Choose the new exact version, and pin every package it requires, directly or through another package, exactly as well. With `--no-deps`, pip installs only what the file lists and checks nothing else.
 2. Give each pin the hashes the file header names: the CPython 3.13 Linux wheels for amd64 (x86_64) and arm64 (aarch64) from PyPI, or the single `py3-none-any` wheel. Keep the comment line above each pin that says why it is there.

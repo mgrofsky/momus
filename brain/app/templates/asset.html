@@ -2,31 +2,45 @@
 {% from "_pager.html" import pager %}
 {% block title %}Host{% endblock %}
 {% block body %}
-<p><a href="/assets">Assets</a></p>
+<p class="back"><a href="/assets">Assets</a></p>
 <h1><code>{{ host }}</code></h1>
 {% set a = d.asset %}
+{% set pr = d.profile or {} %}
 <dl class="facts">
   <dt>Class</dt><dd>{{ a.class or "-" }}{% if a.reason %} ({{ a.reason }}){% endif %}</dd>
-  <dt>Addresses</dt><dd>{% for ip in a.ips %}<code>{{ ip }}</code> {% endfor %}</dd>
-  <dt>CNAMEs</dt><dd>{% for x in a.cnames %}<code>{{ x }}</code> {% endfor %}</dd>
+  <dt>Addresses</dt><dd>{% for ip in a.ips %}<code>{{ ip }}</code> {% else %}-{% endfor %}</dd>
+  <dt>CNAMEs</dt><dd>{% for x in a.cnames %}<code>{{ x }}</code> {% else %}-{% endfor %}</dd>
   <dt>Page title</dt><dd>{{ a.title or "-" }}</dd>
   <dt>Server</dt><dd>{{ a.server or "-" }}</dd>
+  <dt>Web server</dt><dd>{{ pr.web_server or "-" }}</dd>
+  <dt>Hosting</dt><dd>{{ pr.hosting or "-" }}{% if pr.cdn %} · {{ pr.cdn }}{% endif %}</dd>
   <dt>WAF</dt><dd>{{ a.waf or "-" }}</dd>
   <dt>Technology</dt><dd>{{ a.tech|join(", ") or "-" }}</dd>
+  <dt>Certificate</dt><dd>{{ pr.cert_issuer or "-" }}{% if a.cert_expiry %}, expires <span class="nowrap">{{ a.cert_expiry|t }}</span>{% endif %}</dd>
+  <dt>Ports</dt><dd>{% for p in d.ports %}{{ p.port }}/{{ p.proto }} {% else %}-{% endfor %}</dd>
   <dt>From run</dt><dd><code>{{ d.run_id }}</code></dd>
 </dl>
-{% if d.profile %}<h2>Hosting</h2><dl class="facts">
-{% for k in ["hosting","asn","as_name","cdn","waf","load_balancer","os","web_server","language","framework","cms","tls_min","tls_max","cert_issuer","cert_expiry","eol_count"] %}<dt>{{ k|replace("_"," ") }}</dt><dd>{{ d.profile[k]|n }}</dd>{% endfor %}
-</dl>{% endif %}
-{% macro table(rows, cols) %}{% if rows %}<div class="scroll"><table><thead><tr>{% for c in cols %}<th>{{ c|replace("_"," ") }}</th>{% endfor %}</tr></thead><tbody>
-{% for r in rows %}<tr>{% for c in cols %}<td>{{ r[c]|n }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>{% else %}<p class="note">None recorded.</p>{% endif %}{% endmacro %}
+{% set times = ("not_after",) %}
+{% set labels = {"asn": "ASN", "as_name": "AS name", "cdn": "CDN", "waf": "WAF", "os": "OS", "cms": "CMS", "tls_min": "TLS min",
+  "tls_max": "TLS max", "cert_issuer": "Certificate issuer", "cert_expiry": "Certificate expiry", "eol_count": "EOL count",
+  "eol": "EOL", "eol_date": "EOL date", "rtype": "Type", "ttl": "TTL", "url": "URL", "final_url": "Final URL", "ip": "Address",
+  "proto": "Protocol", "sig_alg": "Signature algorithm"} %}
+{# A detail page holds the full value: the long columns (`wide`) wrap inside their cell; the others are short values
+   and identifiers, which stay on one line. #}
+{% macro table(rows, cols, wide=()) %}{% if rows %}<div class="scroll"><table><thead><tr>{% for c in cols %}<th>{{ labels.get(c, c|replace("_"," ")|capitalize) }}</th>{% endfor %}</tr></thead><tbody>
+{% for r in rows %}<tr>{% for c in cols %}<td class="{{ 'wrap' if c in wide else 'nowrap' }}">{% if c in times and r[c] %}{{ r[c]|t }}{% else %}{{ r[c]|n }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>{% else %}<p class="note">None recorded.</p>{% endif %}{% endmacro %}
+{% set detail = true %}
 <h2>Findings</h2>
-{% if d.findings %}<div class="scroll"><table><thead><tr><th>Band</th><th>Score</th><th>Finding</th><th>Host</th><th>Source</th><th>Status</th><th>Verdict</th></tr></thead><tbody>
+{% if d.findings %}<div class="scroll"><table><thead><tr><th>Band</th><th class="num">Score</th><th>Finding</th><th>Host</th><th>Source</th><th>Status</th><th>Verdict</th></tr></thead><tbody>
 {% for r in d.findings %}{% include "_finding_row.html" %}{% endfor %}</tbody></table></div>{% else %}<p class="note">None.</p>{% endif %}
+{% if d.profile %}<h2>Profile</h2><dl class="facts">
+{# hosting, CDN, WAF, web server and certificate are in the grid at the top; each fact is shown once #}
+{% for k in ["asn","as_name","load_balancer","os","language","framework","cms","tls_min","tls_max","eol_count"] %}<dt>{{ labels.get(k, k|replace("_"," ")|capitalize) }}</dt><dd>{{ d.profile[k]|n }}</dd>{% endfor %}
+</dl>{% endif %}
 <h2>Components</h2>{{ table(d.components, ["category","name","version","source","eol","eol_date"]) }}
-<h2>Certificates</h2>{{ table(d.certificates, ["port","subject","issuer","key_type","key_bits","sig_alg","not_after","days_left","self_signed"]) }}{{ pager("cert_page", d.certificates_page, d.certificates_more) }}
-<h2>TLS</h2>{{ table(d.tls, ["port","protocols","legacy","preferred_cipher","weak_ciphers"]) }}{{ pager("tls_page", d.tls_page, d.tls_more) }}
-<h2>Ports</h2>{{ table(d.ports, ["ip","port","proto","service","product","risky"]) }}
-<h2>Web endpoints</h2>{{ table(d.endpoints, ["url","status","final_url","title","server","content_type","emails"]) }}
-<h2>DNS records</h2>{{ table(d.dns, ["rtype","name","value","ttl"]) }}
+<h2>Certificates</h2>{{ table(d.certificates, ["port","subject","issuer","key_type","key_bits","sig_alg","not_after","days_left","self_signed"], ("subject","issuer","sig_alg")) }}{{ pager("cert_page", d.certificates_page, d.certificates_more) }}
+<h2>TLS</h2>{{ table(d.tls, ["port","protocols","legacy","preferred_cipher","weak_ciphers"], ("protocols","preferred_cipher","weak_ciphers")) }}{{ pager("tls_page", d.tls_page, d.tls_more) }}
+<h2>Ports</h2>{{ table(d.ports, ["ip","port","proto","service","product","risky"], ("product",)) }}
+<h2>Web endpoints</h2>{{ table(d.endpoints, ["url","status","final_url","title","server","content_type","emails"], ("url","final_url","title","server","content_type","emails")) }}
+<h2>DNS records</h2>{{ table(d.dns, ["rtype","name","value","ttl"], ("value",)) }}
 {% endblock %}

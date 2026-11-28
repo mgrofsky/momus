@@ -1,0 +1,153 @@
+"""The live run view on a job's page: the lanes of the job's status file progress object (validated by
+published.clean_progress before it gets here), with a fixed label, state word, figure, and tool name per key. Every
+text on the view comes from the tables below, from numbers, or from the brain's own scope; nothing from the scanner is
+shown as text except through these fixed lookups."""
+import datetime as dt
+
+LABELS = {
+    "scope": "Write the scope",
+    "dns-proof": "Check the DNS proof",
+    "recheck-targets": "Pick the hosts to recheck",
+    "recon:0-preflight": "Check scope, DNS proof, approval",
+    "recon:1-enumerate": "Find host names",
+    "recon:2-resolve": "Resolve names",
+    "recon:3-probe": "Probe web servers",
+    "recon:4-classify": "Classify hosts",
+    "recon:5-fingerprint": "Fingerprint web apps",
+    "recon:6-portscan": "Port scan",
+    "recon:7-tls": "Check TLS",
+    "recon:8-nuclei": "Run template checks",
+    "recon:9-manifest": "Write the run manifest",
+    "ingest": "Store the results",
+    "snapshot": "Publish the snapshot",
+    "report": "Build the report",
+    "publish-report": "Publish the report",
+    "version-watch": "Read versions",
+    "retention": "Remove old data",
+    "update-templates": "Download templates",
+}
+
+# the motion each lane's figure acts out while the lane runs (live.js): look, listen, knock, read (a certificate), check (a list)
+FIGURES = {
+    "scope": "check", "dns-proof": "look", "recheck-targets": "check", "recon:0-preflight": "look",
+    "recon:1-enumerate": "look", "recon:2-resolve": "look", "recon:3-probe": "listen", "recon:4-classify": "check",
+    "recon:5-fingerprint": "listen", "recon:6-portscan": "knock", "recon:7-tls": "read", "recon:8-nuclei": "check",
+    "recon:9-manifest": "check", "ingest": "check", "snapshot": "check", "report": "check", "publish-report": "check",
+    "version-watch": "listen", "retention": "check", "update-templates": "check",
+}
+
+SKIP_TEXT = {
+    "inventory": "an inventory runs no active checks",
+    "no-approval": "no approved inventory, so the job ran as an inventory",
+    "lab": "a lab job checks no DNS proof",
+    "not-run": "the job ended before this phase",
+}
+
+TOOL_NAMES = {"crtsh": "crt.sh", "hold-back": "hold-back check", "classify": "classifier", "enrich": "enrichment",
+              "seed": "seed list"}
+
+LIVE_STATES = ("written", "queued", "running")      # the job is not final: the view refreshes itself
+
+
+def _time(v):
+    try:
+        t = dt.datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else None
+
+
+def duration(start, end, now):
+    """'45 s', '3 min 05 s', '2 h 07 min', or None when the start is unknown or after the end."""
+    a, b = _time(start), (_time(end) if end else now)
+    if a is None or b is None or b < a:
+        return None
+    s = int((b - a).total_seconds())
+    if s < 60:
+        return f"{s} s"
+    if s < 3600:
+        return f"{s // 60} min {s % 60:02d} s"
+    return f"{s // 3600} h {s % 3600 // 60:02d} min"
+
+
+def counts_text(lane):
+    """The lane's counters in words. The host counters are taken when the phase ends, so a running lane shows only the
+    counters that move while it runs (port-scan bursts, template passes)."""
+    c = lane.get("counts") or {}
+    out = []
+    if lane["state"] != "running":
+        for k, word in (("hosts_found", "found"), ("hosts_resolved", "resolved"), ("hosts_answering", "answering")):
+            if k in c:
+                out.append(f"{c[k]} host{'' if c[k] == 1 else 's'} {word}")
+    for done, total, word in (("bursts_done", "bursts_total", "burst"), ("passes_done", "passes_total", "pass")):
+        if total in c and c[total]:
+            out.append(f"{word} {min(c.get(done, 0), c[total])} of {c[total]}")
+    return ", ".join(out) or None
+
+
+def totals_text(c):
+    """The run's counters so far, in words (zeros left out)."""
+    out = [f"{c[k]} host{'' if c[k] == 1 else 's'} {w}" for k, w in
+           (("hosts_found", "found"), ("hosts_resolved", "resolved"), ("hosts_answering", "answering")) if c.get(k)]
+    for done, total, word in (("bursts_done", "bursts_total", "burst"), ("passes_done", "passes_total", "pass")):
+        if c.get(total):
+            out.append(f"{word} {min(c.get(done, 0), c[total])} of {c[total]}")
+    return out
+
+
+def now_panel(j, lanes, current, now):
+    """The "now" panel above the lanes: which figure acts (the current lane's kind), in which pose, and one line of
+    detail (counters so far, time elapsed). Fixed values and numbers only."""
+    state = j.get("state")
+    ran = [x for x in lanes if x["state"] in ("running", "done", "failed")]
+    if state in ("written", "queued"):
+        pose, kind = "waiting", "look"
+    elif state == "running":
+        pose, kind = ("running", current["figure"]) if current else ("waiting", ran[-1]["figure"] if ran else "look")
+    else:
+        failed = next((x for x in lanes if x["state"] == "failed"), None)
+        pose = "done" if state == "done" else "failed"
+        kind = (failed or (ran[-1] if ran else None) or {"figure": "check"})["figure"]
+    parts = totals_text((j.get("progress") or {}).get("counts") or {})
+    took = duration(j.get("started_at"), j.get("ended_at") if state not in LIVE_STATES else None, now)
+    if took and state not in ("written", "queued"):
+        parts.append(("took " if state not in LIVE_STATES else "elapsed ") + took)
+    return {"kind": kind, "pose": pose, "detail": ", ".join(parts) or "No counters yet."}
+
+
+def status_line(state, current):
+    """The sentence the page reads out: it changes only when the job state, the phase, or the tool changes."""
+    if state in ("written", "queued"):
+        return "Waiting for the scanner to start this job."
+    if state == "running":
+        if current is None:
+            return "Running, between phases."
+        tool = f", tool {current['tool']}" if current.get("tool") else ""
+        return f"Running: {current['label']}{tool}."
+    return f"This job is {state}; the lanes below are a record of what ran."
+
+
+def view(j, scope_names, now=None):
+    """The live view of job j (services.job's dict). scope_names: the brain's own scope domain names; a published domain
+    count is shown only under a name in that set, and only that name (the brain's copy) is displayed."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    prog = j.get("progress") or {}
+    lanes = []
+    for x in prog.get("phases") or []:
+        tool = x.get("tool")
+        lanes.append({
+            "key": x["key"], "label": LABELS[x["key"]], "state": x["state"], "figure": FIGURES[x["key"]],
+            "skip_text": SKIP_TEXT.get(x.get("skip") or "not-run") if x["state"] == "skipped" else None,
+            "tool": TOOL_NAMES.get(tool, tool) if tool else None,
+            "counts": counts_text(x), "started_at": x.get("started_at"),
+            "duration": duration(x.get("started_at"), x.get("ended_at"), now) if x["state"] in ("running", "done", "failed") else None,
+        })
+    state = j.get("state")
+    current = next((x for x in lanes if x["state"] == "running"), None) if state == "running" else None
+    published = prog.get("domains") or {}
+    names = {n for n in scope_names if isinstance(n, str)}
+    domains = [(n, published[n]) for n in sorted(published) if n in names]
+    return {"lanes": lanes, "status": status_line(state, current), "final": state not in LIVE_STATES,
+            "now": now_panel(j, lanes, current, now),
+            "domains": domains, "domains_unlisted": len(published) - len(domains),
+            "domains_omitted": bool(prog.get("domains_omitted"))}

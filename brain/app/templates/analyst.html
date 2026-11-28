@@ -5,10 +5,10 @@
 {% block body %}
 <h1>Analyst</h1>
 {% include "_flash.html" %}
-<p class="note">The analyst reads scan results and drafts. It cannot start a scan, change the scope, or change any score, verdict or status. The only thing it can write is a proposal, and a person decides each one. Text written by the model is shown below as plain text, labeled as the model's.</p>
+<p class="note">The analyst reads scan results and writes only proposals, which a person decides; it cannot start a scan or change the scope, a score, a verdict or a status (<a href="/docs/analyst">how it works</a>). Text written by the model is shown as plain text and labeled as the model's.</p>
 {% if d.state.problem %}
 <div class="empty" role="status"><strong>The analyst is not available.</strong> {{ d.state.problem }}
-{% if d.state.provider == "none" %}<p>To use it, set <code>MOMUS_ANALYST_PROVIDER</code> (anthropic, openai, gemini or bedrock), <code>MOMUS_ANALYST_MODEL</code> and a key (<code>MOMUS_ANALYST_API_KEY</code> or <code>MOMUS_ANALYST_API_KEY_FILE</code>; Bedrock: <code>MOMUS_ANALYST_REGION</code>, key optional), restart the brain, and confirm on the <a href="/settings#analyst">Settings page</a> what will be sent. See <a href="/docs/analyst">the analyst's documentation</a>.</p>{% endif %}
+{% if d.state.provider == "none" %}<p>Set <code>MOMUS_ANALYST_PROVIDER</code>, <code>MOMUS_ANALYST_MODEL</code> and a key (<code>MOMUS_ANALYST_API_KEY</code> or <code>MOMUS_ANALYST_API_KEY_FILE</code>), restart the brain, and confirm on the <a href="/settings#analyst">Settings page</a> what will be sent (<a href="/docs/analyst">details</a>).</p>{% endif %}
 </div>
 {% else %}
 <p class="note">Provider: {{ d.state.provider_label }}, model <code>{{ d.state.model or "-" }}</code>{% if d.state.metadata_only %}; metadata-only mode is on{% endif %}.</p>
@@ -18,11 +18,11 @@
 <section class="analyst-section">
 <h2>Run brief</h2>
 {% if not d.state.problem %}
-<form method="post" action="/analyst/brief" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Write a brief now</button></form>
+<form method="post" action="/analyst/brief"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Write a brief now</button></form>
 {% endif %}
 {% set b = d.brief %}
 {% if b %}
-<p class="note">From analyst run <a href="/analyst/runs/{{ b.id }}">{{ b.id }}</a>, {{ b.finished_at|t }}, snapshot of scan run <code>{{ b.scan_run_id or "-" }}</code>.</p>
+<p class="note">From analyst run <a href="/analyst/runs/{{ b.id }}">{{ b.id }}</a>, <span class="nowrap">{{ b.finished_at|t }}</span>, snapshot of scan run <code>{{ b.scan_run_id or "-" }}</code>.</p>
 {% if b.facts %}
 <h3>What changed (computed by the application from the snapshot)</h3>
 <p>Latest scored run <code>{{ b.facts.run_id or "-" }}</code>{% if b.facts.previous_run_id %}, compared with <code>{{ b.facts.previous_run_id }}</code>{% endif %}:
@@ -47,27 +47,27 @@ Open now: {% for band, n in b.facts.bands.items() %}{{ band }} {{ n }}{% if not 
 
 <section class="analyst-section">
 <h2>Proposals waiting for a decision</h2>
-<p class="note">Each proposal has its own page with the finding's stored evidence. There is no accept-all.</p>
+<p class="note">Each proposal is decided on its own page, beside the finding's stored evidence; there is no accept-all.</p>
 {% if d.pending %}<div class="scroll"><table><thead><tr><th>Proposal</th><th>Kind</th><th>Finding</th><th>Run</th><th>Made</th><th></th></tr></thead><tbody>
-{% for p in d.pending %}<tr><td><a href="/analyst/proposals/{{ p.id }}">{{ p.id }}</a></td><td>{{ p.kind|replace("_", " ") }}</td>
-<td>{% if p.finding_key is finding_key %}<code>{{ p.finding_key }}</code>{% else %}-{% endif %}</td><td><a href="/analyst/runs/{{ p.agent_run_id }}">{{ p.agent_run_id }}</a></td>
-<td>{{ p.created_at|t }}</td><td>{% if p.instruction_warning %}<span class="tag">text addressed to an AI</span>{% endif %}</td></tr>{% endfor %}
+{% for p in d.pending %}<tr class="row-link"><td class="nowrap"><a class="row-open" href="/analyst/proposals/{{ p.id }}">{{ p.id }}</a></td><td class="nowrap">{{ p.kind|replace("_", " ") }}</td>
+<td class="clip">{% if p.finding_key is finding_key %}<code>{{ p.finding_key }}</code>{% else %}-{% endif %}</td><td class="nowrap"><a href="/analyst/runs/{{ p.agent_run_id }}">{{ p.agent_run_id }}</a></td>
+<td class="nowrap">{{ p.created_at|t }}</td><td>{% if p.instruction_warning %}<span class="tag">text addressed to an AI</span>{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<p class="note">None.</p>{% endif %}
-{% if d.decided %}<details><summary>Recently decided</summary><ul>{% for p in d.decided %}<li><a href="/analyst/proposals/{{ p.id }}">{{ p.id }}</a> {{ p.kind|replace("_", " ") }}: {{ p.status }} by {{ p.decided_by }}, {{ p.decided_at|t }}</li>{% endfor %}</ul></details>{% endif %}
+{% if d.decided %}<details><summary>Recently decided</summary><ul>{% for p in d.decided %}<li><a href="/analyst/proposals/{{ p.id }}">{{ p.id }}</a> {{ p.kind|replace("_", " ") }}: {{ p.status }} by {{ p.decided_by }}, <span class="nowrap">{{ p.decided_at|t }}</span></li>{% endfor %}</ul></details>{% endif %}
 </section>
 
 {% if not d.state.problem or d.chats %}
 <section class="analyst-section">
 <h2>Ask the analyst</h2>
 {% if not d.state.problem %}
-<form method="post" action="/analyst/chat">
+<form method="post" action="/analyst/chat" class="stack">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <label>Question <textarea name="question" rows="3" maxlength="2000" required></textarea></label>
   <button>Ask</button>
 </form>
 {% endif %}
 {% for ch in d.chats %}
-<div class="card"><p class="note">Run <a href="/analyst/runs/{{ ch.id }}">{{ ch.id }}</a>, {{ ch.started_at|t }}, asked by {{ ch.requested_by }}: {{ ch.status }}{% if ch.outcome and ch.outcome != "ok" %} ({{ ch.outcome_text }}){% endif %}</p>
+<div class="card"><p class="note">Run <a href="/analyst/runs/{{ ch.id }}">{{ ch.id }}</a>, <span class="nowrap">{{ ch.started_at|t }}</span>, asked by {{ ch.requested_by }}: {{ ch.status }}{% if ch.outcome and ch.outcome != "ok" %} ({{ ch.outcome_text }}){% endif %}</p>
 <p><strong>Question:</strong></p><div class="pre">{{ ch.question }}</div>
 {% if ch.result %}<p><strong>Answer (written by the model):</strong></p><div class="pre">{{ ch.result.answer }}</div>
 <p class="note">References: {{ refs(ch.result.references) or "none" }}. Tools called: {{ ch.tools|join(", ") or "none" }}.</p>{% endif %}
@@ -78,10 +78,10 @@ Open now: {% for band, n in b.facts.bands.items() %}{{ band }} {{ n }}{% if not 
 
 <section class="analyst-section">
 <h2>Analyst runs</h2>
-{% if d.runs %}<div class="scroll"><table><thead><tr><th>Run</th><th>Kind</th><th>Trigger</th><th>By</th><th>Status</th><th>Steps</th><th>Tokens in / out</th><th>Started</th></tr></thead><tbody>
-{% for r in d.runs %}<tr><td><a href="/analyst/runs/{{ r.id }}">{{ r.id }}</a></td><td>{{ r.kind }}</td><td>{{ r.trigger }}</td><td>{{ r.requested_by or "-" }}</td>
+{% if d.runs %}<div class="scroll"><table><thead><tr><th>Run</th><th>Kind</th><th>Trigger</th><th>By</th><th>Status</th><th class="num">Steps</th><th class="num">Tokens in / out</th><th>Started</th></tr></thead><tbody>
+{% for r in d.runs %}<tr class="row-link"><td class="nowrap"><a class="row-open" href="/analyst/runs/{{ r.id }}">{{ r.id }}</a></td><td class="nowrap">{{ r.kind }}</td><td class="nowrap">{{ r.trigger }}</td><td class="clip">{{ r.requested_by or "-" }}</td>
 <td><span class="state s-{{ 'done' if r.status == 'done' else 'running' if r.status == 'running' else 'failed' }}">{{ r.status }}</span>{% if r.outcome and r.outcome != "ok" %}: {{ r.outcome }}{% endif %}</td>
-<td>{{ r.steps }}</td><td>{{ r.tokens_in }} / {{ r.tokens_out }}</td><td>{{ r.started_at|t }}</td></tr>{% endfor %}
+<td class="num">{{ r.steps }}</td><td class="num nowrap">{{ r.tokens_in }} / {{ r.tokens_out }}</td><td class="nowrap">{{ r.started_at|t }}</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<p class="note">No runs yet.</p>{% endif %}
 {{ pager("runs_page", d.runs_page, d.runs_more) }}
 </section>

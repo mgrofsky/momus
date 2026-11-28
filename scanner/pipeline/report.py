@@ -161,7 +161,7 @@ def main():
                      " LEFT JOIN finding_triage t ON t.run_id=o.run_id AND t.finding_key=o.finding_key") if has_triage else
                     (", NULL triage_summary, NULL triage_fix, NULL triage_items, NULL triage_secrets", ""))
     findings = q(db, f"""SELECT f.*, o.asset_class,o.matched,o.description,o.remediation,o.reference,o.tags,o.cvss,o.epss,o.kev,o.impact,o.likelihood,o.score,o.band,o.sla_days,o.state,{vcols}{tcols}
-                        FROM finding_observations o JOIN findings f ON f.finding_key=o.finding_key{tjoin} WHERE o.run_id=? ORDER BY o.score DESC, o.impact DESC, f.hostname""", a.run_id)
+                        FROM finding_observations o JOIN findings f ON f.finding_key=o.finding_key{tjoin} WHERE o.run_id=? ORDER BY o.score DESC, o.impact DESC, f.hostname""", a.run_id)  # nosec B608 -- the added fragments are fixed text chosen by a feature check; run_id is bound
     fixed = q(db, "SELECT * FROM findings WHERE status='fixed' AND fixed_run=? ORDER BY hostname", a.run_id)
     assets = q(db, "SELECT * FROM asset_observations WHERE run_id=? ORDER BY apex, class, hostname", a.run_id)
     profiles = {r["hostname"]: r for r in q(db, "SELECT * FROM asset_profiles WHERE run_id=?", a.run_id)}
@@ -585,7 +585,7 @@ details summary{{cursor:pointer}}details p{{margin:6px 0}}.apex{{margin:10px 0;p
  filt('assets',[['aclass','class'],['aapex','apex']],'aq',null);
  filt('rollup',[['rcat','cat'],['reol','eol']],'rq','rcount');
 }})();
-</script></body></html>"""
+</script></body></html>"""  # nosec B608 -- an HTML page template, not SQL; the heuristic matched its text
     os.makedirs(os.path.join(a.root, "reports"), exist_ok=True)
     out = os.path.join(a.root, "reports", f"{a.run_id}.html")
     with open(out, "w") as fh:
