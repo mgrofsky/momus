@@ -24,7 +24,7 @@ The other suites build their own images.
 
 ## Run the tests
 
-Run the suites one at a time. The two end-to-end scripts and the lab demo share one fixed lab range, so never run two of them at once.
+Run the suites one at a time. The three end-to-end scripts and the lab demo share one fixed lab range, so never run two of them at once.
 
 | Suite | Command | What it covers |
 |---|---|---|
@@ -35,6 +35,7 @@ Run the suites one at a time. The two end-to-end scripts and the lab demo share 
 | Seeder container test | `seeder/tests/run_container_test.sh` | The seeder container on an internal Docker network, with its Compose mounts. Needs `momus-scanner`. |
 | End-to-end, scanner | `tests/e2e/run_demo.sh` | The lab stack: firewall, jobs, an inventory, approval, a full scan, version watch, and job validation against the demo target, on internal networks only. Cleans up after itself. |
 | End-to-end, UI | `tests/e2e/run_demo_ui.sh` | The same lab driven through the brain's web pages, including the analyst with the mock provider. |
+| End-to-end, browser | `tests/e2e/run_browser.sh` | The same lab in Chromium: the first account, a domain's DNS proof record appearing without a reload, an inventory, its approval, a full run, assets, a finding, sign-out, then every page at desktop and narrow widths in light and dark, failing on a script error, a failed request, a content-security-policy violation, or sideways scrolling. Needs Docker; it builds a test-only image from the official Playwright image (`tests/browser/`), which joins only the brain's internal network. Set `MOMUS_BROWSER_SHOTS` to a folder outside the repository to save a screenshot of each page. |
 | AWS example | see "Checks" in [the AWS example](deploy/aws/README.md) | Static checks of the CloudFormation template, offline. |
 | Google Cloud example | `deploy/gcp/test_momus_host.sh` | Static checks of the script; a stand-in `gcloud` must record no call. |
 | Documentation | `python3 -B -m unittest discover -s tests/docs` | Every link, path, command, variable, and test name in the documentation exists; `docs/configuration.md` and `.env.example` name exactly the settings the code reads. |

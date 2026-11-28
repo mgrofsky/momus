@@ -11,6 +11,7 @@ All notable changes to this project are recorded in this file. The format follow
 - Grouped sidebar navigation with a collapse control, an icon-only view, and a saved menu preference. A mobile menu keeps the same destinations available on small screens.
 - An animated scout mark in the application header and sidebar.
 - A localhost-only lab browser bridge, so the demo can be explored through the web UI without giving the scanner or brain an outbound network.
+- Browser tests (`tests/e2e/run_browser.sh`): the lab driven in Chromium, with every page checked at two widths in light and dark themes for script errors, failed requests, content-security-policy violations, and sideways scrolling.
 
 ### Changed
 

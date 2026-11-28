@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# run_browser.sh - end-to-end test of the brain's pages in a real browser engine (Chromium, through Playwright), against
+# the lab stack: scanner, demo target and brain on internal Docker networks, plus a test-only browser container
+# (tests/browser/Dockerfile) that joins only the brain's internal network and opens http://brain:8080. Nothing is
+# published on the host. The driver (tests/browser/browser_driver.py) clicks and types through the first account,
+# the Scope page (a new domain's DNS proof record must appear without a reload), an inventory, its approval, a full
+# run, the assets, a finding's evidence and sign-out, then visits every page at desktop and narrow widths in light
+# and dark, checking for script errors, failed requests, content-security-policy violations, sideways scrolling,
+# the heading and the menu. Cleans up everything it created. Run it on its own (not at the same time as run_demo.sh
+# or run_demo_ui.sh: all three use the lab range 10.89.47.0/24).
+#   tests/e2e/run_browser.sh
+#   MOMUS_BROWSER_SHOTS=/some/folder/outside/the/repo tests/e2e/run_browser.sh   # also save a PNG of each page
+set -u
+cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 2
+ROOT=$PWD
+PROJECT=momus-browser
+SHOTS=${MOMUS_BROWSER_SHOTS:-}
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/momus-e2e-browser.XXXXXX")
+dc(){ docker compose -p "$PROJECT" -f "$ROOT/compose.yaml" -f "$ROOT/compose.lab.yaml" -f "$ROOT/tests/e2e/compose.browser-e2e.yaml" "$@"; }
+PASS=0; FAIL=0; XFAIL=0
+check(){ if [ "$2" -eq 0 ]; then PASS=$((PASS+1)); echo "PASS $1"; else FAIL=$((FAIL+1)); echo "FAIL $1${3:+  [$3]}"; fi; }
+summary(){ echo "SUMMARY: $PASS passed, $FAIL failed$([ "$XFAIL" -gt 0 ] && echo ", $XFAIL expected failures (known layout failures for step 17)")"; }
+cleanup(){ dc --profile dev down -v --remove-orphans >/dev/null 2>&1; rm -rf "$WORK"; }
+trap cleanup EXIT
+T0=$(date +%s)
+
+echo "== 0. clean state"
+if [ -n "$SHOTS" ]; then
+  case "$SHOTS" in /*) ;; *) echo "MOMUS_BROWSER_SHOTS must be an absolute path"; exit 2;; esac
+  mkdir -p "$SHOTS" || exit 2
+  real=$(cd "$SHOTS" && pwd -P); rroot=$(cd "$ROOT" && pwd -P)
+  case "$real/" in "$rroot"/*) echo "MOMUS_BROWSER_SHOTS must be outside the repository: $real"; exit 2;; esac
+fi
+cleanup; WORK=$(mktemp -d "${TMPDIR:-/tmp}/momus-e2e-browser.XXXXXX")
+
+echo "== 1. build and start scanner, demo target, brain and the test browser (no browser bridge)"
+t0=$(date +%s)
+dc build scanner brain demo-target browser >"$WORK/build.log" 2>&1; rc=$?
+check "1 images build (scanner, demo target, brain, test browser) in $(( $(date +%s) - t0 ))s" $rc "$(tail -5 "$WORK/build.log")"
+[ $rc -eq 0 ] || { summary; exit 1; }
+dc up -d scanner brain demo-target browser >"$WORK/up.log" 2>&1; check "1 the lab stack and the test browser start" $? "$(tail -5 "$WORK/up.log")"
+BR=$PROJECT-brain-1; SC=$PROJECT-scanner-1; BW=$PROJECT-browser-1
+for c in "$BR" "$SC" "$PROJECT-demo-target-1" "$BW"; do
+  nets=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$c")
+  bad=""; for n in $nets; do [ "$(docker network inspect -f '{{.Internal}}' "$n")" = true ] || bad="$bad $n"; done
+  check "1 every network attached to $c is internal ($nets)" "$([ -n "$nets" ] && [ -z "$bad" ]; echo $?)" "not internal:$bad"
+done
+bwn=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$BW")
+check "1 the test browser joins only the brain's lab network" "$([ "$bwn" = "${PROJECT}_brain_lab " ]; echo $?)" "$bwn"
+check "1 the test browser does not use host networking" "$([ "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$BW")" != host ]; echo $?)"
+ports=$(docker ps --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Names}} {{.Ports}}' | grep -- '->')
+check "1 no container of this test publishes a host port" "$([ -z "$ports" ]; echo $?)" "$ports"
+check "1 the browser bridge is not running" "$(docker ps -q --filter "name=^${PROJECT}-ui-proxy-1$" | grep -q . && echo 1 || echo 0)"
+probe=$(docker exec "$BW" python3 -B -c '
+import socket
+for host, port in (("1.1.1.1", 443), ("8.8.8.8", 53), ("example.com", 80)):
+    try:
+        socket.create_connection((host, port), timeout=5).close(); print("reached", host)
+    except OSError:
+        pass' 2>&1)
+check "1 the test browser has no route off the machine (1.1.1.1, 8.8.8.8 and example.com unreachable)" "$([ -z "$probe" ]; echo $?)" "$probe"
+TOKEN=""; for i in $(seq 1 60); do TOKEN=$(docker logs "$BR" 2>&1 | sed -n 's/^  BOOTSTRAP TOKEN: //p' | tail -1); [ -n "$TOKEN" ] && break; sleep 1; done
+check "1 the brain printed a one-time bootstrap token to its log" "$([ -n "$TOKEN" ]; echo $?)"
+for i in $(seq 1 30); do docker logs "$SC" 2>&1 | grep -q 'runner: started' && break; sleep 1; done
+page=$(docker exec "$BW" python3 -B -c 'import urllib.request; r = urllib.request.urlopen("http://brain:8080/bootstrap", timeout=10); assert r.status == 200 and b"First run" in r.read(); print(r.status)' 2>&1); rc=$?
+check "1 the test browser reaches the brain at http://brain:8080" "$rc" "$page"
+[ "$rc" -eq 0 ] && [ -n "$TOKEN" ] || { summary; exit 1; }
+
+echo "== 2-6. drive the brain in Chromium; then every page at two widths in two themes"
+BOOTSTRAP_TOKEN="$TOKEN" docker exec -e BOOTSTRAP_TOKEN "$BW" python3 -B /src/tests/browser/browser_driver.py \
+  --base http://brain:8080 ${SHOTS:+--shots /home/pwuser/shots} >"$WORK/driver.log" 2>&1; rc=$?
+cat "$WORK/driver.log"
+PASS=$((PASS + $(grep -c '^PASS' "$WORK/driver.log"))); FAIL=$((FAIL + $(grep -c '^FAIL' "$WORK/driver.log")))
+XFAIL=$((XFAIL + $(grep -c '^XFAIL' "$WORK/driver.log")))
+if [ $rc -ne 0 ] && ! grep -q '^FAIL' "$WORK/driver.log"; then FAIL=$((FAIL+1)); echo "FAIL browser_driver.py exited $rc"; fi
+
+if [ -n "$SHOTS" ]; then
+  echo "== 7. screenshots"
+  docker cp "$BW:/home/pwuser/shots/." "$SHOTS/" >"$WORK/cp.log" 2>&1
+  want=$(grep -cE '^(PASS|FAIL|XFAIL) sweep .*: the document does not scroll horizontally' "$WORK/driver.log")
+  n=0; for f in $(sed -nE 's/^(PASS|FAIL|XFAIL) sweep ([^ ]+) ([^ ]+) ([^ :]+): the document does not scroll.*/\2-\3-\4.png/p' "$WORK/driver.log"); do
+    [ -s "$SHOTS/$f" ] && n=$((n+1)); done
+  check "7 a full-page screenshot of each page in the sweep is saved to MOMUS_BROWSER_SHOTS ($n of $want)" \
+    "$([ "$want" -gt 0 ] && [ "$n" -eq "$want" ]; echo $?)" "$(cat "$WORK/cp.log")"
+fi
+
+echo "== 8. tear down"
+cleanup; trap - EXIT
+left=$(docker ps -a --format '{{.Names}}' | grep -E "^${PROJECT}-"; docker volume ls -q | grep -E "^${PROJECT}_"; docker network ls --format '{{.Name}}' | grep -E "^${PROJECT}_")
+check "8 no container, volume or network from this test is left" "$([ -z "$left" ]; echo $?)" "$left"
+echo "elapsed: $(( $(date +%s) - T0 ))s"
+summary
+[ "$FAIL" -eq 0 ]

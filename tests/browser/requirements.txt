@@ -1,0 +1,9 @@
+# Test-only: the Playwright Python package for tests/browser/Dockerfile, and greenlet, the one package it requires.
+# Installed with --require-hashes and --only-binary=:all:; hashes are the Linux x86_64 and aarch64 wheels from PyPI.
+# The version must match the Playwright image tag in the Dockerfile (the browsers in the image are built for it).
+playwright==1.65.2 \
+    --hash=sha256:58932d35f56767ab7ebcdd3d4a733bfb3e62a1a5bc43c08e28b9fa9b3e61cf33 \
+    --hash=sha256:dd3e54b6a926fc6510f272797eec0707dc34ae04d564e74a7056c4a813e53270
+greenlet==3.5.6 \
+    --hash=sha256:975736b002ed080d124cf81a79cb7e05cb26d6b3f5c7a7b651c0fcce70353aa1 \
+    --hash=sha256:e85880b538e59a59f55117b81f208a6660ad5ac328aad9305f812d9b8bc67a0f

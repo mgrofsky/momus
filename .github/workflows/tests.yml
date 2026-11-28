@@ -3,7 +3,9 @@
 #
 # What it runs, the same commands CONTRIBUTING.md lists: the scanner unit tests, the documentation checks, the brain
 # tests, the seeder unit tests, the scanner shim test, the AWS template checks, the Google Cloud script checks, and the
-# two end-to-end scripts (each in its own job, so each has its own machine and the fixed lab range is never shared).
+# three end-to-end scripts (each in its own job, so each has its own machine and the fixed lab range is never shared).
+# The browser test builds a test-only image from the official Playwright image, pinned by digest, and runs Chromium in
+# a container on the lab brain's internal network only.
 # Left out: seeder/tests/run_container_test.sh. It bind-mounts a temporary folder owned by the runner's user into a
 # container that runs as another user, so whether the container can read it depends on the runner's file permissions.
 # Run it locally (CONTRIBUTING.md). It needs Docker and the scanner image, which the "checks" job builds; to add it,
@@ -78,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [tests/e2e/run_demo.sh, tests/e2e/run_demo_ui.sh]
+        script: [tests/e2e/run_demo.sh, tests/e2e/run_demo_ui.sh, tests/e2e/run_browser.sh]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

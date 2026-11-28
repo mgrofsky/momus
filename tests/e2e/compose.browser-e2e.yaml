@@ -1,0 +1,23 @@
+# Used only by tests/e2e/run_browser.sh, on top of compose.yaml and compose.lab.yaml. Adds a test-only browser
+# container that joins only the lab brain's internal network and opens http://brain:8080 (an origin the lab already
+# allows), so nothing is published on the host. The browser bridge is not started by that script, and its host port
+# is removed here in case it ever is. Never part of an ordinary lab run.
+services:
+  ui-proxy:
+    ports: !reset []
+
+  browser:
+    build:
+      context: ./tests/browser
+    image: momus-browser-test
+    command: ["sleep", "infinity"]
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    shm_size: 512m
+    volumes:
+      - ./:/src:ro
+    networks:
+      - brain_lab
+    depends_on: [brain]
+    restart: "no"
