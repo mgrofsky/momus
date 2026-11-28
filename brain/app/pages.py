@@ -227,6 +227,13 @@ def register(app):
             raise HTTPException(404, "No such job.")
         return render(c, "job.html", nav="runs", j=d)
 
+    @app.get("/runs/{job_id}/live", response_class=HTMLResponse, include_in_schema=False)
+    def job_live(job_id: str, c: Ctx = Depends(get_ctx)):
+        d = services.job(c, job_id)          # the live lanes of the job page, for its own refresh
+        if not d:
+            raise HTTPException(404, "No such job.")
+        return render(c, "partials/job_live.html", j=d)
+
     @app.get("/runs/{run_id}/files/{name}", include_in_schema=False)
     def report_download(run_id: str = RUN, name: str = Path(..., pattern=r"^[a-z0-9][a-z0-9_.-]{1,200}$"), c: Ctx = Depends(get_ctx)):
         try:

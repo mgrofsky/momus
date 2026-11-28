@@ -221,7 +221,8 @@ check for `full` and `recheck`). A job that is rejected before it starts changes
 
 For every job file it sees, the scanner writes `status/<key>.json` in the published folder, where `<key>` is the job
 id or `invalid-<16 hex>`. The file is rewritten at every change. Schema name: `momus-status-v1`. A status never
-holds job content or text taken from a scan target.
+holds text taken from a scan target. The only job content it holds is the names of verified scope domains, as the keys
+of `progress.domains` (below); those names are already published in `scope_status.json`.
 
 | Key | Type | When present | Values |
 |---|---|---|---|
@@ -242,6 +243,7 @@ holds job content or text taken from a scan target.
 | `snapshot` | string | scan jobs that reached the snapshot step | the file name in `snapshots/` |
 | `snapshot_sha256` | string | as `snapshot` | 64 hex characters |
 | `report_files` | integer | scan jobs that published a report | the number of report files |
+| `progress` | object | queued and later, for jobs the scanner validated | the live progress of the job: [below](#the-progress-object) |
 
 All times are UTC, `YYYY-MM-DDTHH:MM:SSZ`.
 
@@ -251,9 +253,10 @@ refused, or (for `full` and `recheck`) the approval was refused; the job did not
 stopped while the job ran. The last four are final.
 
 **Rejected statuses.** A job rejected while its file was read or validated has only `schema`, `job_id`, `queued_at`,
-`state`, `reason`, `ended_at`, `phase` (`null`), and `updated_at`, plus `type` if it had been queued before. A `full`
-or `recheck` job rejected for its approval was rejected after it started, so its status also has `type`, `run_id`,
-`started_at`, `exit_codes` (`{}`), `counts` (`{}`), and `lab`.
+`state`, `reason`, `ended_at`, `phase` (`null`), and `updated_at`, plus `type` and `progress` if it had been queued
+before. A `full` or `recheck` job rejected for its approval was rejected after it started, so its status also has
+`type`, `run_id`, `started_at`, `exit_codes` (`{}`), `counts` (`{}`), `lab`, and `progress` (its `scope` lane
+`failed`, every other lane `skipped` with `not-run`).
 
 **`phase` values.** `scope`, `dns-proof` (`scope-sync`, and the first step of a `version-watch` job outside lab mode),
 `recheck-targets`, `recon`, `recon:<n>-<name>` (`n` from 1 to 8: `enumerate`, `resolve`, `probe`, `classify`,
@@ -279,6 +282,62 @@ exit code 2 or 3 is `failed` even though result files may have been published.
 A `full` or `recheck` run that reached no active phase (no valid approval, or stopped before the port scan) reports
 `domains_scanned: 0`, `domains_held_back: 0`, and as pending the scope domains that did not pass this run's DNS
 proof. A lab run checks no DNS proof, so all of its scope domains, if any, count as pending.
+
+### The `progress` object
+
+Written when the job is queued (every lane `waiting`), rewritten at every step change, and while recon runs at most every
+2 seconds when something changed. When the job ends, no lane is left `running` or `waiting`. It holds fixed keys,
+integers, times written by the runner, and the names of verified scope domains; nothing else. A status that held no
+`progress` (from an earlier scanner) is shown without lanes.
+
+| Key | Type | Values |
+|---|---|---|
+| `phases` | array of objects | one lane per phase of the job type, in order (below); at most 40 |
+| `counts` | object | the run's counters so far: keys from the counter list below, integers 0 to 10^9; `{}` before recon reports any |
+| `domains` | object | scan jobs outside lab mode: verified scope domain name to an object of `hosts_found`, `hosts_resolved`, `hosts_answering` (integers 0 to 10^9); at most 200 names and 32 KiB; absent until this run's DNS proof is done, and absent when `domains_omitted` is set |
+| `domains_omitted` | boolean | `true` when there are more than 200 verified domains or the map would take more than 32 KiB; absent otherwise |
+
+Each lane:
+
+| Key | Type | When present | Values |
+|---|---|---|---|
+| `key` | string | always | a phase key (below) |
+| `state` | string | always | `waiting`, `running`, `done`, `skipped`, `failed` |
+| `started_at` | string | once the lane ran | the start, UTC, `YYYY-MM-DDTHH:MM:SSZ` |
+| `ended_at` | string | `done` and `failed` | the end |
+| `tool` | string | `running` only, when a tool is known | `dig`, `seed`, `subfinder`, `assetfinder`, `crtsh`, `dnsrecon`, `dnsx`, `httpx`, `classify`, `whatweb`, `wafw00f`, `enrich`, `hold-back`, `nmap`, `sslscan`, `nuclei`, `curl` |
+| `counts` | object | recon lanes with a counter | `recon:1-enumerate`: `hosts_found`; `recon:2-resolve`: `hosts_resolved`; `recon:3-probe`: `hosts_answering`; `recon:6-portscan`: `bursts_done`, `bursts_total`; `recon:8-nuclei`: `passes_done`, `passes_total` |
+| `skip` | string | `skipped` only | `inventory` (an inventory job runs no active phase), `no-approval` (a `full` or `recheck` job without a valid approval ran as an inventory), `lab` (a lab job checks no DNS proof), `not-run` (the job ended before this phase) |
+
+**Phase keys by job type.** `recon:<n>-<name>` is one of `recon:0-preflight` (the scope check, this run's DNS proof
+and the approval check), `recon:1-enumerate`, `recon:2-resolve`, `recon:3-probe`, `recon:4-classify`,
+`recon:5-fingerprint`, `recon:6-portscan` (starting with the hold-back), `recon:7-tls`, `recon:8-nuclei`,
+`recon:9-manifest`.
+
+| Job type | Lanes, in order |
+|---|---|
+| `scope-sync` | `scope`, `dns-proof` |
+| `inventory`, `full` | `scope`, the ten recon lanes, `ingest`, `snapshot`, `report`, `publish-report` |
+| `recheck` | `scope`, `recheck-targets`, the ten recon lanes, `ingest`, `snapshot`, `report`, `publish-report` |
+| `version-watch` | `scope`, `dns-proof` (`skipped` with `lab` in lab mode), `version-watch` |
+| `retention` | `scope`, `retention` |
+| `update-templates` | `scope`, `update-templates` |
+
+An `inventory` job's lanes `recon:6-portscan`, `recon:7-tls` and `recon:8-nuclei` are `skipped` (`inventory`) from
+the start. A lane whose phase exited with an error is `failed`; recon goes on after a failed phase that is not
+critical (only 1, 2 and 4 stop the run), so a `done` job can hold a `failed` lane.
+
+**Counters** (`progress.counts` and lane `counts`): `hosts_found` (names that passed the scope gate after
+enumeration), `hosts_resolved` (hosts with an address that passed the address gate), `hosts_answering` (hosts that
+answered over HTTP), `bursts_done` and `bursts_total` (port-scan bursts), `passes_done` and `passes_total` (the
+template passes this run asked for; a pass with no target counts as done).
+
+**Where the values come from.** recon writes `progress.json` in its run folder (the phase number, a tool key and
+integers only). The runner copies from it only through its own fixed tuples: phase numbers 0 to 9, a tool key from
+the list above, integers clamped to 0 to 10^9 (exit codes to 0 to 255), and times between 2000 and 2100. Per-domain
+counts are made by the runner: the names are the scope's domains (from the validated job) that passed this run's DNS
+proof, and each host of the run's target lists is counted under the longest of them it lies under. No host name is
+published. The brain checks every value again against its own copy of these lists.
 
 **Fixed `reason` texts** other than the validation reasons on this page:
 
@@ -429,9 +488,30 @@ The status of a finished scope-sync job:
 
 ```json
 {"counts": {"domains": 1, "verified": 1}, "ended_at": "YYYY-MM-01T09:00:14Z", "exit_codes": {"scope_sync": 0},
- "job_id": "sync-20300101-090000-a1b2c3", "lab": false, "phase": null, "queued_at": "YYYY-MM-01T09:00:02Z",
- "run_id": null, "schema": "momus-status-v1", "started_at": "YYYY-MM-01T09:00:02Z", "state": "done",
- "type": "scope-sync", "updated_at": "YYYY-MM-01T09:00:14Z"}
+ "job_id": "sync-20300101-090000-a1b2c3", "lab": false, "phase": null,
+ "progress": {"counts": {}, "phases": [
+   {"ended_at": "YYYY-MM-01T09:00:03Z", "key": "scope", "started_at": "YYYY-MM-01T09:00:02Z", "state": "done"},
+   {"ended_at": "YYYY-MM-01T09:00:14Z", "key": "dns-proof", "started_at": "YYYY-MM-01T09:00:03Z", "state": "done"}]},
+ "queued_at": "YYYY-MM-01T09:00:02Z", "run_id": null, "schema": "momus-status-v1",
+ "started_at": "YYYY-MM-01T09:00:02Z", "state": "done", "type": "scope-sync", "updated_at": "YYYY-MM-01T09:00:14Z"}
+```
+
+The `progress` of a `full` job during its probe phase (shortened: the lanes after `recon:3-probe` are `waiting`):
+
+```json
+{"counts": {"bursts_done": 0, "bursts_total": 0, "hosts_answering": 0, "hosts_found": 41, "hosts_resolved": 30,
+            "passes_done": 0, "passes_total": 0},
+ "domains": {"example.com": {"hosts_answering": 0, "hosts_found": 30, "hosts_resolved": 22}},
+ "phases": [
+   {"ended_at": "YYYY-MM-01T09:00:03Z", "key": "scope", "started_at": "YYYY-MM-01T09:00:02Z", "state": "done"},
+   {"ended_at": "YYYY-MM-01T09:00:09Z", "key": "recon:0-preflight", "started_at": "YYYY-MM-01T09:00:03Z", "state": "done"},
+   {"counts": {"hosts_found": 41}, "ended_at": "YYYY-MM-01T09:04:40Z", "key": "recon:1-enumerate",
+    "started_at": "YYYY-MM-01T09:00:09Z", "state": "done"},
+   {"counts": {"hosts_resolved": 30}, "ended_at": "YYYY-MM-01T09:05:12Z", "key": "recon:2-resolve",
+    "started_at": "YYYY-MM-01T09:04:40Z", "state": "done"},
+   {"counts": {"hosts_answering": 0}, "key": "recon:3-probe", "started_at": "YYYY-MM-01T09:05:12Z", "state": "running",
+    "tool": "httpx"},
+   {"key": "recon:4-classify", "state": "waiting"}]}
 ```
 
 The status of a job rejected for its age:

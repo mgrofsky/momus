@@ -8,7 +8,13 @@ form of tests/e2e/ui_driver.py; exit 1 if any FAIL.
 
 Every page the test opens, in the flows and in the sweep, is watched for console errors, uncaught exceptions, failed
 or 4xx/5xx same-origin requests, and content-security-policy violations. The one request failure allowed is an
-aborted request for a live part (/runs/live, /scope/live, /analyst/live) when the page navigates away mid-poll.
+aborted request for a live part (/runs/live, /scope/live, /analyst/live, a job's /runs/<id>/live) when the page
+navigates away mid-poll.
+
+The live run view (the job page during the full run) is watched in its own tab: its lanes must change without a reload
+and end done or skipped, each lane has an aria-hidden SVG figure, the figures move (and do not with reduced motion,
+asked by the browser or by the page's "Reduce motion" button, which is kept across a reload), and with JavaScript off
+the same lanes and states are in the table.
 """
 import argparse
 import os
@@ -26,6 +32,7 @@ PASSWORD = "browser lab password 1"
 TARGETS = ("target.demo.test", "notice.demo.test")
 PROOF_DOMAIN = "proof.example.test"
 LIVE_PATHS = ("/runs/live", "/scope/live", "/analyst/live")
+JOB_LIVE_RE = re.compile(r"/runs/[a-z0-9][a-z0-9-]{0,62}[a-z0-9]/live")
 
 # The sweep: every page in the sidebar (the three /docs pages among them), one asset page, one job page, and one
 # finding page. To cover a new page, add one line. "sidebar" marks the pages that must match the sidebar's links exactly.
@@ -44,6 +51,7 @@ PAGES = [
     ("audit",              "/audit",                True),
     ("asset",              "{asset}",               False),
     ("job",                "{job}",                 False),
+    ("job-inventory",      "{inventory}",           False),     # the live view of an inventory: active lanes skipped
     ("finding",            "{finding}",             False),
     ("docs-data-flows",    "/docs/data-flows",      True),
     ("docs-version-watch", "/docs/version-watch",   True),
@@ -57,7 +65,7 @@ THEMES = ("light", "dark")
 LAYOUT_PAGES = ("assets", "scope", "runs")
 # Detail pages hold the full value: no table cell on them is clipped (long values wrap), while identifiers and dates
 # still stay on one line. List pages clip long values with an ellipsis.
-DETAIL_PAGES = ("asset", "finding", "job")
+DETAIL_PAGES = ("asset", "finding", "job", "job-inventory")
 # The documentation pages (docs/*.md rendered by the brain): type scale and contrast, the "On this page" list, and on
 # the data flows page the diagram.
 DOC_PAGES = ("docs-data-flows", "docs-version-watch", "docs-analyst")
@@ -366,7 +374,8 @@ class Watch:
         if not self.same_origin(r.url):
             return
         err = r.failure or ""
-        if "ERR_ABORTED" in err and urllib.parse.urlsplit(r.url).path in LIVE_PATHS:
+        path = urllib.parse.urlsplit(r.url).path
+        if "ERR_ABORTED" in err and (path in LIVE_PATHS or JOB_LIVE_RE.fullmatch(path)):
             return      # a live part's poll cut short by a navigation
         self.problems.append(f"request failed: {r.method} {r.url} {err}")
 
@@ -447,6 +456,151 @@ def queue_job(page, ctx, base, label):
     job = (q.get("job") or [None])[0]
     check(f"browser 3 '{label}' queued a job ({job})", job, page.url)
     return job
+
+
+LANES_JS = """() => [...document.querySelectorAll('#job-live tr.lane')].map(r =>
+  [r.cells[0].innerText.trim(), r.querySelector('.lane-state').innerText.trim()])"""
+FIGS_JS = """() => [...document.querySelectorAll('#job-live tr.lane .lane-fig, .now-fig, #job-live .lane-packets')].map(slot => {
+  const svg = slot.querySelector('svg');
+  return svg ? [svg.getAttribute('aria-hidden'), svg.getAttribute('focusable'),
+                [...svg.querySelectorAll('[transform], circle')].map(g => (g.getAttribute('transform') || '') + '@' +
+                  (g.getAttribute('cx') || '')).join('|')] : null; })"""
+# the "now" panel: [its text, rendered height of its figure (0 when absent)], and the smallest lane figure height
+PANEL_JS = """() => { const p = document.querySelector('.now-panel'); const f = document.querySelector('.now-fig svg');
+  const lanes = [...document.querySelectorAll('#job-live .lane-fig svg')].map(s => s.getBoundingClientRect().height);
+  const box = document.querySelector('.now-fig');
+  return [p ? p.innerText.trim() : '', f ? f.getBoundingClientRect().height : 0,
+          lanes.length ? Math.min(...lanes) : 0, box ? box.getBoundingClientRect().height : -1]; }"""
+
+
+def still_figures(page, tries=6):
+    """Two samples of every figure's transforms, 900 ms apart, while the lane states stay the same: (moved, detail)."""
+    for _ in range(tries):
+        a_l, a_f = page.evaluate(LANES_JS), page.evaluate(FIGS_JS)
+        page.wait_for_timeout(900)
+        b_l, b_f = page.evaluate(LANES_JS), page.evaluate(FIGS_JS)
+        if a_l == b_l and a_f and None not in a_f:
+            return a_f != b_f, f"{a_f[:3]} / {b_f[:3]}"
+    return None, "the lanes kept changing between samples"
+
+
+def live_checks(page, ctx, base, jid, watch, shots):
+    """The live run view of the full job, while it runs and when it ends. page shows the Runs page after queueing."""
+    status = page.locator(".flash[role=status]").filter(has_text="A job is in progress")
+    check("browser 3l the Runs page's in-progress line links to the job's live page",
+          status.locator(f'a[href="/runs/{jid}"]').count() == 1, status.all_inner_texts())
+    browser = ctx.browser
+    state = ctx.storage_state()
+    live = ctx.new_page()
+    live.set_default_timeout(15_000)
+    live.goto(f"{base}/runs/{jid}")
+    navs = track_navigations(live)
+    try:      # the scanner picks the job up within its poll interval; the lanes then appear without a reload
+        live.wait_for_selector("#job-live tr.lane", timeout=60_000)
+    except PWTimeout:
+        pass
+    first = live.evaluate(LANES_JS)
+    check("browser 3l the live page lists the full job's lanes as soon as it opens", len(first) == 15, first)
+    seen, motion_checked, mid, t0 = [first], False, False, time.time()
+    while time.time() - t0 < 2400:
+        if live.locator('#job-live[data-final="yes"]').count():
+            break
+        lanes = live.evaluate(LANES_JS)
+        if lanes != seen[-1]:
+            seen.append(lanes)
+        running = [n for n, st in lanes if st == "running"]
+        done = sum(1 for _, st in lanes if st == "done")
+        if running and not motion_checked:
+            motion_checked = True
+            figs = live.evaluate(FIGS_JS)
+            check("browser 3l every lane, the now panel and the packets have their figure: an SVG with aria-hidden=true and focusable=false",
+                  figs and all(f and f[0] == "true" and f[1] == "false" for f in figs), figs)
+            for _ in range(3):      # the panel and the lanes are read a moment apart: retry if a refresh fell between
+                label = next((n for n, st in live.evaluate(LANES_JS) if st == "running"), "-")
+                text, now_h, lane_h, _ = live.evaluate(PANEL_JS)
+                if label in text:
+                    break
+                live.wait_for_timeout(700)
+            check(f"browser 3l the now panel names the running phase ({label}) and its figure is at least 64 px tall (desktop)",
+                  label in text and now_h >= 64, f"{text!r} figure {now_h}px")
+            check("browser 3l the lane figures are at least 32 px tall on desktop", lane_h >= 32, f"{lane_h}px")
+            moved, why = still_figures(live)
+            check("browser 3l the figures move while the job runs", moved is True, why)
+            rctx = browser.new_context(viewport={"width": 1440, "height": 900}, reduced_motion="reduce", storage_state=state)
+            rwatch = Watch(rctx, base)
+            rp = rctx.new_page()
+            rp.goto(f"{base}/runs/{jid}")
+            rp.wait_for_timeout(500)
+            r_moved, why = still_figures(rp)
+            check("browser 3l with reduced motion the figures hold still (no animation loop)", r_moved is False, why)
+            check("browser 3l with reduced motion the 'Reduce motion' button is pressed and disabled",
+                  rp.locator(".live-motion").get_attribute("aria-pressed") == "true" and rp.locator(".live-motion").is_disabled())
+            page_clean(rwatch, "browser 3l live page (reduced motion)")
+            rctx.close()
+        if running and done >= 5 and not mid:
+            mid = True
+            njs = browser.new_context(viewport={"width": 1440, "height": 900}, java_script_enabled=False, storage_state=state)
+            np_ = njs.new_page()
+            same = False
+            for _ in range(4):
+                np_.goto(f"{base}/runs/{jid}")
+                nojs = np_.locator("#job-live tr.lane").evaluate_all(
+                    "rs => rs.map(r => [r.cells[0].innerText.trim(), r.querySelector('.lane-state').innerText.trim()])")
+                same = nojs == live.evaluate(LANES_JS)
+                if same:
+                    break
+                live.wait_for_timeout(2500)
+            check("browser 3l with JavaScript off the table shows the same lanes and states (mid-run)", same, nojs)
+            check("browser 3l with JavaScript off the page offers a Reload link", np_.locator("noscript").count() == 1
+                  and "Reload" in (np_.locator("noscript").first.inner_html() or ""))
+            text, now_h, _, box_h = np_.evaluate(PANEL_JS)
+            check("browser 3l with JavaScript off the now panel shows its text and no empty figure box",
+                  text.startswith("Running:") and now_h == 0 and box_h == 0, f"{text!r} box {box_h}px")
+            njs.close()
+            for wname, (w, h) in WIDTHS.items():
+                for theme in THEMES:
+                    sctx = browser.new_context(viewport={"width": w, "height": h}, color_scheme=theme, storage_state=state)
+                    swatch = Watch(sctx, base)
+                    sp = sctx.new_page()
+                    sp.goto(f"{base}/runs/{jid}")
+                    sp.wait_for_timeout(700)
+                    text, now_h, _, _ = sp.evaluate(PANEL_JS)
+                    check(f"browser 3l live page while running, {wname} {theme}: the now panel names the running phase and "
+                          "its figure is at least 64 px tall", "Running:" in text and now_h >= 64, f"{text!r} figure {now_h}px")
+                    sw, cw = sp.evaluate("() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+                    check(f"browser 3l live page while running, {wname} {theme}: no sideways scroll", sw <= cw, f"{sw} > {cw}")
+                    if shots:
+                        sp.screenshot(path=os.path.join(shots, f"live-running-{wname}-{theme}.png"), full_page=True)
+                    page_clean(swatch, f"browser 3l live page while running, {wname} {theme}")
+                    sctx.close()
+        live.wait_for_timeout(1500)
+    end = live.evaluate(LANES_JS)
+    if end != seen[-1]:
+        seen.append(end)
+    still, why = survived(live, navs)
+    check(f"browser 3l the lane states changed without a reload ({len(seen)} distinct views)", len(seen) >= 4 and still, why)
+    check("browser 3l at the end every lane says done or skipped", end and all(st in ("done", "skipped") for _, st in end), end)
+    check("browser 3l once the job is final the lanes stop refreshing", live.locator("#job-live[hx-trigger]").count() == 0)
+    check("browser 3l the status line says the job is done",
+          live.locator("#live-status").inner_text().startswith("This job is done"), live.locator("#live-status").inner_text())
+    njs = browser.new_context(viewport={"width": 1440, "height": 900}, java_script_enabled=False, storage_state=state)
+    np_ = njs.new_page()
+    np_.goto(f"{base}/runs/{jid}")
+    nojs = np_.locator("#job-live tr.lane").evaluate_all(
+        "rs => rs.map(r => [r.cells[0].innerText.trim(), r.querySelector('.lane-state').innerText.trim()])")
+    check("browser 3l with JavaScript off the final table shows the same lanes and states", nojs == end, nojs)
+    njs.close()
+    btn = live.locator(".live-motion")
+    btn.click()
+    pressed = btn.get_attribute("aria-pressed")
+    live.reload()
+    check("browser 3l the 'Reduce motion' button is a real button, and its choice is kept across a reload",
+          live.locator("button.live-motion").count() == 1 and pressed == "true"
+          and live.locator(".live-motion").get_attribute("aria-pressed") == "true", pressed)
+    live.locator(".live-motion").click()                  # back to the default for the rest of the test
+    check("browser 3l pressing it again turns motion back on", live.locator(".live-motion").get_attribute("aria-pressed") == "false")
+    page_clean(watch, "browser 3l live page")
+    live.close()
 
 
 def flows(page, ctx, base, token, watch, shots=""):
@@ -537,8 +691,11 @@ def flows(page, ctx, base, token, watch, shots=""):
     check("browser 3 the rate profile is set to fast", page.get_by_label("Rate").input_value() == "fast")
     page_clean(watch, "browser 3 scope (approval)")
 
+    found["inventory"] = f"/runs/{inv}" if inv else None
     full = queue_job(page, ctx, base, "Queue a full run")
     t0 = time.time()
+    if full:
+        live_checks(page, ctx, base, full, watch, shots)
     st = job_state_in_page(page, full, 2400) if full else None
     check(f"browser 3 the full job reaches done in the Runs page ({int(time.time() - t0)}s)", st == "done", st)
     page_clean(watch, "browser 3 runs (full)")
@@ -633,7 +790,8 @@ def csp_self_test(page, watch, base):
 
 
 def sweep(browser, base, state, found, shots):
-    paths = {"asset": found.get("asset"), "finding": found.get("finding"), "job": found.get("job")}
+    paths = {"asset": found.get("asset"), "finding": found.get("finding"), "job": found.get("job"),
+             "job-inventory": found.get("inventory")}
     backgrounds = {}
     for width_name, (w, h) in WIDTHS.items():
         for theme in THEMES:

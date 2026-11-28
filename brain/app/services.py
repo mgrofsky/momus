@@ -3,7 +3,7 @@ import datetime as dt
 import os
 import re
 
-from . import audit, marks as marksm, published, queries, scheduler, scope as scopem, watches as watchesm
+from . import audit, live, marks as marksm, published, queries, scheduler, scope as scopem, watches as watchesm
 
 KEY_RE = re.compile(r"[0-9a-f]{8,64}")           # always used with fullmatch
 COUNT_NAME_RE = re.compile(r"[a-z][a-z0-9_.-]{0,39}")   # a count or exit-code name shown on a job page; fullmatch
@@ -185,6 +185,7 @@ def job(c, job_id):
     j["trigger"] = row["trigger"] if row else None
     j["domains"] = published.domain_counts(st) if st.get("type") in ("full", "recheck") and not st.get("no_status") else None
     j["reports"] = published.report_files(c.settings.published_dir, j.get("run_id")) if j["state"] == "done" and j.get("run_id") else []
+    j["live"] = live.view(j, {r["name"] for r in scopem.domains(c.db) if r["kind"] == "domain"})
     return j
 
 

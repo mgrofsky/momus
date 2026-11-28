@@ -135,6 +135,8 @@ def build_published(pub, hostile=True, **kw):
                "reason": f"rejected: {h}" if state == "rejected" else None, "counts": {"assets": 2, h[:30]: 1}, "exit_codes": {}}
         with open(os.path.join(pub, "status", f"{jid}.json"), "w") as fh:
             json.dump(doc, fh)
+    with open(os.path.join(pub, "status", "live-1.json"), "w") as fh:     # a running job with live progress
+        json.dump(live_status("live-1", h), fh)
     rep = os.path.join(pub, "reports", "full-2")
     os.makedirs(rep, exist_ok=True)
     with open(os.path.join(rep, "full-2.html"), "w") as fh:
@@ -150,6 +152,28 @@ def build_published(pub, hostile=True, **kw):
             "example.test": {"state": "pending", "txt_name": "_scan-verify.example.test", "txt_value": f"scan-verify={h}", "last_checked_at": None}}}, fh)
     write_watch_result(pub, "php-cgi", "2030-01-02", hostile=hostile)
     return run
+
+
+def live_status(jid, h=HOSTILE, state="running"):
+    """A full job part-way through recon, as the scanner's runner writes it, with hostile text where text could go:
+    an unknown tool, a domain with markup and a domain outside the brain's scope (both must never be shown)."""
+    lanes = [{"key": "scope", "state": "done", "started_at": "2030-01-01T00:00:01Z", "ended_at": "2030-01-01T00:00:02Z"},
+             {"key": "recon:0-preflight", "state": "done", "started_at": "2030-01-01T00:00:02Z", "ended_at": "2030-01-01T00:00:05Z"},
+             {"key": "recon:1-enumerate", "state": "done", "started_at": "2030-01-01T00:00:05Z", "ended_at": "2030-01-01T00:01:05Z",
+              "counts": {"hosts_found": 41}},
+             {"key": "recon:2-resolve", "state": "running", "started_at": "2030-01-01T00:01:05Z", "tool": "dnsx"},
+             {"key": "recon:3-probe", "state": "waiting", "tool": h},
+             {"key": "recon:4-classify", "state": "waiting"}, {"key": "recon:5-fingerprint", "state": "waiting"},
+             {"key": "recon:6-portscan", "state": "waiting"}, {"key": "recon:7-tls", "state": "waiting"},
+             {"key": "recon:8-nuclei", "state": "waiting"}, {"key": "recon:9-manifest", "state": "waiting"},
+             {"key": "ingest", "state": "waiting"}, {"key": "snapshot", "state": "waiting"}, {"key": "report", "state": "waiting"},
+             {"key": "publish-report", "state": "waiting"}]
+    return {"schema": "momus-status-v1", "job_id": jid, "type": "full", "state": state, "run_id": jid, "lab": False,
+            "queued_at": "2030-01-01T00:00:00Z", "started_at": "2030-01-01T00:00:01Z", "updated_at": "2030-01-01T00:01:10Z",
+            "phase": "recon:2-resolve", "reason": None, "counts": {}, "exit_codes": {},
+            "progress": {"phases": lanes, "counts": {"hosts_found": 41, "hosts_resolved": 0, "hosts_answering": 0},
+                         "domains": {"example.test": {"hosts_found": 30, "hosts_resolved": 22, "hosts_answering": 9},
+                                     "outside-scope.test": {"hosts_found": 11}, f"{h}.test": {"hosts_found": 1}}}}
 
 
 WATCH_ID = "php-cgi"

@@ -53,6 +53,8 @@ Items 1, 4, and 5 can start independently. Items 2 and 3 build on the tokens and
 
 ## 3. Live run view
 
+**Status.** Built, not yet released: see Unreleased in the [changelog](../CHANGELOG.md). It ships with counts per scope domain. Host names in progress are still an open decision and are not built.
+
 **Problem.** While a job runs, the Runs page shows one phase name, such as `recon:5-fingerprint`. It does not show which tool is running, how far along it is, or what the job has found so far.
 
 **What exists today.** The scanner writes a status file per job with a phase and a timestamp. Inside the scanner, the run folder already holds the phase timeline, per-tool progress lines, and the target lists, but none of that is published to the brain.

@@ -20,7 +20,7 @@
   --sp-2xs:2px; --sp-xs:4px; --sp-s:8px; --sp-m:12px; --sp-l:16px; --sp-xl:24px; --sp-2xl:32px;
   --sp-s-neg:-8px; --sp-m-neg:-12px;   /* the same steps, pulled outward (card head, current-page mark) */
   /* shape and layout */
-  --radius-card:6px; --radius-control:4px;
+  --radius-card:6px; --radius-control:4px; --radius-round:50%;
   --control-h:28px; --control-h-sm:24px;
   --main-max:1480px; --gutter:16px;
   --clip:36ch; --clip-wide:48ch;
@@ -276,6 +276,7 @@ details[open]:not(.mobile-menu) > summary { margin-bottom:var(--sp-s); }
   border-radius:0 var(--radius-control) var(--radius-control) 0; background:var(--panel-soft); }
 .doc blockquote > :last-child { margin-bottom:0; }
 .doc .scroll { max-height:none; }
+.job-live .scroll { max-height:none; }   /* at most 20 lanes: the whole record shows, never a box to scroll */
 .doc td { min-width:14ch; }
 /* a name in a cell stays whole (the table scrolls in its wrapper instead); long names still wrap between words */
 .doc td code { white-space:normal; overflow-wrap:break-word; }
@@ -288,6 +289,56 @@ details[open]:not(.mobile-menu) > summary { margin-bottom:var(--sp-s); }
 .diagram-link { display:block; max-width:100%; }
 .diagram img { display:block; width:100%; max-width:100%; height:auto; border:1px solid var(--line); border-radius:var(--radius-card); }
 .diagram figcaption { margin-top:var(--sp-xs); }
+
+/* ---------------------------------------------------------------- live run view (job page) */
+.now-panel { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-m) var(--sp-l); margin:0 0 var(--sp-m); padding:var(--sp-s) var(--sp-m);
+  border:1px solid var(--line); border-radius:var(--radius-card); background:var(--panel-soft); }
+.now-fig { flex:none; width:72px; height:72px; }
+.now-fig:empty { display:none; }
+.now-fig .fig { width:72px; height:72px; }
+.now-text { flex:1 1 200px; min-width:0; }
+.now-text p { margin:0; }
+.now-panel .live-motion { flex:none; align-self:flex-start; }
+.live-status { font-weight:var(--fw-strong); }
+.lanes td { vertical-align:middle; }
+.lane-name { white-space:nowrap; }
+.lane-fig { display:inline-block; width:38px; height:38px; margin:0 var(--sp-s) 0 0; vertical-align:middle; }
+.lane-fig .fig { width:38px; height:38px; }
+tr.lane[data-state="running"] td { background:var(--accent-soft); }
+.lane-packets { display:inline-block; width:44px; height:10px; margin:0 var(--sp-xs) 0 0; vertical-align:middle; }
+.lane-packets:empty { display:none; }
+.lane-packets svg { display:block; width:44px; height:10px; }
+.fig-track { stroke:var(--line-strong); stroke-width:1; stroke-dasharray:2 3; }
+.fig-packet { fill:var(--accent); }
+.lane-count { border-radius:var(--radius-control); transition:background-color 300ms ease,color 300ms ease; }
+.lane-count.count-bump { background:var(--ok-bg); color:var(--ok); }
+.lane-fig:empty { display:none; }
+.lane-state { display:inline-flex; align-items:center; gap:var(--sp-xs); white-space:nowrap; }
+.lane-state::before { content:""; flex:none; box-sizing:border-box; width:10px; height:10px; border-radius:var(--radius-round); }
+.ls-waiting::before { border:2px solid var(--muted); }
+.ls-running::before { border:2px solid var(--accent); border-right-color:transparent; }
+.ls-done::before { background:var(--ok); }
+.ls-skipped::before { height:2px; border-radius:0; background:var(--muted); }
+.ls-failed::before { width:8px; height:8px; border-radius:0; background:var(--err); transform:rotate(45deg); }
+.ls-failed { color:var(--err); }
+.lane-skip { display:block; white-space:nowrap; }
+tr.lane[data-state="skipped"] td,tr.lane[data-state="waiting"] td { color:var(--muted); }
+.fig { display:block; width:32px; height:32px; overflow:visible; }
+.fig-shadow { fill:var(--line); }
+.fig-cloak { fill:var(--button-bg); }
+.fig-trim { fill:var(--accent); }
+.fig-face { fill:var(--sidebar-mark); }
+.fig-eye { fill:var(--sidebar); }
+.fig-line { fill:none; stroke:var(--sidebar); stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round; }
+.fig-prop { fill:var(--panel); stroke:var(--text); stroke-width:1.2; stroke-linejoin:round; }
+.fig-ink { fill:none; stroke:var(--muted); stroke-width:1.2; stroke-linecap:round; }
+.fig-wave { fill:none; stroke:var(--accent); stroke-width:1.4; stroke-linecap:round; }
+.fig-tick { fill:none; stroke:var(--ok); stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+.fig-lit { fill:var(--accent); }
+.fig-ok { fill:var(--ok); }
+.fig-err { fill:var(--err); }
+.fig-mark { fill:none; stroke:var(--panel); stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+.fig-dim { opacity:.4; }
 
 /* ---------------------------------------------------------------- collapsed sidebar */
 @media (max-width:1100px) {
@@ -335,6 +386,8 @@ html.sidebar-collapsed .sidebar-nav .nav-link[aria-current="page"]::before { pos
   .queue-row form { flex:1 1 100%; }
   .queue-row button { min-width:0; width:100%; }
   .scanner-details li { grid-template-columns:minmax(0,1fr); gap:0; }
+  .lane-fig { display:none; }
+  .now-panel .live-motion { order:3; flex-basis:100%; text-align:left; }   /* below the words, not beside them */
 }
 @media (max-width:520px) {
   .topbar-account .account-name { display:none; }

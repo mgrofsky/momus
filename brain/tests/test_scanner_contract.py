@@ -192,3 +192,29 @@ def test_the_reader_keeps_everything_in_a_result_the_scanner_builds(tmp_path):
     for mine, theirs in zip(got["hosts"], doc["hosts"]):
         assert mine == {k: theirs[k] for k in scanner_vw.HOST_KEYS}
     assert got["changes"] == doc["changes"] and len(got["changes"]["items"]) == 3
+
+
+# ---------------------------------------------------------------- live progress: the brain's allowlists equal the scanner's
+def test_progress_allowlists_match_the_scanner():
+    assert brain_pub.PROGRESS_PHASE_KEYS == runner.PROGRESS_PHASE_KEYS
+    assert brain_pub.RECON_LANES == runner.RECON_LANES
+    assert brain_pub.LANE_STATES == runner.LANE_STATES
+    assert brain_pub.SKIP_REASONS == runner.SKIP_REASONS
+    assert brain_pub.PROGRESS_TOOLS == runner.PROGRESS_TOOLS
+    assert brain_pub.PROGRESS_COUNT_KEYS == runner.PROGRESS_COUNT_KEYS
+    assert brain_pub.DOMAIN_PROGRESS_KEYS == tuple(k for k, _ in runner.DOMAIN_LISTS)
+    assert brain_pub.MAX_PROGRESS_DOMAINS == runner.MAX_PROGRESS_DOMAINS
+    assert brain_pub.MAX_COUNT == runner.MAX_PROGRESS_COUNT
+    assert max(len(v) for v in runner.JOB_LANES.values()) <= brain_pub.MAX_PROGRESS_PHASES
+
+
+def test_what_the_scanner_publishes_passes_the_brain_unchanged():
+    for jtype in runner.JOB_TYPES:
+        p = runner.new_progress(jtype, jtype == "version-watch")
+        t = runner.now()
+        runner.progress_enter(p, "scope", t)
+        runner.progress_enter(p, "recon", t)
+        runner.progress_final(p, "done", t)
+        got = brain_pub.clean_progress(json.loads(json.dumps(p)))
+        assert [(x["key"], x["state"], x["skip"]) for x in got["phases"]] == [(x["key"], x["state"], x.get("skip")) for x in p["phases"]]
+        assert all(x["started_at"] == y.get("started_at") and x["ended_at"] == y.get("ended_at") for x, y in zip(got["phases"], p["phases"]))

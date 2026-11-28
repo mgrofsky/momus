@@ -884,7 +884,7 @@ class Publishing(Base):
             self.assertEqual(env["SCAN_EVIDENCE"], "minimal")
             self.assertNotIn("SCAN_LAB", env)
         allowed = {"schema", "job_id", "type", "state", "phase", "run_id", "queued_at", "started_at", "ended_at", "updated_at",
-                   "exit_codes", "counts", "snapshot", "snapshot_sha256", "report_files", "lab", "reason"}
+                   "exit_codes", "counts", "snapshot", "snapshot_sha256", "report_files", "lab", "reason", "progress"}
         self.assertLessEqual(set(st), allowed)
 
     def test_inventory_and_lab_arguments(self):

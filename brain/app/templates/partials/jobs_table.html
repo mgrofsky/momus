@@ -6,7 +6,7 @@
 <td class="clip">{% if linked %}<a class="row-open" href="/runs/{{ j.job_id|urlencode }}"><code>{{ j.job_id }}</code></a>{% else %}<code>{{ j.job_id }}</code>{% endif %}</td>
 <td class="nowrap">{{ j.type or "-" }}{% if j.lab %} (lab){% endif %}</td>
 <td><span class="state s-{{ j.state }}">{{ "written, not yet picked up" if j.state == "written" else j.state }}</span></td>
-<td class="clip">{{ j.phase or j.reason or "" }}</td>
+<td class="clip">{% if linked and j.state in ("queued", "running") %}<a href="/runs/{{ j.job_id|urlencode }}">{{ j.phase or j.state }}</a>{% else %}{{ j.phase or j.reason or "" }}{% endif %}</td>
 <td class="nowrap">{{ j.queued_at|t }}</td><td class="nowrap">{{ j.ended_at|t if j.ended_at else "" }}</td>
 <td class="num nowrap">{% if j.reports %}{{ j.reports|length }} file{{ "" if j.reports|length == 1 else "s" }}{% else %}-{% endif %}</td>
 </tr>{% endfor %}</tbody></table></div>

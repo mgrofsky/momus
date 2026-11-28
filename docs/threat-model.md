@@ -29,6 +29,7 @@ What the design stops, and the test that shows it:
 - The scanner's own report escapes its output and guards spreadsheet cells against formulas. Test: `scanner/pipeline/test_report.py::TestOutputSafety::test_csv_cell`.
 - Text from scanned sites reaches the analyst only in a part of each tool result labeled as untrusted, and the analyst cannot act on it (see "A model that follows hostile instructions"). Test: `brain/tests/test_analyst_tools.py::test_text_from_scanned_sites_is_only_in_the_untrusted_part`.
 - Host names from the seeder pass the same name gate as every other name. Test: `scanner/pipeline/test_seed_input.py::SeedThroughTheGate::test_gate_drops_excluded_and_out_of_scope_seed_names`.
+- The live progress of a run carries no text from a target: recon reports phase numbers, a tool key and integers, and the job runner keeps only values from its fixed lists, clamped integers, and times: its own clock for its own steps, and for recon's lanes recon's epoch seconds, range-checked (2000 to 2100) and formatted by the runner. A line in `recon.log`, which also holds tool output, moves no lane. Tests: `scanner/pipeline/test_progress.py::Hostile::test_extra_keys_wrong_types_markup_and_huge_numbers`, `scanner/pipeline/test_progress.py::Domains::test_hosts_counted_under_the_longest_scope_domain`, `scanner/pipeline/test_progress.py::LogCannotMoveLanes::test_hostile_log_lines_move_no_lane_and_set_no_phase`.
 
 What it can still do:
 
@@ -60,6 +61,7 @@ What the design stops, and the test that shows it:
 - The held-back and scope-status files are read strictly: names must parse, and an unknown code is shown as unknown. Test: `brain/tests/test_bounded_reads.py::test_held_back_is_read_strictly`.
 - Reports download as attachments, streamed in chunks, under a sandboxing content security policy. Test: `brain/tests/test_bounded_reads.py::test_a_very_large_report_is_streamed_in_chunks`.
 - Links are built only from values that fully match strict patterns. Test: `brain/tests/test_small_items.py::test_links_are_built_only_from_strict_values`.
+- The live progress in a status file is read strictly: phase keys, states, tools and skip reasons from fixed lists, times by pattern, integers clamped, at most 40 lanes and 200 domains, and a domain is shown only when the brain's own scope lists it, under the brain's own copy of its name. Tests: `brain/tests/test_live_progress.py::test_wrong_types_unknown_keys_and_markup_at_every_level`, `brain/tests/test_live_progress.py::test_ten_thousand_entries_and_deep_nesting`.
 
 What it can still do:
 
@@ -70,6 +72,9 @@ What it can still do:
 - Misreport which domains are verified and which hosts are held back.
 - Learn the account names written into job files.
 - Within the egress firewall, send whatever traffic it likes to public addresses.
+- Misreport a job's progress: show a phase as done that never ran, or counts that are wrong.
+
+**Domain names in status files.** A status file holds no job content except one: the live progress of a scan job outside lab mode lists per-domain counts under the names of the scope domains that passed that run's DNS proof. Who can read them: whoever can read the published folder, which is the scanner, the brain, and anyone with access to the `published` volume or a backup of it. What they reveal beyond `scope_status.json`, which already lists every scope domain with its verification state, is little: which of those domains passed the DNS proof in that particular run, and how many hosts each had found, resolved and answering then. Status files are never removed, so this history stays as long as the volume does. No host name is published in a status file; host names in live progress are an open decision (see `docs/roadmap.md`).
 
 ## A person on the network who is not signed in
 

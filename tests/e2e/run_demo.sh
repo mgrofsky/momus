@@ -84,10 +84,75 @@ LABARGS=(--lab-target target.demo.test --lab-target notice.demo.test --lab-cidr 
 jc submit inventory --id e2e-inv "${LABARGS[@]}" >/dev/null
 jc wait e2e-inv --timeout 900 --quiet >"$WORK/inv.json"; check "2 inventory job ends done" $? "$(grep -E '"state"|reason' "$WORK/inv.json")"
 jc approve e2e-inv --by "Demo Operator" >/dev/null; check "2 inventory approved through jobctl" $?
+# live progress: the full job's status file is sampled while it runs (a copy kept at every change), checked below
+mkdir -p "$WORK/progress"
+( n=0; last=""; while [ -d "$WORK/progress" ] && [ ! -e "$WORK/progress/.stop" ]; do   # ends with the folder too (cleanup)
+    cur=$(docker exec -u 10001 "$SCN" cat /srv/published/status/e2e-full.json 2>/dev/null)
+    if [ -n "$cur" ] && [ "$cur" != "$last" ]; then n=$((n+1)); printf '%s' "$cur" > "$WORK/progress/$(printf %05d "$n").json"; last=$cur; fi
+    sleep 0.5
+  done ) &
+SAMPLER=$!
 jc submit full --id e2e-full "${LABARGS[@]}" --approved-host target.demo.test >/dev/null
 t0=$(date +%s)
 jc wait e2e-full --timeout 2400 --quiet >"$WORK/full.json"; rc=$?
 check "2 full job ends done ($(( $(date +%s) - t0 ))s)" $rc "$(grep -E '"state"|reason|recon|ingest' "$WORK/full.json")"
+sleep 1; touch "$WORK/progress/.stop"; wait "$SAMPLER"
+
+echo "== 2c. live progress of the full job, from the status file sampled while it ran"
+out=$(python3 -I -B - "$WORK/progress" "$ROOT/demo/canaries.json" <<'PY' 2>&1
+import json, os, sys
+d, canaries = sys.argv[1:3]
+RECON = ["recon:0-preflight", "recon:1-enumerate", "recon:2-resolve", "recon:3-probe", "recon:4-classify", "recon:5-fingerprint",
+         "recon:6-portscan", "recon:7-tls", "recon:8-nuclei", "recon:9-manifest"]
+LANES = ["scope"] + RECON + ["ingest", "snapshot", "report", "publish-report"]
+ORDER = {"waiting": 0, "running": 1, "done": 2, "skipped": 2, "failed": 2}
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name + ("" if ok or not detail else f"  [{detail}]"))
+raw = [open(os.path.join(d, f), encoding="utf-8", errors="replace").read() for f in sorted(os.listdir(d)) if f.endswith(".json")]
+docs = []
+for r in raw:
+    try:
+        docs.append(json.loads(r))
+    except ValueError:
+        pass
+docs = [x for x in docs if isinstance(x.get("progress"), dict)]
+check(f"2c the full job's status was sampled while it ran ({len(docs)} distinct versions with progress)", len(docs) >= 3)
+if not docs:
+    sys.exit(0)
+lanes = lambda doc: [(x.get("key"), x.get("state")) for x in doc["progress"].get("phases", [])]
+first = lanes(docs[0])
+check("2c every lane of the full job is listed, in order, from the first sample", [k for k, _ in first] == LANES, str(first))
+cur = max([i for i, (_, st) in enumerate(first) if st != "waiting"] or [0])
+check("2c in the first sample, every lane after the current one is waiting",
+      all(st == "waiting" for _, st in first[cur + 1:]) and cur < len(LANES) - 5, f"current lane {first[cur]}")
+seen = {k: [] for k in LANES}
+for doc in docs:
+    for k, st in lanes(doc):
+        if k in seen and (not seen[k] or seen[k][-1] != st):
+            seen[k].append(st)
+back = {k: v for k, v in seen.items() if any(ORDER[a] > ORDER[b] for a, b in zip(v, v[1:]))}
+check("2c no lane ever goes back (waiting, then running, then done)", not back, str(back))
+never_waiting = [k for k in LANES[1:] if not seen[k] or seen[k][0] != "waiting"]
+check("2c every lane after scope was published as waiting before it ran", not never_waiting, str(never_waiting))
+last = docs[-1]
+end = last["progress"]["phases"]
+check("2c the last sample is the final status (done)", last.get("state") == "done", last.get("state"))
+bad = [x for x in end if not ((x.get("state") == "done" and x.get("started_at") and x.get("ended_at"))
+                              or (x.get("state") == "skipped" and x.get("skip")))]
+check("2c at the end every lane is done with its start and end time, or skipped with a reason", not bad, str(bad))
+check("2c the approved lab job ran its active lanes (port scan, TLS, templates)",
+      all(x.get("state") == "done" for x in end if x.get("key") in RECON[6:9]), str([x for x in end if x.get("key") in RECON[6:9]]))
+ran = [k for k in RECON if "running" in seen[k]]
+check(f"2c recon lanes were seen running while recon ran ({len(ran)} of 10)", len(ran) >= 3, str(ran))
+c = json.load(open(canaries))
+needles = ["target.demo.test", "notice.demo.test"] + ["".join(v["parts"]) for v in c["secrets"].values()]
+hits = sorted({n for n in needles for r in raw if n in r or n.lower() in r.lower()})
+check(f"2c no sampled status ({len(raw)}) holds a host name of the demo target or a canary", not hits, ", ".join(hits))
+PY
+)
+printf '%s\n' "$out"
+PASS=$((PASS + $(printf '%s\n' "$out" | grep -c '^PASS'))); FAIL=$((FAIL + $(printf '%s\n' "$out" | grep -c '^FAIL')))
+printf '%s\n' "$out" | grep -qE '^(PASS|FAIL)' || { FAIL=$((FAIL+1)); echo "FAIL 2c the progress check did not run"; }
 
 echo "== 3 and 5. snapshot, latest.json, findings with verdicts, escaped title"
 py_check results --job e2e-full --expect generic-env,git-config,configuration-listing

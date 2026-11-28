@@ -198,6 +198,26 @@ check("A manifest records profiles and coverage", man.get("check_profile") == "s
       and set(man.get("coverage", {})) == {"dns", "http", "nmap", "sslscan", "nuclei", "nuclei_tp", "nuclei_dns", "nuclei_fp"},
       json.dumps(man.get("coverage")))
 check("A manifest records the evidence level (default minimal)", man.get("evidence") == "minimal", str(man.get("evidence")))
+# live progress: recon's progress.json holds the phase number, a tool key and integers only, and records every phase
+pg = json.load(open(os.path.join(A.root, "runs", "r-full", "progress.json")))
+ints = lambda v: type(v) is int    # noqa: E731
+check("A progress.json holds only its fixed keys, a tool key, and integers",
+      set(pg) == {"phase", "tool", "inventory_only", "approved", "phases", "counts"} and pg["tool"] == ""
+      and all(ints(pg[k]) for k in ("phase", "inventory_only", "approved"))
+      and set(pg["counts"]) == {"hosts_found", "hosts_resolved", "hosts_answering", "bursts_done", "bursts_total", "passes_done", "passes_total"}
+      and all(ints(v) for v in pg["counts"].values()), json.dumps(pg))
+check("A progress.json records phases 0 to 9, each with start, end and exit code 0",
+      sorted(pg["phases"]) == [str(n) for n in range(10)] and all(len(v) == 3 and all(ints(x) for x in v) and v[2] == 0
+                                                                  and v[0] <= v[1] for v in pg["phases"].values()), json.dumps(pg["phases"]))
+check("A progress.json counts every nuclei pass and port-scan burst, and the hosts of the target lists",
+      pg["counts"]["passes_total"] == 5 and pg["counts"]["passes_done"] == 5 and pg["counts"]["bursts_done"] == pg["counts"]["bursts_total"] >= 1
+      and pg["counts"]["hosts_found"] >= pg["counts"]["hosts_resolved"] >= 1, json.dumps(pg["counts"]))
+# a manual run that leaves out phase 6 (--phases): no lane may be left started without an end
+A6 = Run("full").run("--run-id", "r-no-portscan", "--phases", "1,2,3,4,5,7,8")
+pg6 = json.load(open(os.path.join(A6.root, "runs", "r-no-portscan", "progress.json")))
+check("A --phases without 6: the run completes, phase 6 is not in progress.json, and every phase there has an end",
+      A6.rc == 0 and "6" not in pg6["phases"] and all(len(v) == 3 for v in pg6["phases"].values()),
+      f"rc={A6.rc} {json.dumps(pg6['phases'])}")
 # positive controls
 check("A control: www.example.test reaches dnsx, httpx, whatweb, sslscan and nuclei",
       {"dnsx", "httpx-toolkit", "whatweb", "sslscan", "nuclei"} <= set(reached(A, "www.example.test")), str(reached(A, "www.example.test")))

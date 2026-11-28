@@ -1,8 +1,19 @@
 {% extends "base.html" %}
 {% block title %}Job {{ j.job_id }}{% endblock %}
+{% block scripts %}<script src="/static/live.js" defer></script>{% endblock %}
 {% block body %}
 <p class="back"><a href="/runs">Runs</a></p>
 <h1>Job <code>{{ j.job_id }}</code></h1>
+<section class="card live-card" aria-labelledby="live-title">
+<h2 id="live-title">Progress</h2>
+<div class="now-panel"><span class="now-fig"></span><div class="now-text">
+<p id="live-status" class="live-status" role="status" aria-live="polite">{{ j.live.status }}</p>
+<p id="now-detail" class="note now-detail">{{ j.live.now.detail }}</p>
+</div><button type="button" class="link live-motion" aria-pressed="false" hidden>Reduce motion</button></div>
+{% if not j.live.final %}<noscript><p class="note">This page does not refresh itself without scripts. <a href="/runs/{{ j.job_id|urlencode }}">Reload</a> to see the latest state.</p></noscript>{% endif %}
+{% include "partials/job_live.html" %}
+</section>
+<h2>Facts</h2>
 <dl class="facts">
   <dt>Type</dt><dd>{{ j.type or "-" }}{% if j.lab %} (lab){% endif %}</dd>
   <dt>State</dt><dd><span class="state s-{{ j.state }}">{{ "written, not yet picked up" if j.state == "written" else j.state }}</span>{% if j.no_status %} <span class="note">(no status file from the scanner)</span>{% endif %}</dd>
