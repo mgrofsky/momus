@@ -3,8 +3,8 @@
 {% block body %}
 {% set w = d.definition %}
 {% set r = d.result %}
+<p class="back"><a href="/version-watch">All watches</a> · <a href="/docs/version-watch">How version watch works</a></p>
 <h1>{% if w %}{{ w.name }}{% else %}Watch <code>{{ d.id }}</code>{% endif %}</h1>
-<p><a href="/version-watch">All watches</a> · <a href="/docs/version-watch">How version watch works</a></p>
 {% include "_flash.html" %}
 {% if not d.watched %}<p class="rule" role="note">No longer watched: this watch was removed. Its results stay until the scanner's retention removes them (90 days after its last result).</p>{% endif %}
 {% if d.suspect %}<p class="flash err" role="status">{{ d.suspect.text }}</p>{% endif %}
@@ -12,7 +12,7 @@
 {% if r %}
 <section class="card">
 <h2>Result of {{ r.date or "unknown date" }}</h2>
-<p class="note">{{ r.watch.product_name }}{% if r.job_id %}; job <code>{{ r.job_id }}</code>{% endif %}{% if r.generated_at %}; written {{ r.generated_at|t }}{% endif %}.{% if r.cves %} CVEs: {{ r.cves|join(", ") }}.{% endif %}{% if r.floors %} Fixed from: {% for b, v in r.floors.items() %}{{ v }}{% if not loop.last %}, {% endif %}{% endfor %}.{% endif %}</p>
+<p class="note">{{ r.watch.product_name }}{% if r.job_id %}; job <code>{{ r.job_id }}</code>{% endif %}{% if r.generated_at %}; written <span class="nowrap">{{ r.generated_at|t }}</span>{% endif %}.{% if r.cves %} CVEs: {{ r.cves|join(", ") }}.{% endif %}{% if r.floors %} Fixed from: {% for b, v in r.floors.items() %}{{ v }}{% if not loop.last %}, {% endif %}{% endfor %}.{% endif %}</p>
 <ul class="bands">
   <li><span>Hosts</span><strong>{{ r.headline.hosts|n }}</strong></li>
   <li><span>FAIL</span><strong>{{ r.headline.fail|n }}</strong></li>
@@ -25,10 +25,10 @@
 
 <h2>Hosts</h2>
 {% if r.hosts %}
-<div class="scroll"><table><thead><tr><th>Host</th><th>Verdict</th><th>Version</th><th>Reason</th><th>Version read from</th><th>HTTPS</th><th>HTTP</th><th>Domain</th><th>Source</th><th>Server header</th></tr></thead><tbody>
-{% for h in r.hosts %}<tr><td><code>{{ h.hostname }}</code></td><td><span class="state v-{{ h.verdict }}">{{ h.verdict }}</span></td><td>{{ h.version or "-" }}</td>
-<td>{{ h.reason or "-" }}</td><td>{{ h.read_from or "-" }}</td><td>{{ h.https_status|n }}</td><td>{{ h.http_status|n }}</td><td><code>{{ h.domain }}</code></td>
-<td>{{ h.source }}</td><td class="pre">{{ h.server or "-" }}</td></tr>{% endfor %}
+<div class="scroll"><table><thead><tr><th>Host</th><th>Verdict</th><th>Version</th><th>Reason</th><th>Version read from</th><th class="num">HTTPS</th><th class="num">HTTP</th><th>Domain</th><th>Source</th><th>Server header</th></tr></thead><tbody>
+{% for h in r.hosts %}<tr><td class="nowrap"><code>{{ h.hostname }}</code></td><td><span class="state v-{{ h.verdict }}">{{ h.verdict }}</span></td><td class="nowrap">{{ h.version or "-" }}</td>
+<td class="wrap">{{ h.reason or "-" }}</td><td class="nowrap">{{ h.read_from or "-" }}</td><td class="num">{{ h.https_status|n }}</td><td class="num">{{ h.http_status|n }}</td><td class="nowrap"><code>{{ h.domain }}</code></td>
+<td class="nowrap">{{ h.source }}</td><td class="wrap">{{ h.server or "-" }}</td></tr>{% endfor %}
 </tbody></table></div>
 {% else %}<p class="note">No hosts in this result.</p>{% endif %}
 
@@ -36,7 +36,7 @@
 {% if not r.changes.since %}<p class="note">No earlier result to compare with.</p>
 {% elif r.changes["items"] %}
 <div class="scroll"><table><thead><tr><th>Host</th><th>Before</th><th>Now</th></tr></thead><tbody>
-{% for c in r.changes["items"] %}<tr><td><code>{{ c.hostname }}</code></td>
+{% for c in r.changes["items"] %}<tr><td class="nowrap"><code>{{ c.hostname }}</code></td>
 <td>{% if c.from_verdict is none %}not watched{% else %}{{ c.from_verdict }} {{ c.from_version or "" }}{% endif %}</td>
 <td>{% if c.to_verdict is none %}gone{% else %}{{ c.to_verdict }} {{ c.to_version or "" }}{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>
@@ -44,12 +44,12 @@
 
 {% if r.history %}
 <h2>History</h2>
-<div class="scroll"><table><thead><tr><th>Date</th><th>Hosts</th><th>FAIL</th><th>PASS</th><th>UNKNOWN</th><th>UNREACHABLE</th></tr></thead><tbody>
-{% for x in r.history|reverse %}<tr><td>{{ x.date }}</td><td class="num">{{ x.hosts|n }}</td><td class="num">{{ x.fail|n }}</td><td class="num">{{ x.pass|n }}</td><td class="num">{{ x.unknown|n }}</td><td class="num">{{ x.unreachable|n }}</td></tr>{% endfor %}
+<div class="scroll"><table><thead><tr><th>Date</th><th class="num">Hosts</th><th class="num">FAIL</th><th class="num">PASS</th><th class="num">UNKNOWN</th><th class="num">UNREACHABLE</th></tr></thead><tbody>
+{% for x in r.history|reverse %}<tr><td class="nowrap">{{ x.date }}</td><td class="num">{{ x.hosts|n }}</td><td class="num">{{ x.fail|n }}</td><td class="num">{{ x.pass|n }}</td><td class="num">{{ x.unknown|n }}</td><td class="num">{{ x.unreachable|n }}</td></tr>{% endfor %}
 </tbody></table></div>
 {% endif %}
 {% else %}
-<div class="empty">No result yet{% if not d.folder %}: no version-watch job has published one for this watch{% endif %}.</div>
+<p class="empty">No result yet{% if not d.folder %}: no version-watch job has published one for this watch{% endif %}.</p>
 {% endif %}
 {% if d.dates %}<p class="note">Result files kept by the scanner (newest first): {{ d.dates|join(", ") }}.</p>{% endif %}
 
@@ -64,17 +64,21 @@
   <dt>CVEs</dt><dd>{{ w.cves|join(", ") }}</dd>
   <dt>Fixed releases</dt><dd>{{ w.floor_texts|join(", ") }}</dd>
   <dt>Extra host names</dt><dd>{% if w.hosts %}{{ w.hosts|join(", ") }}{% else %}none{% endif %}</dd>
-  <dt>Changed</dt><dd>{{ w.updated_at|t }} by {{ w.updated_by }}</dd>
+  <dt>Changed</dt><dd><span class="nowrap">{{ w.updated_at|t }}</span> by {{ w.updated_by }}</dd>
 </dl>
 <h3>Edit</h3>
 {% if error %}<p class="flash err" role="alert">{{ error }}</p>{% endif %}
 <form method="post" action="/version-watch/watches" class="stack">
   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="edit" value="1"><input type="hidden" name="watch_id" value="{{ w.id }}">
-  <label>Name <input name="name" required maxlength="80" autocomplete="off" value="{{ form.name }}"></label>
+  <label>Name <input name="name" required maxlength="80" autocomplete="off" aria-describedby="vwe-name-help" value="{{ form.name }}"></label>
+  <p class="note help" id="vwe-name-help">Letters, digits, spaces and . _ , - (at most 80 characters), starting with a letter or digit.</p>
   <label>Product <select name="product">{% for p in d.products %}<option value="{{ p.id }}"{% if form.product == p.id %} selected{% endif %}>{{ p.name }}</option>{% endfor %}</select></label>
-  <label>CVE ids, one per line or separated by commas <textarea name="cves" rows="3" required>{{ form.cves }}</textarea></label>
-  <label>Fixed releases, one per line written x.y.z <textarea name="floors" rows="4" required>{{ form.floors }}</textarea></label>
-  <label>Extra host names (optional), one per line <textarea name="hosts" rows="3">{{ form.hosts }}</textarea></label>
+  <label>CVE ids <textarea name="cves" rows="3" required aria-describedby="vwe-cves-help">{{ form.cves }}</textarea></label>
+  <p class="note help" id="vwe-cves-help">1 to 20 CVE ids, one per line or separated by commas.</p>
+  <label>Fixed releases <textarea name="floors" rows="4" required aria-describedby="vwe-floors-help">{{ form.floors }}</textarea></label>
+  <p class="note help" id="vwe-floors-help">1 to 16 lines, one per branch, each the lowest fixed release of that branch written x.y.z (for example 8.2.35).</p>
+  <label>Extra host names <textarea name="hosts" rows="3" aria-describedby="vwe-hosts-help">{{ form.hosts }}</textarea></label>
+  <p class="note help" id="vwe-hosts-help">Optional, one per line. Hosts the scan database lists with this product are watched, and probed, whether or not they are typed here.</p>
   <button>Save</button>
 </form>
 <h3>Remove</h3>

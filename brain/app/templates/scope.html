@@ -29,50 +29,51 @@
   <label>Evidence kept <select name="evidence">{% for v, l in [("minimal","minimal (default)"),("excerpt","excerpt (redacted response excerpt)")] %}<option value="{{ v }}"{% if d.profile.evidence == v %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
   <button>Save</button>
 </form>
-<p class="note">Profiles apply from the next job. Last changed {{ d.profile.updated_at|t }}{% if d.profile.updated_by %} by {{ d.profile.updated_by }}{% endif %}.</p>
+<p class="note">Profiles apply from the next job. Last changed <span class="nowrap">{{ d.profile.updated_at|t }}</span>{% if d.profile.updated_by %} by {{ d.profile.updated_by }}{% endif %}.</p>
 </section>
 
 {% block domains %}{% include "_scope_domains.html" %}{% endblock %}
 
 <section class="card">
 <h2>Inventory approval</h2>
-{% if d.approval %}<p>Active phases (port scans, TLS scan, templates) are approved for the hosts and addresses listed by inventory run <code>{{ d.approval.inventory_run }}</code> (approved by {{ d.approval.approved_by }}, {{ d.approval.approved_at|t }}).</p>
-<form method="post" action="/scope/approve/withdraw" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Withdraw the approval</button></form>
+{% if d.approval %}<p>Active phases (port scans, TLS scan, templates) are approved for the hosts and addresses listed by inventory run <code>{{ d.approval.inventory_run }}</code> (approved by {{ d.approval.approved_by }}, <span class="nowrap">{{ d.approval.approved_at|t }}</span>).</p>
+<form method="post" action="/scope/approve/withdraw"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Withdraw the approval</button></form>
 {% else %}<p>No inventory approved: full runs do discovery and web checks only until one is.</p>{% endif %}
-<p class="note">{% if d.lab %}The scanner accepts an approval only when that inventory covered every lab target now in scope{% else %}The scanner accepts an approval when that inventory covered at least one domain now in scope{% endif %}, and it runs active phases only on hosts the inventory listed, at the addresses it listed (a host behind a CDN or provider that the inventory classed by its CNAME may change address while its CNAME stays with that provider). A domain added after the approved inventory gets inventory checks only, and the domains already approved keep being scanned; run and approve a new inventory to scan it.</p>
+<p class="note">Active phases run only on the hosts and addresses the approved inventory listed{% if d.lab %}, and only when it covered every lab target now in scope{% endif %}; a domain added later gets inventory checks only until a newer inventory is approved, while the domains already approved keep being scanned.</p>
+<p class="note">A host the inventory classed by its CNAME (a CDN or provider) may change address while its CNAME stays with that provider, so the approval covers addresses that can move.</p>
 {% if d.approvable %}
 <h3>Finished inventory runs</h3>
-<ul>{% for s in d.approvable %}<li><code>{{ s.run_id }}</code>, ended {{ s.ended_at|t }}, {{ s.counts.assets|n }} host(s)
-{% if not d.approval or d.approval.inventory_run != s.run_id %}<form method="post" action="/scope/approve" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="inventory_run" value="{{ s.run_id }}"><button>Approve after review</button></form>{% else %} (approved){% endif %}</li>{% endfor %}</ul>
+<ul class="plain">{% for s in d.approvable %}<li><code>{{ s.run_id }}</code>, ended <span class="nowrap">{{ s.ended_at|t }}</span>, {{ s.counts.assets|n }} host(s)
+{% if not d.approval or d.approval.inventory_run != s.run_id %}<form method="post" action="/scope/approve" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="inventory_run" value="{{ s.run_id }}"><button class="small">Approve after review</button></form>{% else %} (approved){% endif %}</li>{% endfor %}</ul>
 {% endif %}
 {% if d.inventory_run %}
 <details><summary>Review inventory <code>{{ d.inventory_run }}</code> ({{ d.inventory|length }} host(s), from the current snapshot)</summary>
 <div class="scroll"><table><thead><tr><th>Host</th><th>Class</th><th>Addresses</th><th>Title</th></tr></thead><tbody>
-{% for r in d.inventory %}<tr><td><code>{{ r.hostname }}</code></td><td>{{ r.class }}</td><td>{% for ip in r.ips %}<code>{{ ip }}</code> {% endfor %}</td><td>{{ r.title or "" }}</td></tr>{% endfor %}
+{% for r in d.inventory %}<tr><td class="clip"><code>{{ r.hostname }}</code></td><td class="nowrap">{{ r.class }}</td><td class="clip">{% for ip in r.ips %}<code>{{ ip }}</code> {% endfor %}</td><td class="clip-wide">{{ r.title or "" }}</td></tr>{% endfor %}
 </tbody></table></div></details>
 {% endif %}
 {% if d.awaiting %}
 <h3>Awaiting approval</h3>
-<p class="note">Hosts the scanner held back in its latest full run or recheck: new, or with a changed address, since the approved inventory, or under a domain added after it. Active phases do not run on them until a newer inventory is approved. Addresses are the scanner's.</p>
+<p class="note">Hosts the scanner held back in its latest full run or recheck because they are new, have a changed address, or sit under a domain added since the approved inventory; active phases skip them until a newer inventory is approved.</p>
 <div class="scroll"><table><thead><tr><th>Host</th><th>Class</th><th>Addresses now</th><th>Why</th></tr></thead><tbody>
-{% for r in d.awaiting %}<tr><td><code>{{ r.hostname }}</code></td><td>{{ r["class"] or "-" }}</td><td>{% for ip in r.ips %}<code>{{ ip }}</code> {% endfor %}</td><td>{{ r.why }}{% if r.before %} (was {{ r.before|join(", ") }}){% endif %}</td></tr>{% endfor %}
+{% for r in d.awaiting %}<tr><td class="clip"><code>{{ r.hostname }}</code></td><td class="nowrap">{{ r["class"] or "-" }}</td><td class="clip">{% for ip in r.ips %}<code>{{ ip }}</code> {% endfor %}</td><td>{{ r.why }}{% if r.before %} (was {{ r.before|join(", ") }}){% endif %}</td></tr>{% endfor %}
 </tbody></table></div>
 {% endif %}
 </section>
 
 <section class="card">
 <h2>Unverified hosts</h2>
-<p class="note">Hosts the scanner could not tie to your own addresses. They get web checks only; approve one to allow port scans on it.</p>
-{% if d.unverified %}<ul>{% for r in d.unverified %}<li><code>{{ r.hostname }}</code> {% for ip in r.ips %}<code>{{ ip }}</code> {% endfor %}
-<form method="post" action="/scope/entries" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="host"><input type="hidden" name="value" value="{{ r.hostname }}"><button class="secondary">Approve for port scans</button></form></li>{% endfor %}</ul>
+<p class="note">Hosts not tied to your own addresses get web checks only; approve one to allow port scans on it.</p>
+{% if d.unverified %}<ul class="plain">{% for r in d.unverified %}<li><code>{{ r.hostname }}</code> {% for ip in r.ips %}<code>{{ ip }}</code> {% endfor %}
+<form method="post" action="/scope/entries" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="host"><input type="hidden" name="value" value="{{ r.hostname }}"><button class="secondary small">Approve for port scans</button></form></li>{% endfor %}</ul>
 {% else %}<p class="note">None.</p>{% endif %}
 </section>
 
 {% for kind, title, rows, col, hint in [("exclusion","Exclusions",d.exclusions,"value","host name, *.suffix, .suffix, or CIDR"),("range","Owned ranges",d.owned_ranges,"cidr","public CIDR you own"),("host","Approved hosts (port scans allowed)",d.approved_hosts,"hostname","host name")] %}
 <section class="card">
 <h2>{{ title }}</h2>
-{% if rows %}<ul>{% for r in rows %}<li><code>{{ r[col] }}</code> <span class="note">({{ r.created_by }}, {{ r.created_at|t }})</span>
-<form method="post" action="/scope/entries" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="{{ kind }}"><input type="hidden" name="action" value="remove"><input type="hidden" name="value" value="{{ r[col] }}"><button class="secondary">Remove</button></form></li>{% endfor %}</ul>{% else %}<p class="note">None.</p>{% endif %}
+{% if rows %}<ul class="plain">{% for r in rows %}<li><code>{{ r[col] }}</code> <span class="note">({{ r.created_by }}, <span class="nowrap">{{ r.created_at|t }}</span>)</span>
+<form method="post" action="/scope/entries" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="{{ kind }}"><input type="hidden" name="action" value="remove"><input type="hidden" name="value" value="{{ r[col] }}"><button class="secondary small">Remove</button></form></li>{% endfor %}</ul>{% else %}<p class="note">None.</p>{% endif %}
 <form method="post" action="/scope/entries" class="row"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="{{ kind }}">
 <label>Add <input name="value" required maxlength="300" placeholder="{{ hint }}"></label><button>Add</button></form>
 </section>

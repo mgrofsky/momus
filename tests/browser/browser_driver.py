@@ -2,7 +2,7 @@
 """browser_driver.py - drives the lab brain in Chromium for tests/e2e/run_browser.sh, by clicking and typing in the
 pages as a person would. Runs inside the test-only browser container (tests/browser/Dockerfile), which joins only the
 lab brain's internal network and opens http://brain:8080. Playwright sync API only. Prints PASS/FAIL lines in the
-form of tests/e2e/ui_driver.py, plus XFAIL lines for the known layout failures listed below; exit 1 if any FAIL.
+form of tests/e2e/ui_driver.py; exit 1 if any FAIL.
 
   browser_driver.py --base http://brain:8080 [--shots DIR]   (BOOTSTRAP_TOKEN in the environment)
 
@@ -21,7 +21,6 @@ from playwright.sync_api import TimeoutError as PWTimeout
 from playwright.sync_api import sync_playwright
 
 results = []
-xfails = []
 USER = "browser-admin"
 PASSWORD = "browser lab password 1"
 TARGETS = ("target.demo.test", "notice.demo.test")
@@ -44,6 +43,7 @@ PAGES = [
     ("settings",           "/settings",             True),
     ("audit",              "/audit",                True),
     ("asset",              "{asset}",               False),
+    ("job",                "{job}",                 False),
     ("finding",            "{finding}",             False),
     ("docs-data-flows",    "/docs/data-flows",      False),
     ("docs-version-watch", "/docs/version-watch",   False),
@@ -52,9 +52,16 @@ PAGES = [
 WIDTHS = {"desktop": (1440, 900), "narrow": (390, 844)}
 THEMES = ("light", "dark")
 
-# Known layout failures for step 17: (page key, width name) -> what fails. The horizontal-scroll check for these is
-# reported as XFAIL. If a listed page stops scrolling sideways, the check FAILs, so the fix has to remove its line.
-KNOWN_LAYOUT_FAILURES = {}
+# The design system's checks (type scale, controls, sticky table headers, one-line identifiers, contrast) run on these
+# pages at both widths in both themes.
+LAYOUT_PAGES = ("assets", "scope", "runs")
+# Detail pages hold the full value: no table cell on them is clipped (long values wrap), while identifiers and dates
+# still stay on one line. List pages clip long values with an ellipsis.
+DETAIL_PAGES = ("asset", "finding", "job")
+FONT_SIZES = (28, 20, 15, 13, 12, 11)
+FONT_WEIGHTS = ("400", "600")
+# table columns whose cells hold a host name, a job or run id, an address or a date: they must stay on one line
+ONE_LINE_HEADERS = r"^(host|job|run|addresses|addresses now|name|queued|ended|started|finished|when|date)$"
 
 CSP_LISTENER = """
 document.addEventListener('securitypolicyviolation', (e) => {
@@ -63,20 +70,225 @@ document.addEventListener('securitypolicyviolation', (e) => {
 });
 """
 
+# In-page helpers for the design-system checks. Each returns a short list of problems (empty when the page passes).
+TEXT_JS = """
+([sizes, weights]) => {
+  const out = [];
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) {
+    const n = walk.currentNode, el = n.parentElement;
+    if (!el || !n.textContent.trim() || !el.getClientRects().length) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || el.closest('svg, option, script, style')) continue;
+    const size = parseFloat(cs.fontSize), weight = cs.fontWeight;
+    if (!sizes.includes(size) || !weights.includes(weight))
+      out.push(el.tagName.toLowerCase() + '.' + el.className + ' ' + size + 'px/' + weight + ' "' + n.textContent.trim().slice(0, 30) + '"');
+  }
+  return [...new Set(out)].slice(0, 8);
+}
+"""
+
+CONTRAST_JS = """
+() => {
+  const rgb = (s) => { const m = s.match(/rgba?\\(([^)]+)\\)/); if (!m) return null;
+    const p = m[1].split(/[ ,\\/]+/).filter(Boolean).map(Number); return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1]; };
+  const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
+  const blend = (top, under) => [0, 1, 2].map(i => top[i] * top[3] + under[i] * (1 - top[3])).concat([1]);
+  const background = (el) => {
+    const layers = [];
+    for (let e = el; e; e = e.parentElement) { const b = rgb(getComputedStyle(e).backgroundColor); if (b && b[3] > 0) { layers.push(b); if (b[3] >= 1) break; } }
+    let c = layers.length && layers[layers.length - 1][3] >= 1 ? layers.pop() : rgb(getComputedStyle(document.documentElement).backgroundColor) || [255, 255, 255, 1];
+    if (c[3] < 1) c = blend(c, [255, 255, 255, 1]);
+    while (layers.length) c = blend(layers.pop(), c);
+    return c;
+  };
+  const out = []; let checked = 0;
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) {
+    const n = walk.currentNode, el = n.parentElement;
+    if (!el || !n.textContent.trim() || !el.getClientRects().length || el.closest('svg, option, [disabled]')) continue;
+    const bg = background(el), fg = blend(rgb(getComputedStyle(el).color), bg);
+    const a = lum(fg), b = lum(bg), ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    checked++;
+    if (ratio < 4.5) out.push(ratio.toFixed(2) + ' ' + el.tagName.toLowerCase() + '.' + el.className + ' "' + n.textContent.trim().slice(0, 30) + '"');
+  }
+  return {checked, problems: [...new Set(out)].slice(0, 8)};
+}
+"""
+
+CONTROLS_JS = """
+() => {
+  const sel = 'main input:not([type=checkbox]):not([type=hidden]), main select, main textarea, main button:not(.small):not(.link)';
+  const seen = {};
+  for (const el of document.querySelectorAll(sel)) {
+    if (!el.getClientRects().length) continue;
+    const cs = getComputedStyle(el), k = 'min-height ' + cs.minHeight + ', radius ' + cs.borderTopLeftRadius + ', font ' + cs.fontSize;
+    (seen[k] = seen[k] || []).push(el.tagName.toLowerCase() + (el.name ? '[' + el.name + ']' : '') + (el.textContent.trim() ? ' "' + el.textContent.trim().slice(0, 20) + '"' : ''));
+  }
+  return seen;
+}
+"""
+
+ONE_LINE_JS = """
+(pattern) => {
+  const re = new RegExp(pattern, 'i'), out = []; let checked = 0;
+  for (const table of document.querySelectorAll('main table')) {
+    const cols = [...table.querySelectorAll('thead th')].map((th, i) => re.test(th.textContent.trim()) ? i : -1).filter(i => i >= 0);
+    for (const tr of table.querySelectorAll('tbody tr')) {
+      for (const i of cols) {
+        const td = tr.children[i];
+        if (!td || !td.getClientRects().length || !td.textContent.trim()) continue;
+        // the height of the cell's own text (a Range over its contents), not of the cell: a taller neighbour sets
+        // the row's height
+        const lh = parseFloat(getComputedStyle(td).lineHeight), range = document.createRange();
+        range.selectNodeContents(td);
+        const h = range.getBoundingClientRect().height;
+        checked++;
+        if (h > lh * 1.5) out.push(td.textContent.trim().slice(0, 40) + ' is ' + Math.round(h) + 'px tall, line ' + Math.round(lh) + 'px');
+      }
+    }
+  }
+  // every date written anywhere in the page (YYYY-MM-DD HH:MM UTC) stays on one line
+  const dre = /\\d{4}-\\d{2}-\\d{2}\\s\\d{2}:\\d{2}\\sUTC/g;
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) {
+    const n = walk.currentNode;
+    if (!n.parentElement || !n.parentElement.getClientRects().length) continue;
+    for (const m of n.textContent.matchAll(dre)) {
+      const r = document.createRange(); r.setStart(n, m.index); r.setEnd(n, m.index + m[0].length);
+      const tops = new Set([...r.getClientRects()].map(x => Math.round(x.top)));
+      checked++;
+      if (tops.size > 1) out.push('date "' + m[0] + '" breaks across ' + tops.size + ' lines');
+    }
+  }
+  return {checked, problems: out.slice(0, 6)};
+}
+"""
+
+CLIPPED_JS = """
+() => {
+  const out = []; let checked = 0;
+  for (const td of document.querySelectorAll('main td')) {
+    if (!td.getClientRects().length) continue;
+    checked++;
+    const cs = getComputedStyle(td);
+    if (cs.textOverflow === 'ellipsis' || td.scrollWidth > td.clientWidth + 1)
+      out.push(td.textContent.trim().slice(0, 40) + ' (scrollWidth ' + td.scrollWidth + ' > ' + td.clientWidth + ', text-overflow ' + cs.textOverflow + ')');
+  }
+  return {checked, problems: out.slice(0, 6)};
+}
+"""
+
+STICKY_JS = """
+() => {
+  const wrap = [...document.querySelectorAll('main .scroll')].find(w => w.querySelector('thead th') && w.getClientRects().length);
+  if (!wrap) return {error: 'no table wrapper on the page'};
+  const before = wrap.style.maxHeight;
+  wrap.style.maxHeight = '56px';               // CSSOM, allowed by the policy: makes the wrapper scroll with few rows
+  wrap.scrollTop = 40;
+  const th = wrap.querySelector('thead th');
+  const r = {scrolled: wrap.scrollTop, headerTop: Math.round(th.getBoundingClientRect().top), wrapTop: Math.round(wrap.getBoundingClientRect().top),
+             position: getComputedStyle(th).position};
+  wrap.scrollTop = 0; wrap.style.maxHeight = before;
+  return r;
+}
+"""
+
+
+def layout_checks(page, name, width_name):
+    """The design system on one page: type scale, control sizes, sticky table header (desktop), identifiers on one
+    line, and contrast of every visible text against its background."""
+    bad = page.evaluate(TEXT_JS, [list(FONT_SIZES), list(FONT_WEIGHTS)])
+    check(f"{name}: every visible text is at one of the six type sizes and weight 400 or 600", not bad, bad)
+    seen = page.evaluate(CONTROLS_JS)
+    check(f"{name}: every visible input, select and button in the main column has one min-height, radius and font size ({len(seen)} kind)",
+          len(seen) == 1, seen)
+    lines = page.evaluate(ONE_LINE_JS, ONE_LINE_HEADERS)
+    check(f"{name}: no host, id, address or date cell is taller than one line, and no date anywhere breaks ({lines['checked']} checked)",
+          lines["checked"] > 0 and not lines["problems"], lines["problems"] or "no such cell found")
+    con = page.evaluate(CONTRAST_JS)
+    check(f"{name}: all visible text has a contrast of at least 4.5:1 against its background ({con['checked']} texts)",
+          con["checked"] > 0 and not con["problems"], con["problems"])
+    if width_name == "desktop":
+        st = page.evaluate(STICKY_JS)
+        ok = not st.get("error") and st["scrolled"] > 0 and st["position"] == "sticky" and abs(st["headerTop"] - st["wrapTop"]) <= 2
+        check(f"{name}: the table header stays in view when its wrapper is scrolled (sticky)", ok, st)
+
+
+
+def detail_checks(page, name):
+    """A detail page shows every value in full: no clipped cell; identifiers and dates on one line."""
+    clipped = page.evaluate(CLIPPED_JS)
+    check(f"{name}: no table cell on this detail page is clipped (long values wrap) ({clipped['checked']} cells)",
+          not clipped["problems"], clipped["problems"])
+    lines = page.evaluate(ONE_LINE_JS, ONE_LINE_HEADERS)
+    check(f"{name}: identifiers and dates stay on one line ({lines['checked']} checked)",
+          lines["checked"] > 0 and not lines["problems"], lines["problems"] or "nothing checked")
+
+
+def outside_click_stays(page):
+    """A click on the page heading, outside every table, must not navigate (a stretched link that escaped its row
+    would take it)."""
+    before = page.url
+    page.locator("main h1").first.click()
+    page.wait_for_timeout(300)
+    return page.url == before
+
+
+def row_click_checks(page, base, name, key, found):
+    """A click on a non-link cell opens the row's page; a click outside the table does nothing."""
+    want = found.get("asset") if key == "assets" else found.get("job")
+    check(f"{name}: a click outside the table does not navigate", outside_click_stays(page), page.url)
+    row = page.locator("main table tbody tr.row-link").filter(has=page.locator(f'a.row-open[href="{want}"]'))
+    if not row.count():
+        check(f"{name}: a click on a non-link cell opens the row's page", False, f"no row linking {want}")
+        return
+    row.first.locator("td").nth(1).scroll_into_view_if_needed()
+    click_cell(page, row.first.locator("td").nth(1))
+    check(f"{name}: a click on a non-link cell opens the row's page", urllib.parse.urlsplit(page.url).path == want, page.url)
+    page.goto(base + ("/assets" if key == "assets" else "/runs"))
+
+
+def filter_checks(page, base, name):
+    form = page.locator('form[action="/assets"]')
+    form.get_by_label("Host contains").fill("target.demo")
+    with page.expect_navigation():
+        form.get_by_role("button", name="Filter").click()
+    rows = page.locator("main table tbody tr")
+    kept = rows.count() == 1 and "target.demo.test" in rows.first.inner_text() and form.is_visible()
+    form.get_by_label("Host contains").fill("zzz-no-such-host")
+    with page.expect_navigation():
+        form.get_by_role("button", name="Filter").click()
+    empty = page.locator("main p.empty")
+    none = not page.locator("main table").count() and empty.count() == 1 and empty.inner_text().strip() == "No host matches the filter."
+    check(f"{name}: the filter row keeps the matching row, stays in place, and shows the one-sentence empty state for no match",
+          kept and none and form.is_visible(), page.url)
+    page.goto(base + "/assets")
+
+
+def webkit_rows(p, base, state, found):
+    """The stretched row link in WebKit too (Safari's engine), whose handling of a positioned table row differs
+    historically: a non-link cell opens the row's page, and a click outside the table does nothing."""
+    try:
+        wk = p.webkit.launch()
+    except Exception as e:                   # the browser image ships WebKit; say so plainly if it does not
+        check("webkit the engine starts", False, f"{type(e).__name__}: {e}")
+        return
+    ctx = wk.new_context(viewport={"width": 1440, "height": 900}, storage_state=state)
+    page = ctx.new_page()
+    page.set_default_timeout(15_000)
+    for key, path in (("assets", "/assets"), ("runs", "/runs")):
+        page.goto(base + path)
+        row_click_checks(page, base, f"webkit {key} desktop", key, found)
+    ctx.close()
+    wk.close()
+
 
 def check(name, ok, detail=""):
     results.append(bool(ok))
     print(f"{'PASS' if ok else 'FAIL'} {name}" + ("" if ok or not detail else f"  [{str(detail)[:400]}]"), flush=True)
     return ok
-
-
-def expected_failure(name, ok, reason, detail=""):
-    """A check marked as a known failure: XFAIL while it fails, FAIL once it passes (so the marker gets removed)."""
-    if ok:
-        return check(f"{name} (marked as a known layout failure for step 17, but it passes now: remove the marker)", False)
-    xfails.append(name)
-    print(f"XFAIL {name}  [known layout failure for step 17: {reason}; {str(detail)[:200]}]", flush=True)
-    return True
 
 
 class Watch:
@@ -155,6 +367,14 @@ def job_state_in_page(page, job_id, timeout):
     return state
 
 
+def click_cell(page, cell):
+    """Click the middle of a table cell with the mouse, as a person would. A plain locator click refuses, because the
+    row's stretched link lies over the cell: that link is what is meant to receive the click."""
+    box = cell.bounding_box()
+    with page.expect_navigation():
+        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+
+
 def track_navigations(page):
     navs = []
     page.on("framenavigated", lambda f: navs.append(f.url) if f == page.main_frame else None)
@@ -181,7 +401,7 @@ def queue_job(page, ctx, base, label):
     return job
 
 
-def flows(page, ctx, base, token, watch):
+def flows(page, ctx, base, token, watch, shots=""):
     found = {}
 
     # 1. first account
@@ -275,15 +495,48 @@ def flows(page, ctx, base, token, watch):
     check(f"browser 3 the full job reaches done in the Runs page ({int(time.time() - t0)}s)", st == "done", st)
     page_clean(watch, "browser 3 runs (full)")
 
+    # 3b. a Jobs row opens the job page: click a cell that is not a link (the job's type)
+    nav(page, "Runs")
+    row = page.locator("#jobs-live tbody tr").filter(has=page.locator("code", has_text=full or "-"))
+    if row.count():
+        click_cell(page, row.first.locator("td").nth(1))      # the job's type, not the link
+        found["job"] = urllib.parse.urlsplit(page.url).path
+    check("browser 3 clicking a non-link cell of a Jobs row opens that job's page",
+          found.get("job") == f"/runs/{full}" and page.locator("main h1").inner_text().strip() == f"Job {full}", page.url)
+    page_clean(watch, "browser 3 job page")
+
     # 4. assets
     nav(page, "Assets")
     link = page.locator("main table a").filter(has_text="target.demo.test")
     check("browser 4 the Assets table lists the lab host", link.count() >= 1)
     if link.count():
-        with page.expect_navigation():
-            link.first.click()
+        page.get_by_role("button", name="Filter").focus()
+        page.keyboard.press("Tab")
+        focus = page.evaluate("() => { const a = document.activeElement; const cs = getComputedStyle(a);"
+                              " return [a.className, cs.outlineStyle, cs.outlineWidth]; }")
+        check("browser 4 keyboard focus lands on the row's link and shows the focus ring", focus == ["row-open", "solid", "2px"], focus)
+        if shots:
+            page.screenshot(path=os.path.join(shots, "assets-focus-desktop-light.png"))
+        row = page.locator("main table tbody tr").filter(has=page.locator("a.row-open", has_text="target.demo.test"))
+        click_cell(page, row.first.locator("td").nth(1))      # the class cell, not the link
         found["asset"] = urllib.parse.urlsplit(page.url).path
-        check("browser 4 the asset's own page opens", page.locator("main h1").inner_text().strip() == "target.demo.test", page.url)
+        check("browser 4 clicking a non-link cell of an Assets row opens the asset's own page",
+              page.locator("main h1").inner_text().strip() == "target.demo.test", page.url)
+    nav(page, "Assets")
+    form = page.locator('form[action="/assets"]')
+    form.get_by_label("Host contains").fill("target.demo")
+    with page.expect_navigation():
+        form.get_by_role("button", name="Filter").click()
+    rows = page.locator("main table tbody tr")
+    check("browser 4 the Assets filter keeps the lab host's row when part of its name is typed",
+          rows.count() == 1 and "target.demo.test" in rows.first.inner_text(), page.url)
+    form.get_by_label("Host contains").fill("zzz-no-such-host")
+    with page.expect_navigation():
+        form.get_by_role("button", name="Filter").click()
+    empty = page.locator("main p.empty")
+    check("browser 4 a filter that matches nothing shows the one-sentence empty state",
+          not page.locator("main table").count() and empty.count() == 1 and empty.inner_text().strip() == "No host matches the filter.",
+          empty.all_inner_texts())
     page_clean(watch, "browser 4 assets")
 
     # 5. findings
@@ -316,10 +569,23 @@ def csp_self_test(page, watch, base):
                          " document.body.appendChild(d); const r = document.documentElement.scrollWidth >"
                          " document.documentElement.clientWidth; d.remove(); return r; }")
     check("browser 0 the sideways-scroll check detects a page wider than the window (a 3000px element added to it)", wide)
+    # the design-system detectors fire on a planted problem (so their passes are not vacuous)
+    page.evaluate("() => { const p = document.createElement('p'); p.id = 'planted-size'; p.textContent = 'planted 17px text';"
+                  " p.style.fontSize = '17px'; document.querySelector('main').appendChild(p);"
+                  " const t = document.createElement('table'); t.id = 'planted-table';"
+                  " t.innerHTML = '<thead><tr><th>Host</th></tr></thead><tbody><tr><td>planted host name that wraps 2026-01-01 00:00 UTC</td></tr></tbody>';"
+                  " t.querySelector('td').style.width = '60px'; t.querySelector('td').style.whiteSpace = 'normal';"
+                  " t.style.width = '80px'; t.style.tableLayout = 'fixed'; document.querySelector('main').appendChild(t); }")
+    bad = page.evaluate(TEXT_JS, [list(FONT_SIZES), list(FONT_WEIGHTS)])
+    check("browser 0 the type-scale check reports a planted 17px text", any("17px" in x for x in bad), bad)
+    lines = page.evaluate(ONE_LINE_JS, ONE_LINE_HEADERS)
+    check("browser 0 the one-line check reports a planted wrapped host cell and a wrapped date",
+          any(x.startswith("planted host") for x in lines["problems"]) and any(x.startswith("date ") for x in lines["problems"]), lines)
+    page.evaluate("() => { document.getElementById('planted-size').remove(); document.getElementById('planted-table').remove(); }")
 
 
 def sweep(browser, base, state, found, shots):
-    paths = {"asset": found.get("asset"), "finding": found.get("finding")}
+    paths = {"asset": found.get("asset"), "finding": found.get("finding"), "job": found.get("job")}
     backgrounds = {}
     for width_name, (w, h) in WIDTHS.items():
         for theme in THEMES:
@@ -362,13 +628,17 @@ def sweep(browser, base, state, found, shots):
                       problems[:5] or (menu_detail if not menu_ok else f"heading visible: {heading.is_visible()}"))
                 sw, cw = page.evaluate("() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]")
                 over = f"scrollWidth {sw} > clientWidth {cw}"
-                label = f"{name}: the document does not scroll horizontally"
-                if (key, width_name) in KNOWN_LAYOUT_FAILURES:
-                    expected_failure(label, sw <= cw, KNOWN_LAYOUT_FAILURES[(key, width_name)], over)
-                else:
-                    check(label, sw <= cw, over)
+                check(f"{name}: the document does not scroll horizontally", sw <= cw, over)
                 if shots:
                     page.screenshot(path=os.path.join(shots, f"{key}-{width_name}-{theme}.png"), full_page=True)
+                if key in LAYOUT_PAGES:
+                    layout_checks(page, name, width_name)
+                if key in DETAIL_PAGES:
+                    detail_checks(page, name)
+                if key in ("assets", "runs"):
+                    row_click_checks(page, base, name, key, found)
+                if key == "assets":
+                    filter_checks(page, base, name)
             ctx.close()
     check("sweep light and dark themes really differ (the page background changes with the color scheme)",
           backgrounds.get("light") and backgrounds.get("dark") and backgrounds["light"] != backgrounds["dark"], backgrounds)
@@ -404,13 +674,14 @@ def main():
         page.set_default_timeout(15_000)
         try:
             csp_self_test(page, watch, base)
-            found = flows(page, ctx, base, token, watch)
+            found = flows(page, ctx, base, token, watch, a.shots)
+            webkit_rows(p, base, ctx.storage_state(), found)
             sweep(browser, base, ctx.storage_state(), found, a.shots)
             sign_out(page, base, watch)
         except Exception as e:      # a step that cannot go on is a failure with its reason, not a traceback
             check(f"browser the run stopped at {page.url}", False, f"{type(e).__name__}: {e}")
         browser.close()
-    print(f"driver: {sum(results)} passed, {len(results) - sum(results)} failed, {len(xfails)} expected failures", flush=True)
+    print(f"driver: {sum(results)} passed, {len(results) - sum(results)} failed", flush=True)
     return 0 if all(results) else 1
 
 

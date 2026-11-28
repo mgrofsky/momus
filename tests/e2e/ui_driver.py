@@ -259,6 +259,7 @@ def main():
              "/api/v1/schedules", "/api/v1/version-watch", "/api/v1/audit", "/api/v1/settings", "/api/v1/openapi.json",
              "/analyst/runs/1", "/api/v1/analyst", "/api/v1/analyst/runs/1", "/docs/analyst"]
     paths += [f"/analyst/proposals/{pid}", f"/api/v1/analyst/proposals/{pid}"] if pid else []
+    paths += [f"/runs/{j}" for j in (inv, full, vw) if j] + ["/assets?host=target&class=owned&open=1"]
     paths += [f"/findings/{k}" for k in keys] + [f"/api/v1/findings/{k}" for k in keys]
     _, ad = b.api("/api/v1/assets")
     hosts = [r["hostname"] for r in (ad or {}).get("rows", [])]
@@ -271,10 +272,10 @@ def main():
     check(f"ui 7 {len(paths)} pages and API responses load with the content security policy", not bad, bad)
 
     title = canon["script"]["title"]
-    _, _, assets_page = b.get("/assets")
+    _, _, asset_page = b.get("/assets/target.demo.test")    # the page title left the Assets list for the asset's own page
     def esc(t):   # Jinja writes ' as &#39; and " as &#34; (Python's html.escape writes &#x27; and &quot;): both are escapes
         return html.escape(t, quote=True).replace("&#x27;", "&#39;").replace("&quot;", "&#34;")
-    check("ui 7 the script-tag title is shown escaped on the assets page", esc(title) in assets_page, esc(title))
+    check("ui 7 the script-tag title is shown escaped on the asset's own page", esc(title) in asset_page, esc(title))
     live = [p for p, t in b.seen if "<script>alert(" in t]
     check("ui 7 the script-tag title is never a live tag in any page or API response", not live, live)
 

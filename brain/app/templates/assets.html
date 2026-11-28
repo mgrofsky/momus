@@ -3,21 +3,29 @@
 {% block body %}
 <h1>Assets</h1>
 {% include "_snapshot_state.html" %}
-{% if d.run_id %}<p class="note">Inventory from run <code>{{ d.run_id }}</code>: {{ d.rows|length }} host(s).</p>{% endif %}
+{% set fl = d.filters %}
+{% if d.run_id %}
+<form method="get" action="/assets" class="filters" role="search" aria-label="Filter assets">
+  <label>Host contains <input name="host" value="{{ fl.host }}" maxlength="253" autocomplete="off" spellcheck="false"></label>
+  <label>Class <select name="class"><option value="">any</option>{% for x in d.classes %}<option{% if fl.klass == x %} selected{% endif %}>{{ x }}</option>{% endfor %}</select></label>
+  <label class="check"><input type="checkbox" name="open" value="1"{% if fl.open %} checked{% endif %}> With open findings</label>
+  <button>Filter</button>
+  {% if d.filtered %}<a href="/assets">Clear</a>{% endif %}
+</form>
+<p class="note">Inventory from run <code>{{ d.run_id }}</code>: {{ d.rows|length }} host(s){% if d.filtered %} match the filter{% endif %}.</p>
+{% endif %}
 {% if d.rows %}
 <div class="scroll"><table>
-<thead><tr><th>Host</th><th>Class</th><th>Title</th><th>Addresses</th><th>Hosting</th><th>Technology</th><th>Certificate</th><th>Ports</th></tr></thead>
+<thead><tr><th>Host</th><th>Class</th><th>Addresses</th><th>Web server</th><th class="num">Open findings</th></tr></thead>
 <tbody>
-{% for r in d.rows %}<tr>
-  <td>{% if r.hostname is hostname %}<a href="/assets/{{ r.hostname|urlencode }}"><code>{{ r.hostname }}</code></a>{% else %}<code>{{ r.hostname }}</code>{% endif %}</td>
-  <td>{{ r.class }}</td>
-  <td>{{ r.title or "-" }}</td>
-  <td>{% for ip in r.ips[:4] %}<code>{{ ip }}</code> {% endfor %}{% if r.ips|length > 4 %}+{{ r.ips|length - 4 }}{% endif %}</td>
-  <td>{{ r.hosting or "-" }}{% if r.cdn %} · {{ r.cdn }}{% endif %}</td>
-  <td>{{ (r.tech[:5])|join(", ") or (r.web_server or "-") }}</td>
-  <td>{{ r.cert_issuer or "-" }}{% if r.cert_expiry %}, expires {{ r.cert_expiry }}{% endif %}</td>
-  <td>{{ r.ports|join(" ") or "-" }}</td>
+{% for r in d.rows %}{% set linked = r.hostname is hostname %}<tr{% if linked %} class="row-link"{% endif %}>
+  <td class="clip">{% if linked %}<a class="row-open" href="/assets/{{ r.hostname|urlencode }}"><code>{{ r.hostname }}</code></a>{% else %}<code>{{ r.hostname }}</code>{% endif %}</td>
+  <td class="nowrap">{{ r.class or "-" }}</td>
+  <td class="clip">{% for ip in r.ips[:2] %}<code>{{ ip }}</code> {% endfor %}{% if r.ips|length > 2 %}+{{ r.ips|length - 2 }}{% endif %}</td>
+  <td class="clip">{{ r.web_server or r.server or "-" }}</td>
+  <td class="num">{% if linked and r.open_findings %}<a href="/findings?{{ {'host': r.hostname, 'state': 'open', 'marked': 'any'}|urlencode }}">{{ r.open_findings }}</a>{% else %}{{ r.open_findings|n }}{% endif %}</td>
 </tr>{% endfor %}
 </tbody></table></div>
-{% elif d.snapshot.state == "ok" %}<p class="note">No hosts in the snapshot.</p>{% endif %}
+{% elif d.filtered %}<p class="empty">No host matches the filter.</p>
+{% elif d.snapshot.state == "ok" %}<p class="empty">No hosts in the snapshot.</p>{% endif %}
 {% endblock %}

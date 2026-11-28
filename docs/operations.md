@@ -149,7 +149,7 @@ Put the UI behind a network control as well (a VPN, or an allow-list at the prox
 
 Check these, in order:
 
-1. **The job's status.** The Runs page shows each job's state, phase, exit codes, and reason. A job that failed or was rejected did not scan.
+1. **The job's status.** The Runs page shows each job's state and phase or reason; open the job for its exit codes, counts, and full reason. A job that failed or was rejected did not scan.
 2. **DNS proof.** The Scope page shows each domain's verification state and the TXT record to publish. The scanner sends nothing to a domain that is not verified. "Check DNS proof now" queues a `scope-sync` job that checks again. When no domain passes the DNS proof, the run stops with "no apex passed the DNS proof check; nothing may be scanned" in the run's `recon.log`.
 3. **Approval and held-back hosts.** Without an approved inventory, a full run does discovery and web checks only (no port scan, TLS scan, or templates), and a recheck cannot be queued. Hosts found after the approved inventory, hosts whose address changed after it, and hosts whose domain was added after it are held back from active checks; the Scope page lists them with the reason. Approve a newer inventory to include them.
 4. **Scope.** Exclusions remove hosts and addresses. The port scan runs only on addresses inside your owned ranges or on hosts listed as approved hosts. In the run folder, `scope_rejected.jsonl` lists every rejection by the scope checks, and `coverage/<source>.txt` lists the hosts handed to each tool.

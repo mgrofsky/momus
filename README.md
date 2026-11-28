@@ -48,7 +48,7 @@ The log shows a one-time bootstrap token. Open `http://127.0.0.1:8080/bootstrap`
 1. On **Scope**, add `target.demo.test` and `notice.demo.test` one at a time. Keep **Kind** set to **lab target (demo network only)** and confirm the ownership statement for each. Lab targets need no public DNS record.
 2. On **Runs**, queue an **inventory**. It discovers the two lab hosts and does web fingerprinting. Wait for the job to show **done**.
 3. On **Scope**, expand **Review inventory** and check the hosts and addresses, then click **Approve after review**. Under **Approved hosts (port scans allowed)**, add `target.demo.test` if you want the full lab check to include port scans of that target.
-4. On **Runs**, queue a **full** run and wait for **done**. Open **Findings**, **Assets**, and **Runs** to explore the results and download the report. The lab banner confirms that these are demo results.
+4. On **Runs**, queue a **full** run and wait for **done**. Open **Findings** and **Assets** to explore the results, and open the job on **Runs** to download its report. The lab banner confirms that these are demo results.
 
 The UI bridge publishes to `127.0.0.1` only. The scanner, brain, and demo target have no published ports, and the brain still has no network shared with the scanner. The bridge is the only lab container with a host-facing network; that network has an outbound route, although the bridge only connects to the brain. The optional analyst uses a built-in mock provider and sends nothing to a model service. For an automated walkthrough of the same web flow, run `tests/e2e/run_demo_ui.sh` on a fresh lab; its driver uses HTTP and does not test rendered layout.
 

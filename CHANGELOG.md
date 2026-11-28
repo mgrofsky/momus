@@ -17,7 +17,9 @@ All notable changes to this project are recorded in this file. The format follow
 
 - **License:** Momus is now licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-only). Version 0.1.0 was released under the MIT License and stays under it.
 - The Runs page shows a job in progress as a neutral status line, not in the red error style, so a click that worked no longer looks refused. The red line is kept for a click that was turned down.
-- Refreshed the web interface's typography, spacing, colors, and responsive layouts, including the Overview, Runs, Analyst, and Settings pages.
+- Reworked the web interface on one set of design tokens: system fonts at six sizes and two weights, one spacing scale, one control height and focus ring, cards without shadows, and less helper text (one sentence per section, linking the documentation for the rest). Tables keep their header in view while they scroll, keep host names, ids, addresses, and dates on one line, clip long values, and open the row's detail page from anywhere in the row. Red is used only for errors.
+- The Assets page lists host, class, addresses, web server, and a count of open findings that links to the findings for that host, with a filter row above the table (host name contains, class, with open findings). Title, hosting, technology, certificate, and ports moved to the asset's own page.
+- The Runs page's Jobs table shows each job's report files as a count; each job has its own page (`/runs/<job id>`) with its facts and its report downloads.
 - Pinned the scanner image's baked nuclei templates to a SHA-256-verified release archive, avoiding the updater's rate-limited build step.
 
 ### Fixed

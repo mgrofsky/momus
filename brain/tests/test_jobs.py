@@ -365,8 +365,8 @@ def test_held_back_addresses_domains_and_counts_come_from_the_scanner(admin, set
     assert "<code>192.0.2.99</code>" in page and "(was 192.0.2.1)" in page and "999.1.1.1" not in page
     assert "<i>x</i>" not in page and "&lt;i&gt;" not in page
     assert "1 domain(s) scanned, 1 held back because they were added after the approved inventory, 0 pending" in page
-    runs = admin.get("/runs").text
-    assert "Domains: 1 scanned, 1 held back (added after the approved inventory), 0 pending (not verified)" in runs
+    job = admin.get("/runs/full-2").text          # the domain counts moved from the Jobs table to the job's own page
+    assert "<dt>Domains</dt><dd>1 scanned, 1 held back (added after the approved inventory), 0 pending (not verified)</dd>" in job
     api = admin.get("/api/v1/scope").json()
     assert api["domain_counts"] == {"job_id": "full-2", "scanned": 1, "held_back": 1, "pending": 0}
     held = {h["host"]: h for h in api["held_back"]["hosts"]}

@@ -18,6 +18,8 @@ Items 1, 4, and 5 can start independently. Items 2 and 3 build on the tokens and
 
 ## 1. Interface rework
 
+**Status.** Built, not yet released: see Unreleased in the [changelog](../CHANGELOG.md).
+
 **Problem.** Pages carry too much text at too many sizes. Tables are wide and dense, most of all on Assets. Dropdowns and form rows are tight. Helper paragraphs repeat what the documentation says. The result is hard to scan when the pages hold real data.
 
 **Plan.**
@@ -89,6 +91,8 @@ Items 1, 4, and 5 can start independently. Items 2 and 3 build on the tokens and
 **Done means.** With the setting off, the test suite proves no connection is attempted. With it on, tests against recorded responses cover matching, version ranges, rate limiting, a failed or malformed response, and the cache. The version-watch documentation explains what a listed CVE does and does not prove.
 
 ## 5. Test and security tooling
+
+**Status.** The browser tests are built (`tests/e2e/run_browser.sh`), not yet released. Static analysis, the dynamic scan, and the dependency and image scans are not built yet.
 
 **Problem.** A defect in 0.1.0 (the Scope page did not show a new domain's DNS record until reloaded) passed every test, because the interface tests drive the pages over HTTP and never run them in a browser. The repository also has no static analysis of its own code and no dynamic scan of its own web application.
 

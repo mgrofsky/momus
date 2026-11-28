@@ -6,7 +6,8 @@
 # the Scope page (a new domain's DNS proof record must appear without a reload), an inventory, its approval, a full
 # run, the assets, a finding's evidence and sign-out, then visits every page at desktop and narrow widths in light
 # and dark, checking for script errors, failed requests, content-security-policy violations, sideways scrolling,
-# the heading and the menu. Cleans up everything it created. Run it on its own (not at the same time as run_demo.sh
+# the heading and the menu, and (on Assets, Scope and Runs) the design system: type scale, control sizes, sticky
+# table headers, identifiers on one line, and text contrast. Cleans up everything it created. Run it on its own (not at the same time as run_demo.sh
 # or run_demo_ui.sh: all three use the lab range 10.89.47.0/24).
 #   tests/e2e/run_browser.sh
 #   MOMUS_BROWSER_SHOTS=/some/folder/outside/the/repo tests/e2e/run_browser.sh   # also save a PNG of each page
@@ -17,9 +18,9 @@ PROJECT=momus-browser
 SHOTS=${MOMUS_BROWSER_SHOTS:-}
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/momus-e2e-browser.XXXXXX")
 dc(){ docker compose -p "$PROJECT" -f "$ROOT/compose.yaml" -f "$ROOT/compose.lab.yaml" -f "$ROOT/tests/e2e/compose.browser-e2e.yaml" "$@"; }
-PASS=0; FAIL=0; XFAIL=0
+PASS=0; FAIL=0
 check(){ if [ "$2" -eq 0 ]; then PASS=$((PASS+1)); echo "PASS $1"; else FAIL=$((FAIL+1)); echo "FAIL $1${3:+  [$3]}"; fi; }
-summary(){ echo "SUMMARY: $PASS passed, $FAIL failed$([ "$XFAIL" -gt 0 ] && echo ", $XFAIL expected failures (known layout failures for step 17)")"; }
+summary(){ echo "SUMMARY: $PASS passed, $FAIL failed"; }
 cleanup(){ dc --profile dev down -v --remove-orphans >/dev/null 2>&1; rm -rf "$WORK"; }
 trap cleanup EXIT
 T0=$(date +%s)
@@ -71,14 +72,13 @@ BOOTSTRAP_TOKEN="$TOKEN" docker exec -e BOOTSTRAP_TOKEN "$BW" python3 -B /src/te
   --base http://brain:8080 ${SHOTS:+--shots /home/pwuser/shots} >"$WORK/driver.log" 2>&1; rc=$?
 cat "$WORK/driver.log"
 PASS=$((PASS + $(grep -c '^PASS' "$WORK/driver.log"))); FAIL=$((FAIL + $(grep -c '^FAIL' "$WORK/driver.log")))
-XFAIL=$((XFAIL + $(grep -c '^XFAIL' "$WORK/driver.log")))
 if [ $rc -ne 0 ] && ! grep -q '^FAIL' "$WORK/driver.log"; then FAIL=$((FAIL+1)); echo "FAIL browser_driver.py exited $rc"; fi
 
 if [ -n "$SHOTS" ]; then
   echo "== 7. screenshots"
   docker cp "$BW:/home/pwuser/shots/." "$SHOTS/" >"$WORK/cp.log" 2>&1
-  want=$(grep -cE '^(PASS|FAIL|XFAIL) sweep .*: the document does not scroll horizontally' "$WORK/driver.log")
-  n=0; for f in $(sed -nE 's/^(PASS|FAIL|XFAIL) sweep ([^ ]+) ([^ ]+) ([^ :]+): the document does not scroll.*/\2-\3-\4.png/p' "$WORK/driver.log"); do
+  want=$(grep -cE '^(PASS|FAIL) sweep .*: the document does not scroll horizontally' "$WORK/driver.log")
+  n=0; for f in $(sed -nE 's/^(PASS|FAIL) sweep ([^ ]+) ([^ ]+) ([^ :]+): the document does not scroll.*/\2-\3-\4.png/p' "$WORK/driver.log"); do
     [ -s "$SHOTS/$f" ] && n=$((n+1)); done
   check "7 a full-page screenshot of each page in the sweep is saved to MOMUS_BROWSER_SHOTS ($n of $want)" \
     "$([ "$want" -gt 0 ] && [ "$n" -eq "$want" ]; echo $?)" "$(cat "$WORK/cp.log")"

@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Job {{ j.job_id }}{% endblock %}
+{% block body %}
+<p class="back"><a href="/runs">Runs</a></p>
+<h1>Job <code>{{ j.job_id }}</code></h1>
+<dl class="facts">
+  <dt>Type</dt><dd>{{ j.type or "-" }}{% if j.lab %} (lab){% endif %}</dd>
+  <dt>State</dt><dd><span class="state s-{{ j.state }}">{{ "written, not yet picked up" if j.state == "written" else j.state }}</span>{% if j.no_status %} <span class="note">(no status file from the scanner)</span>{% endif %}</dd>
+  <dt>Phase</dt><dd>{{ j.phase or "-" }}</dd>
+  <dt>Reason</dt><dd>{{ j.reason or "-" }}</dd>
+  <dt>Queued</dt><dd><span class="nowrap">{{ j.queued_at|t }}</span></dd>
+  <dt>Started</dt><dd><span class="nowrap">{{ j.started_at|t if j.started_at else "-" }}</span></dd>
+  <dt>Ended</dt><dd><span class="nowrap">{{ j.ended_at|t if j.ended_at else "-" }}</span></dd>
+  <dt>Queued by</dt><dd>{{ j.created_by or "-" }}{% if j.trigger and j.trigger != "user" %} ({{ j.trigger }}){% endif %}</dd>
+  <dt>Scan run</dt><dd>{% if j.run_id %}<code>{{ j.run_id }}</code>{% else %}-{% endif %}</dd>
+  {% if j.domains %}<dt>Domains</dt><dd>{{ j.domains.scanned }} scanned, {{ j.domains.held_back }} held back (added after the approved inventory), {{ j.domains.pending }} pending (not verified)</dd>{% endif %}
+  <dt>Counts</dt><dd>{% for k, v in (j.counts or {}).items() %}{{ k|replace("_", " ") }} {{ v }}{% if not loop.last %}; {% endif %}{% else %}-{% endfor %}</dd>
+  <dt>Exit codes</dt><dd>{% for k, v in (j.exit_codes or {}).items() %}{{ k }} <code>{{ v }}</code>{% if not loop.last %}; {% endif %}{% else %}-{% endfor %}</dd>
+</dl>
+<h2>Reports</h2>
+{% if j.reports %}
+<ul class="plain">{% for r in j.reports %}<li>{% if j.run_id is job_id %}<a href="/runs/{{ j.run_id|urlencode }}/files/{{ r.name|urlencode }}" download>{{ r.name }}</a>{% else %}{{ r.name }}{% endif %}</li>{% endfor %}</ul>
+<p class="note">Reports download as files; they are never shown inside this application.</p>
+{% else %}<p class="note">No report files.</p>{% endif %}
+{% endblock %}

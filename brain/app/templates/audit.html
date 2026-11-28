@@ -8,9 +8,9 @@
   <label>Text <input name="q" value="{{ sel.q }}" maxlength="100"></label>
   <button>Filter</button>
 </form>
-<p class="note">Append-only. Newest first, 200 entries per page.</p>
+<p class="note">Append-only; newest first, 200 entries per page.</p>
 <div class="scroll"><table><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Detail</th><th>From</th></tr></thead><tbody>
-{% for r in rows %}<tr><td>{{ r.at|t }}</td><td>{{ r.actor }}</td><td>{{ r.action }}</td><td><code>{{ r.target or "" }}</code></td><td>{{ r.detail or "" }}</td><td>{{ r.address or "" }}</td></tr>{% endfor %}
+{% for r in rows %}<tr><td class="nowrap">{{ r.at|t }}</td><td class="clip">{{ r.actor }}</td><td class="nowrap">{{ r.action }}</td><td class="clip"><code>{{ r.target or "" }}</code></td><td>{{ r.detail or "" }}</td><td class="clip">{{ r.address or "" }}</td></tr>{% endfor %}
 </tbody></table></div>
 <p class="pager">{% if newest %}<a href="/audit">Newest entries</a> {% endif %}{% if older %}<a href="/audit?{{ older|urlencode }}">Older entries</a>{% endif %}</p>
 {% endblock %}

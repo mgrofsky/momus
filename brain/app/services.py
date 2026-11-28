@@ -6,6 +6,7 @@ import re
 from . import audit, marks as marksm, published, queries, scheduler, scope as scopem, watches as watchesm
 
 KEY_RE = re.compile(r"[0-9a-f]{8,64}")           # always used with fullmatch
+COUNT_NAME_RE = re.compile(r"[a-z][a-z0-9_.-]{0,39}")   # a count or exit-code name shown on a job page; fullmatch
 JOBS_PER_PAGE = 50
 
 
@@ -66,7 +67,7 @@ def findings(c, p):
     current = {k for k, v in m.items() if not v["stale"]}
     rows, total = queries.findings(c.snap, band=p.get("band"), state=p.get("state"), domain=p.get("domain"), klass=p.get("klass"),
                                    source=p.get("source"), marked=p.get("marked"), marked_keys=current, sort=p.get("sort") or "priority",
-                                   limit=100, offset=100 * max(0, (p.get("page") or 1) - 1))
+                                   limit=100, offset=100 * max(0, (p.get("page") or 1) - 1), host=p.get("host"))
     for r in rows:
         r["mark"] = m.get(r["finding_key"])
     out.update(rows=rows, total=total, facets=queries.facets(c.snap))
@@ -84,10 +85,39 @@ def finding(c, key, hist_page=1):
     return d
 
 
-def assets(c):
-    out = {"snapshot": snap_info(c), "run_id": None, "rows": []}
+ASSET_HOST_RE = re.compile(r"[a-z0-9_.-]{1,253}")     # what the host filter may contain; always used with fullmatch
+
+
+def asset_filters(q):
+    """The Assets page's filters from the query string, read strictly: host, part of a host name (lower-case letters,
+    digits, '.', '-' and '_' only); class, one of the classes present (checked in assets()); open, exactly "1". Any
+    other value is ignored, never echoed."""
+    host = q.get("host")
+    host = host.strip().lower() if isinstance(host, str) else ""
+    klass = q.get("class")
+    return {"host": host if ASSET_HOST_RE.fullmatch(host) else "",
+            "klass": klass if isinstance(klass, str) and 0 < len(klass) <= 40 else "",
+            "open": q.get("open") == "1"}
+
+
+def assets(c, f=None):
+    """The latest inventory's hosts, each with its count of open findings, and the classes present. f: the checked
+    filters of asset_filters(); none by default (the API's list)."""
+    f = f or {"host": "", "klass": "", "open": False}
+    out = {"snapshot": snap_info(c), "run_id": None, "rows": [], "classes": [], "filters": dict(f), "filtered": False}
     if c.snap is not None:
-        out["run_id"], out["rows"] = queries.assets(c.snap)
+        run_id = queries.latest_asset_run(c.snap)
+        if run_id:
+            out["classes"] = queries.asset_classes(c.snap, run_id)
+            if f["klass"] not in out["classes"]:
+                out["filters"]["klass"] = ""
+            flt = out["filters"]
+            out["filtered"] = bool(flt["host"] or flt["klass"] or flt["open"])
+            out["run_id"], out["rows"] = queries.assets(c.snap, run_id, host=flt["host"] or None, klass=flt["klass"] or None,
+                                                        with_open=flt["open"])
+            counts = queries.open_counts(c.snap)
+            for r in out["rows"]:
+                r["open_findings"] = counts.get(r["hostname"], 0)
     return out
 
 
@@ -131,6 +161,31 @@ def runs(c, runs_page=1, jobs_page=1):
     return {"jobs": page_jobs, "jobs_page": jp, "jobs_more": len(jobs_all) > jp * JOBS_PER_PAGE,
             "scan_runs": scan_runs, "runs_page": queries.page_number(runs_page), "runs_more": runs_more,
             "snapshot": snap_info(c), "scanner": heartbeat(c), "abandonable": [j["job_id"] for j in stuck]}
+
+
+def job(c, job_id):
+    """One job for its page: the scanner's status file (published.job_status, validated there), the brain's own record
+    of queuing it, and its report files. None when the id is not a job id, or when neither exists."""
+    if not published.is_id(job_id):
+        return None
+    st = published.job_status(c.settings.published_dir, job_id)
+    row = c.db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    row = dict(row) if row else None
+    if st is None and row is None:
+        return None
+    if st is None:      # written by the brain, not (yet) picked up by the scanner, or marked abandoned
+        st = {"job_id": job_id, "state": "abandoned" if row.get("abandoned_at") else "written", "type": row["type"],
+              "queued_at": row["created_at"], "reason": f"marked abandoned by {row['abandoned_by']}" if row.get("abandoned_at") else None,
+              "run_id": None, "counts": {}, "exit_codes": {}, "no_status": True}
+    j = dict(st)
+    # count and exit-code names come from the scanner; only plain names (assets, domains_scanned, ...) are shown
+    j["counts"] = {k: v for k, v in (st.get("counts") or {}).items() if COUNT_NAME_RE.fullmatch(k)}
+    j["exit_codes"] = {k: v for k, v in (st.get("exit_codes") or {}).items() if COUNT_NAME_RE.fullmatch(k)}
+    j["created_by"] = row["created_by"] if row else None
+    j["trigger"] = row["trigger"] if row else None
+    j["domains"] = published.domain_counts(st) if st.get("type") in ("full", "recheck") and not st.get("no_status") else None
+    j["reports"] = published.report_files(c.settings.published_dir, j.get("run_id")) if j["state"] == "done" and j.get("run_id") else []
+    return j
 
 
 def _older_than(stamp, seconds):

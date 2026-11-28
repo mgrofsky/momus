@@ -6,7 +6,7 @@ from fastapi.routing import APIRoute
 
 SAMPLE = {"key": "a1b2c3d4e5f6a7b8c9d0", "host": "target.demo.test", "run_id": "full-2", "name": "full-2.html",
           "watch_id": "php-cgi",       # fixtures.py publishes version-watch/php-cgi/
-          "agent_run_id": "1", "proposal_id": "1"}
+          "agent_run_id": "1", "proposal_id": "1", "job_id": "full-2"}
 PUBLIC = {"/login", "/bootstrap"}
 
 

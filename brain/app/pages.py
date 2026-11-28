@@ -138,15 +138,17 @@ def register(app):
 
     def finding_params(request):
         q = request.query_params
-        if not any(k in q for k in ("band", "state", "domain", "class", "source", "marked", "sort", "page")):
-            return {"state": "open", "marked": "unmarked", "sort": "priority", "page": 1, "default": True}
+        # host: one host name, from the Assets page's open-findings link; anything that is not a host name is ignored
+        host = q.get("host") if published.is_hostname(q.get("host")) else None
+        if not any(k in q for k in ("band", "state", "domain", "class", "source", "marked", "sort", "page", "host")):
+            return {"state": "open", "marked": "unmarked", "sort": "priority", "page": 1, "default": True, "host": None}
         try:
             page = max(1, min(int(q.get("page") or 1), 10000))
         except ValueError:
             page = 1
         return {"band": q.get("band") or None, "state": q.get("state") or None, "domain": (q.get("domain") or None),
                 "klass": q.get("class") or None, "source": q.get("source") or None, "marked": q.get("marked") or None,
-                "sort": q.get("sort") or "priority", "page": page, "default": False}
+                "sort": q.get("sort") or "priority", "page": page, "default": False, "host": host}
 
     @app.get("/findings", response_class=HTMLResponse, include_in_schema=False)
     def findings_page(request: Request, c: Ctx = Depends(get_ctx)):
@@ -179,8 +181,8 @@ def register(app):
         return back(flash_url(f"/findings/{key}", msg="Mark withdrawn."))
 
     @app.get("/assets", response_class=HTMLResponse, include_in_schema=False)
-    def assets_page(c: Ctx = Depends(get_ctx)):
-        return render(c, "assets.html", nav="assets", d=services.assets(c))
+    def assets_page(request: Request, c: Ctx = Depends(get_ctx)):
+        return render(c, "assets.html", nav="assets", d=services.assets(c, services.asset_filters(request.query_params)))
 
     @app.get("/assets/{host}", response_class=HTMLResponse, include_in_schema=False)
     def asset_page(request: Request, host: str = HOST, c: Ctx = Depends(get_ctx)):
@@ -203,6 +205,14 @@ def register(app):
     @app.get("/runs/live", response_class=HTMLResponse, include_in_schema=False)
     def runs_live(request: Request, c: Ctx = Depends(get_ctx)):
         return render(c, "partials/jobs_table.html", d=services.runs(c, 1, request.query_params.get("jobs_page")))
+
+    # after /runs/live, which the id pattern would also match
+    @app.get("/runs/{job_id}", response_class=HTMLResponse, include_in_schema=False)
+    def job_page(job_id: str, c: Ctx = Depends(get_ctx)):
+        d = services.job(c, job_id)          # None for anything that is not a job id (published.is_id) or an unknown job
+        if not d:
+            raise HTTPException(404, "No such job.")
+        return render(c, "job.html", nav="runs", j=d)
 
     @app.get("/runs/{run_id}/files/{name}", include_in_schema=False)
     def report_download(run_id: str = RUN, name: str = Path(..., pattern=r"^[a-z0-9][a-z0-9_.-]{1,200}$"), c: Ctx = Depends(get_ctx)):
