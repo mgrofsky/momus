@@ -96,7 +96,7 @@ All of this is in the app database, written by the code named:
 - The API routes under `/api/v1/analyst`, which give the same data and decisions as the pages, under the same checks.
 - How a run is started: on request, or for each new snapshot when `MOMUS_ANALYST_AUTO_BRIEF=1`. Also not drawn: the run-start checks (provider usable, consent current, redaction module loaded, a verified snapshot, budget left) and the cleanup of interrupted or abandoned runs.
 - The optional egress proxy `MOMUS_ANALYST_PROXY`, the AWS credential endpoints Bedrock's default credential chain may contact when no key is set, and Google's token endpoint `oauth2.googleapis.com`, which Vertex AI's model client asks for an access token with a request signed with the key file.
-- The provider check tool `brain/tools/smoke_provider.py`, and Check connection on the Settings page: one minimal request, no scan data.
+- The provider check tool `brain/tools/smoke_provider.py`, and Check connection on the Settings page: one minimal request, no scan data (for Vertex AI, after the token request).
 - The `existing_marks` tool's reads of manual marks. A mark accepted from a proposal is not returned to later runs.
 
 ## Editing and re-exporting
