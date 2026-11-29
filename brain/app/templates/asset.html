@@ -37,7 +37,9 @@
 {# hosting, CDN, WAF, web server and certificate are in the grid at the top; each fact is shown once #}
 {% for k in ["asn","as_name","load_balancer","os","language","framework","cms","tls_min","tls_max","eol_count"] %}<dt>{{ labels.get(k, k|replace("_"," ")|capitalize) }}</dt><dd>{{ d.profile[k]|n }}</dd>{% endfor %}
 </dl>{% endif %}
-<h2>Components</h2>{{ table(d.components, ["category","name","version","source","eol","eol_date"]) }}
+<h2>Components</h2>{% if d.components %}<div class="scroll"><table><thead><tr>{% for c in ["category","name","version","source","eol","eol_date"] %}<th>{{ labels.get(c, c|replace("_"," ")|capitalize) }}</th>{% endfor %}<th>Vulnerability lookup</th></tr></thead><tbody>
+{% for r in d.components %}<tr>{% for c in ["category","name","version","source","eol","eol_date"] %}<td class="nowrap">{{ r[c]|n }}</td>{% endfor %}<td class="wrap lookup l-{{ r.lookup.state }}">{% if r.lookup.count is not none %}<a href="/lookups/{{ r.lookup.product }}/{{ r.version }}">{{ r.lookup.words }}</a>{% else %}{{ r.lookup.words }}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+<p class="note">Vulnerability lookups ask NVD which CVEs list a mapped product version (<a href="/docs/data-flows#products-vulnerability-lookups-look-up">the product map</a>); a listed CVE is a version match, not a finding.</p>{% else %}<p class="note">None recorded.</p>{% endif %}
 <h2>Certificates</h2>{{ table(d.certificates, ["port","subject","issuer","key_type","key_bits","sig_alg","not_after","days_left","self_signed"], ("subject","issuer","sig_alg")) }}{{ pager("cert_page", d.certificates_page, d.certificates_more) }}
 <h2>TLS</h2>{{ table(d.tls, ["port","protocols","legacy","preferred_cipher","weak_ciphers"], ("protocols","preferred_cipher","weak_ciphers")) }}{{ pager("tls_page", d.tls_page, d.tls_more) }}
 <h2>Ports</h2>{{ table(d.ports, ["ip","port","proto","service","product","risky"], ("product",)) }}

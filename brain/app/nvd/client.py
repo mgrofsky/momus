@@ -2,10 +2,13 @@
 
 Destination: https://services.nvd.nist.gov/rest/json/cves/2.0. The scheme, host and path are constants; the code
 builds only the query, from these inputs and nothing else:
-- a Momus product (php, nginx, apache-httpd, openssl), mapped through a fixed table to NVD's vendor and product,
-  and a version matching parse.VERSION_RE (digits and dots only, at most four parts, at most 20 characters, and not
-  a four-part value that reads as an IPv4 address): ?virtualMatchString=cpe:2.3:a:<vendor>:<product>:<version>&noRejected
-  The version is the one value that comes from a scanned site (version watch reads it from response headers).
+- a product id from the product map (app/nvd/products.py), mapped through that fixed table to one of its one or two
+  NVD vendor and product pairs, and a version matching parse.VERSION_RE (digits and dots only, at most four parts, at
+  most 20 characters, and not a four-part value that reads as an IPv4 address):
+  ?virtualMatchString=cpe:2.3:a:<vendor>:<product>:<version>&noRejected
+  The version is the one value that comes from a scanned site (version watch reads it from response headers; the
+  scan's fingerprint phase from banners, headers, and page content). A pair's CPE escape (joomla\\!) is sent
+  percent-encoded (joomla%5C%21).
 - or 1 to 50 CVE ids matching CVE_RE: ?cveIds=CVE-...,CVE-...
 - and a zero-based startIndex for the next page (a whole number), added only after the first page.
 No function takes a host name, a domain, or free text. The final URL is checked against one pattern (at most 1,400
@@ -31,7 +34,7 @@ import threading
 from urllib.parse import urlsplit
 
 from ..watches import CVE_RE
-from . import parse
+from . import parse, products
 
 SCHEME, HOST, PATH = "https", "services.nvd.nist.gov", "/rest/json/cves/2.0"
 BASE = f"{SCHEME}://{HOST}{PATH}"
@@ -41,11 +44,18 @@ MAX_BODY = 8 * 1024 * 1024
 TIMEOUT_SECONDS = 30.0
 MAX_CVE_IDS = 50                   # 50 ids of the longest form fit the URL cap (a test checks it)
 MAX_START = 10000
+# the version part is the strict form (parse.VERSION_RE without its length look-ahead, which is the (?=...) below);
+# the four-part address rule is checked in code (parse.valid_version)
+_VERSION_RX = r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){0,3}"
+# the pairs alternation is built from the product map's fixed strings, each escaped: no other vendor or product passes
+_PAIRS_RX = "|".join(re.escape(products.url_pair(p)) for p in sorted(products.BY_PAIR))
 URL_RE = re.compile(
     r"https://services\.nvd\.nist\.gov/rest/json/cves/2\.0\?"
-    r"(?:virtualMatchString=cpe:2\.3:a:(?:php:php|f5:nginx|apache:http_server|openssl:openssl):[0-9a-z.]{1,20}&noRejected"
+    rf"(?:virtualMatchString=cpe:2\.3:a:(?:{_PAIRS_RX}):(?=[0-9.]{{1,20}}&noRejected){_VERSION_RX}&noRejected"
     r"|cveIds=CVE-[0-9]{4}-[0-9]{4,7}(?:,CVE-[0-9]{4}-[0-9]{4,7}){0,49})"
     r"(?:&startIndex=[1-9][0-9]{0,4})?")
+
+_VERSION_IN_URL = re.compile(r":([0-9.]{1,20})&noRejected")
 
 # fixed reason keys and their words (shown on pages; logged as the key only)
 REASONS = {
@@ -81,14 +91,16 @@ def _start(start):
     return f"&startIndex={start}" if start else ""
 
 
-def version_query(product, version, start=0):
-    """The URL asking which CVEs affect one product version."""
-    if not isinstance(product, str) or product not in parse.CPE_PRODUCTS:
-        raise RefusedQuery("not one of the products version watch reads")
+def version_query(product, version, start=0, pair=0):
+    """The URL asking which CVEs affect one product version, for the product's pair number `pair` (0 or 1)."""
+    if not products.is_product(product):
+        raise RefusedQuery("not a product in the product map")
     if not parse.valid_version(version):
         raise RefusedQuery("not a version Momus sends")
-    vendor, name = parse.CPE_PRODUCTS[product]
-    return check_url(f"{BASE}?virtualMatchString=cpe:2.3:a:{vendor}:{name}:{version}&noRejected{_start(start)}")
+    pairs = products.PAIRS[product]
+    if isinstance(pair, bool) or not isinstance(pair, int) or not 0 <= pair < len(pairs):
+        raise RefusedQuery("not one of the product's pairs")
+    return check_url(f"{BASE}?virtualMatchString=cpe:2.3:a:{products.url_pair(pairs[pair])}:{version}&noRejected{_start(start)}")
 
 
 def cve_query(cve_ids, start=0):
@@ -106,6 +118,9 @@ def cve_query(cve_ids, start=0):
 def check_url(url):
     """The URL unchanged when it is one this client may send, else RefusedQuery."""
     if not isinstance(url, str) or len(url) > 1400 or not URL_RE.fullmatch(url):
+        raise RefusedQuery("the URL is not one this client sends")
+    m = _VERSION_IN_URL.search(url)
+    if m and not parse.valid_version(m.group(1)):           # the four-part address rule, as the builder applies it
         raise RefusedQuery("the URL is not one this client sends")
     parts = urlsplit(url)
     if parts.scheme != SCHEME or parts.hostname != HOST or parts.netloc != HOST or parts.path != PATH or parts.fragment:

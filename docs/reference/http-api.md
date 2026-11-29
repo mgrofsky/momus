@@ -123,7 +123,7 @@ Every finding object (each row of `GET /api/v1/findings`, `finding` in `GET /api
 | Method and path | Body or query | Response | Route errors |
 |---|---|---|---|
 | `GET /api/v1/assets` | | `{"snapshot", "run_id", "rows"}`: the inventory of the latest run with assets | |
-| `GET /api/v1/assets/{host}` | query: `cert_page`, `tls_page` (1 to 10,000) | `{"run_id", "asset", "profile", "components", "certificates", "certificates_page", "certificates_more", "tls", "tls_page", "tls_more", "ports", "endpoints", "dns", "findings"}` | `404` `No such host in the current snapshot.` |
+| `GET /api/v1/assets/{host}` | query: `cert_page`, `tls_page` (1 to 10,000) | `{"run_id", "asset", "profile", "components", "certificates", "certificates_page", "certificates_more", "tls", "tls_page", "tls_more", "ports", "endpoints", "dns", "findings"}`. Each component carries `lookup`, its vulnerability lookup: `{"state", "reason", "product", "count", "words"}`. `state` is `looked-up`, `waiting`, `failed`, or `not-looked-up`; `reason` one of `looked-up`, `incomplete`, `waiting`, `cap` (more than 500 lookups wanted), `failed`, `not-in-map`, `no-version`, `version-form`, `openssl-1`, `host-versions` (the host reports more than 3 versions of the product), `host-cap` (the host already has 12 lookups), `off`, `proxy-invalid`, `unconfirmed`; `product` the product map's id (`null` for a name not in the map); `count` the CVEs that match the version (`null` until an answer is stored); `words` the state as the asset page shows it. | `404` `No such host in the current snapshot.` |
 | `GET /api/v1/domains` | | `{"snapshot", "run_id", "rows"}`: email and DNS posture per domain | |
 
 ### Runs and jobs

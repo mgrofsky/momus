@@ -92,7 +92,7 @@ For `bedrock` without a key, the standard AWS credential variables (`AWS_ACCESS_
 
 ### Vulnerability lookups (NVD)
 
-Lookups ask the National Vulnerability Database which CVEs affect the product versions version watch reads. They are off by default, and with them off the brain makes no request to NVD. Turning them on gives the brain a second optional outbound connection; an admin confirms on the Settings page what is sent before the first request. [Version watch](version-watch.md#vulnerability-lookups-nvd) explains what a listed CVE does and does not prove, and [data flows](data-flows.md#sent-to-nvd-by-vulnerability-lookups-the-brain) what is sent.
+Lookups ask the National Vulnerability Database which CVEs affect the product versions version watch reads and the versions of the mapped products the scan last detected on each of your hosts. They are off by default, and with them off the brain makes no request to NVD. Turning them on gives the brain a second optional outbound connection; an admin confirms on the Settings page what is sent before the first request. [Version watch](version-watch.md#vulnerability-lookups-nvd) explains what a listed CVE does and does not prove, and [data flows](data-flows.md#sent-to-nvd-by-vulnerability-lookups-the-brain) what is sent.
 
 | Name | Default | Allowed values | Effect |
 |---|---|---|---|

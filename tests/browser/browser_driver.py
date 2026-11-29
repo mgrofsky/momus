@@ -74,7 +74,8 @@ THEMES = ("light", "dark")
 LAYOUT_PAGES = ("assets", "scope", "runs")
 # Detail pages hold the full value: no table cell on them is clipped (long values wrap), while identifiers and dates
 # still stay on one line. List pages clip long values with an ellipsis.
-DETAIL_PAGES = ("asset", "finding", "job", "job-inventory", "version-watch-detail", "version-watch-nvd")
+DETAIL_PAGES = ("asset", "finding", "job", "job-inventory", "version-watch-detail", "version-watch-nvd", "asset-lookups",
+                "lookups-version")
 # The documentation pages (docs/*.md rendered by the brain): type scale and contrast, the "On this page" list, and on
 # the data flows page the diagram.
 DOC_PAGES = ("docs-data-flows", "docs-version-watch", "docs-analyst", "docs-likelihood")
@@ -1405,8 +1406,11 @@ def sign_out(page, base, watch):
 # target's PHP and runs it, and checks the failed state in words; the runner then fills one answer from a recorded
 # fixture through the app's own store functions (docker exec), and pass "seeded" checks what a person sees.
 NVD_WATCH, NVD_VERSION = "nvd-php", "8.2.20"            # the demo target sends X-Powered-By: PHP/8.2.20
+NVD_HOST = "target.demo.test"
 NVD_PAGES = [("version-watch-detail", f"/version-watch/{NVD_WATCH}", False),
-             ("version-watch-nvd", f"/version-watch/{NVD_WATCH}/nvd/{NVD_VERSION}", False)]
+             ("version-watch-nvd", f"/version-watch/{NVD_WATCH}/nvd/{NVD_VERSION}", False),
+             ("asset-lookups", f"/assets/{NVD_HOST}", False),
+             ("lookups-version", f"/lookups/php/{NVD_VERSION}", False)]
 
 
 def sign_in(page, base):
@@ -1521,6 +1525,33 @@ def nvd_seeded(page, base, watch):
     page_clean(watch, "nvd 5 per-version page")
 
 
+def nvd_asset(page, base, watch):
+    """The asset page shows each component's lookup state in words; the answered PHP version links to its CVE list."""
+    page.goto(base + f"/assets/{NVD_HOST}")
+    table = page.locator("main h2", has_text="Components").locator("xpath=following-sibling::div[1]")
+    php = table.locator("tbody tr").filter(has_text="PHP").filter(has_text=NVD_VERSION).first
+    cell = php.locator("td.lookup") if php.count() else php
+    text = cell.inner_text().strip() if php.count() else ""
+    check("nvd 7 the asset page shows PHP's lookup state in words, with the count of matching CVEs",
+          re.fullmatch(r"Looked up: [0-9]+ CVE\(s\) match this version\.", text), text)
+    other = table.locator("tbody tr td.lookup").filter(has_text="not in the product map")
+    check("nvd 7 a component outside the product map says it is not looked up",
+          other.count() >= 1, table.inner_text()[:400] if table.count() else "no components table")
+    page_clean(watch, "nvd 7 asset page (lookups)")
+    link = cell.locator("a")
+    check("nvd 7 the state links to the product version's CVE list",
+          link.count() == 1 and link.get_attribute("href") == f"/lookups/php/{NVD_VERSION}", link.count())
+    if link.count() == 1:
+        with page.expect_navigation():
+            link.click()
+    check("nvd 8 the product version's page lists its candidate CVEs and the hosts that run it",
+          page.locator("main h1").inner_text().strip() == f"Candidate CVEs for PHP {NVD_VERSION}"
+          and page.locator("main a code", has_text=NVD_HOST).count() == 1, page.url)
+    check("nvd 8 the NVD notice is on the product version's page",
+          "This product uses the NVD API but is not endorsed or certified by the NVD." in page.inner_text("main"))
+    page_clean(watch, "nvd 8 product version page")
+
+
 def nvd_withdraw_and_confirm(page, base, watch):
     nav(page, "Settings")
     with page.expect_navigation():
@@ -1552,6 +1583,7 @@ def nvd_main(p, base, part, shots):
             nvd_failed_state(page, base, watch)
         else:
             nvd_seeded(page, base, watch)
+            nvd_asset(page, base, watch)
             nvd_withdraw_and_confirm(page, base, watch)
             sweep(browser, base, ctx.storage_state(), {}, shots, pages=NVD_PAGES)
     except Exception as e:

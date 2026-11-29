@@ -3,7 +3,7 @@
 <p class="note">{{ nv.words }}{% if nv.state == "off" %} An admin can turn them on with <code>MOMUS_NVD_LOOKUPS=1</code> (<a href="/docs/version-watch">what a listed CVE does and does not prove</a>).{% endif %}</p>
 {% if nv.state != "off" %}
 <p class="note">The floors above stay the verdict. A PASS host whose version NVD lists CVEs for shows <span class="tag review">review</span>: a person should look. A listed CVE is a candidate, not a finding: a version string can be wrong, and vendors backport fixes.</p>
-{% if nv.not_looked_up %}<p class="rule">{{ nv.not_looked_up|n }} lookup(s) are not made: more than {{ nv.cap|n }} are wanted (the limit on cached lookups). The same first {{ nv.cap|n }} are always made: versions first, then CVE ids, in a fixed order.</p>{% endif %}
+{% if nv.not_looked_up %}<p class="rule">{{ nv.not_looked_up|n }} lookup(s) are not made: more than {{ nv.cap|n }} are wanted (the limit on cached lookups). The same first {{ nv.cap|n }} are always made: the watches' versions, then the watches' CVE ids, then detected versions by the number of hosts that report them.</p>{% endif %}
 {% if nv.versions %}
 <div class="scroll"><table><thead><tr><th>Version</th><th class="num">Candidate CVEs</th><th class="num">Known exploited</th><th>Lookup</th></tr></thead><tbody>
 {% for v in nv.versions %}<tr><td class="nowrap"><a href="/version-watch/{{ d.id }}/nvd/{{ v.version }}">{{ v.version }}</a></td><td class="num">{% if v.answered_at %}{{ v.count|n }}{% else %}-{% endif %}</td><td class="num">{% if v.answered_at %}{{ v.known_exploited|n }}{% else %}-{% endif %}</td><td class="wrap"><span class="words">{{ v.words }}</span></td></tr>{% endfor %}

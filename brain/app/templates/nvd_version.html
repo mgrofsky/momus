@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}NVD: {{ pname }} {{ v.version }}{% endblock %}
+{% block body %}
+<p class="back"><a href="/assets">Assets</a> · <a href="/docs/version-watch#vulnerability-lookups-nvd">What a listed CVE does and does not prove</a></p>
+<h1>Candidate CVEs for {{ pname }} {{ v.version }}</h1>
+<p class="note">{{ v.words }}{% if v.answered_at %}{% if v.state == "incomplete" %} NVD listed more CVEs for this version than the first pages of its answer hold;{% else %} NVD listed {{ v.nvd_total|n }} CVE(s) for this version;{% endif %} {{ v.count|n }} name {{ pname }} itself as the vulnerable product and cover this version (the rest name it only as a platform or beside another product){% if v.skipped %}; {{ v.skipped|n }} failed validation and were not stored{% endif %}.{% endif %}</p>
+<p class="note">Hosts in the current snapshot that run this version: {% for h in hosts %}{% if h.link %}<a href="/assets/{{ h.name|urlencode }}"><code>{{ h.name }}</code></a>{% else %}<code>{{ h.name }}</code>{% endif %}{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}. A candidate CVE is a version match, not a finding.</p>
+{% include "_nvd_cves.html" %}
+<p class="note">Severity: CVSS 4.0 when NVD has it, else 3.1, 3.0, then 2.0; the primary score first. Values are shown as NVD gives them; a description longer than 1,000 characters is cut and labeled shortened.</p>
+<p class="note">{{ notice }}</p>
+{% endblock %}

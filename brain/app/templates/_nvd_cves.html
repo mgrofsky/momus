@@ -1,0 +1,13 @@
+{# One version's candidate CVEs from the lookup cache (v: nvd/views.version_info with rows). #}
+{% if v.cves %}
+<div class="scroll"><table><thead><tr><th>CVE</th><th>Severity</th><th class="num">Score</th><th>CVSS</th><th>Published</th><th>Affected range</th><th>Known exploited</th></tr></thead><tbody>
+{% for x in v.cves %}<tr><td class="nowrap">{% if x.url %}<a href="{{ x.url }}" rel="noopener noreferrer">{{ x.id }}</a>{% else %}-{% endif %}</td>
+<td class="nowrap">{% if x.severity %}<span class="band b-{{ x.severity|lower }}">{{ x.severity }}</span>{% else %}-{% endif %}</td>
+<td class="num">{{ x.score if x.score is not none else "-" }}</td><td class="nowrap">{{ x.cvss_version or "-" }}</td><td class="nowrap">{{ x.published }}</td>
+<td class="wrap">{{ x.range }}{% if x.range_unclear %} <span class="tag">range not understood</span>{% endif %}</td>
+<td class="nowrap">{% if x.kev_added %}<span class="tag kev">known exploited</span> added {{ x.kev_added }}{% else %}-{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+<h2>Descriptions</h2>
+<dl class="facts">{% for x in v.cves %}<dt>{{ x.id or "-" }}</dt><dd>{{ x.description or "No English description." }}{% if x.description_shortened %} <span class="tag">shortened</span>{% endif %}{% if x.kev_name %} <span class="note">CISA: {{ x.kev_name }}{% if x.kev_action %}; {{ x.kev_action }}{% endif %}</span>{% endif %}</dd>{% endfor %}</dl>
+{% elif v.answered_at %}<p class="empty">NVD lists no CVE that names this product version as vulnerable.</p>
+{% else %}<p class="empty">No answer yet.</p>{% endif %}
