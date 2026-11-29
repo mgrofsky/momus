@@ -103,6 +103,17 @@ t0=$(date +%s)
 jc wait e2e-full --timeout 2400 --quiet >"$WORK/full.json"; rc=$?
 check "2 full job ends done ($(( $(date +%s) - t0 ))s)" $rc "$(grep -E '"state"|reason|recon|ingest' "$WORK/full.json")"
 sleep 1; touch "$WORK/progress/.stop"; wait "$SAMPLER"
+feeds=$(docker run --rm --network none --user 10001:10001 --entrypoint python3 -v "${PROJECT}_published:/p:ro" momus-scanner -I -B -c '
+import hashlib, json, os
+d = "/p/feeds"
+latest = json.load(open(os.path.join(d, "latest.json")))
+for k, name in (("epss", "epss.csv"), ("kev", "kev.json")):
+    raw = open(os.path.join(d, name), "rb").read()
+    assert latest[k]["file"] == name and hashlib.sha256(raw).hexdigest() == latest[k]["sha256"] and len(raw) == latest[k]["bytes"], k
+assert not [n for n in os.listdir(d) if n.startswith(".")], "temporary files left"
+print(latest["epss"]["rows"], latest["kev"]["rows"], latest["epss"]["score_date"])' 2>&1)
+check "2 the lab run published the fixture feeds under feeds/, hashes matching latest.json ($feeds)" \
+  "$([ "$feeds" = "5 4 2026-11-27" ]; echo $?)" "$feeds"
 
 echo "== 2c. live progress of the full job, from the status file sampled while it ran"
 out=$(python3 -I -B - "$WORK/progress" "$ROOT/demo/canaries.json" <<'PY' 2>&1

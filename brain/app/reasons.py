@@ -105,6 +105,12 @@ SENTENCES = {
     "verify_confirmed": "The content check confirmed it.",
     "verify_unverified": "The content check could not check it.",
 }
+# A candidate CVE's own reason (app/candidates.py). It is not in CODES, so parse_reasons never accepts it from a
+# snapshot: no reason list the scanner writes can claim it.
+CANDIDATE_CODES = {"version_match": (_C, None)}
+CANDIDATE_SENTENCES = {
+    "version_match": "The version the scan read is in the range this CVE affects; nothing checked the weakness itself.",
+}
 RECORD_KEYS = {"code", "part", "sets", "value"}
 
 
@@ -165,10 +171,18 @@ def parse_reasons(v):
         return None
 
 
+def percent(p):
+    """A probability from 0 to 1 as a percentage with at most one decimal ("90%", "1.2%"); below 0.1% it reads
+    "under 0.1%" (never "0%")."""
+    if p < 0.001:
+        return "under 0.1%"
+    return f"{p * 100:.1f}".rstrip("0").rstrip(".") + "%"
+
+
 def sentence(code, value=None):
-    s = SENTENCES[code]
+    s = SENTENCES[code] if code in SENTENCES else CANDIDATE_SENTENCES[code]
     if "{pct}" in s:
-        pct = "an unknown share" if value is None else f"{value * 100:.1f}".rstrip("0").rstrip(".") + "%"
+        pct = "an unknown share" if value is None else percent(value)
         return s.replace("{pct}", pct)
     if "{score}" in s:
         return s.replace("{score}", "not recorded" if value is None else f"{value:.1f}")

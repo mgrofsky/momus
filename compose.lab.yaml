@@ -26,6 +26,10 @@ services:
     # those questions go there from inside the container and get no answer. The entrypoint warns that this resolver
     # is not globally routable (it is allowed on port 53 only, and lies inside the lab range anyway).
     dns: [10.89.47.53]
+    # The lab makes no outbound request, so a small fixture pair stands in for the EPSS and KEV downloads. The runner
+    # passes this folder to ingest only for a lab job in lab mode; a real install has no such mount.
+    volumes:
+      - ./demo/feeds:/opt/lab-feeds:ro
     networks: !override
       lab:
         ipv4_address: 10.89.47.2

@@ -7,10 +7,13 @@
 --no-feeds  only the public vulnerability feeds (EPSS, KEV) are not downloaded; the newest cached copy under
             data/epss and data/kev is used if there is one. Live follow-ups still go to the scanned hosts.
             Lab runs use this: they need no internet.
+--lab-feeds DIR  lab runs: a fixture epss.csv and kev.json in DIR are checked like a download and installed in
+            their own cache folders (data/lab-feeds/), which only lab runs read (the runner passes it only for lab
+            jobs in lab mode).
 
 Idempotent per run_id: re-ingesting replaces that run's observations and recomputes delta state.
 """
-import argparse, csv, datetime as dt, glob, gzip, io, json, os, re, shutil, sqlite3, sys, urllib.request
+import argparse, datetime as dt, glob, json, os, re, shutil, sqlite3, sys
 import xml.etree.ElementTree as ET  # nosec B405 -- XML written by nmap or sslscan in this container; ElementTree resolves no external entity and expat >= 2.4.1 limits entity expansion
 
 
@@ -29,10 +32,9 @@ import scope as SC
 import safefetch as SF
 import redact as R
 import minimize as M
+import feeds as FD
 CONFIG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config")
 
-EPSS_URL = "https://epss.cyentia.com/epss_scores-current.csv.gz"
-KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 # nuclei templates that describe what is there rather than what is wrong -> stored as asset tech, not findings
 # (lists from settings.py; override them in config/policy.json)
 POLICY = settings.load()
@@ -436,44 +438,38 @@ def port_of(url, default=None):
     return 443 if m.group(1) == "https" else 80
 
 # ------------------------------------------------------------------ enrichment
-def fetch_cached(url, cache_dir, prefix, ext, offline, max_age_days=1):
-    os.makedirs(cache_dir, exist_ok=True)
-    today = dt.date.today().isoformat()
-    target = os.path.join(cache_dir, f"{prefix}-{today}{ext}")
-    if not os.path.exists(target) and not offline:
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "momus-ingest/0.1.0"})
-            with urllib.request.urlopen(req, timeout=120) as r, open(target, "wb") as f:  # nosec B310 -- the URL is one of two fixed https constants (EPSS_URL, KEV_URL), never input
-                f.write(r.read())
-        except Exception as e:
-            print(f"warn: could not fetch {url}: {e}", file=sys.stderr)
-    files = sorted(glob.glob(os.path.join(cache_dir, f"{prefix}-*{ext}")))
-    return files[-1] if files else None
+def fetch_cached(kind, cache_dir, offline, today=None):
+    """The newest cached copy of one feed that passes feeds.check, after downloading today's copy unless offline
+    (feeds.refresh: capped, checked, written to a temporary name and renamed; a bad download keeps the last good copy)."""
+    FD.refresh(kind, cache_dir, today or dt.date.today().isoformat(), offline=offline,
+               log=lambda m: print(m, file=sys.stderr))
+    return FD.newest(cache_dir, kind)
+
+def feed_dirs(root, lab=False):
+    """The cache folders of the two feeds: data/epss and data/kev, or, for a lab job given a fixture pair, their own
+    folders data/lab-feeds/epss and data/lab-feeds/kev, which no other job reads."""
+    base = os.path.join(root, "data", "lab-feeds") if lab else os.path.join(root, "data")
+    return {k: os.path.join(base, k) for k in ("epss", "kev")}
+
+def feed_paths(root, no_download, lab_feeds=None, today=None):
+    """(EPSS copy, KEV copy) for this run. With lab_feeds (lab jobs only) the fixture pair is checked and installed in
+    the lab folders and used from there: a real cached download is neither replaced nor shadowed."""
+    today = today or dt.date.today().isoformat()
+    if lab_feeds:
+        dirs = feed_dirs(root, lab=True)
+        FD.install_fixtures(lab_feeds, dirs, today, log=lambda m: print(m, file=sys.stderr))
+        return FD.newest(dirs["epss"], "epss"), FD.newest(dirs["kev"], "kev")
+    dirs = feed_dirs(root)
+    return fetch_cached("epss", dirs["epss"], no_download, today), fetch_cached("kev", dirs["kev"], no_download, today)
 
 def load_epss(path):
-    scores, date = {}, None
-    if not path:
-        return scores, date
-    with gzip.open(path, "rt", errors="ignore") as f:
-        first = f.readline()
-        m = re.search(r"score_date:(\S+)", first)
-        date = m.group(1) if m else os.path.basename(path)
-        rest = f if first.startswith("#") else io.StringIO(first + f.read())
-        for row in csv.DictReader(rest):
-            try:
-                scores[row["cve"].upper()] = float(row["epss"])
-            except Exception:  # nosec B110 -- a malformed EPSS row is skipped; the score stays unknown
-                pass
-    return scores, date
+    """({CVE id: EPSS probability}, score date) of a cached copy; ({}, None) when there is none or it does not pass."""
+    return FD.load("epss", path)
 
 def load_kev(path):
-    if not path:
-        return set(), None
-    try:
-        d = json.load(open(path))
-        return {v["cveID"].upper() for v in d.get("vulnerabilities", [])}, d.get("catalogVersion")
-    except Exception:
-        return set(), None
+    """({CVE ids}, catalog version) of a cached copy; (set(), None) when there is none or it does not pass."""
+    ids, version = FD.load("kev", path)
+    return set(ids), version
 
 def load_eol(run_dir, cache_dir, run_day):
     """{product_slug: [cycle dicts]}. The enrich step (enrich.py) fetches endoflife.date into runs/<id>/eol/;
@@ -786,6 +782,7 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", required=True); ap.add_argument("--run-id", required=True); ap.add_argument("--offline", action="store_true")
     ap.add_argument("--no-feeds", action="store_true", help="do not download the EPSS and KEV feeds (lab runs)")
+    ap.add_argument("--lab-feeds", help="lab runs: a folder holding a fixture epss.csv and kev.json, checked and installed as today's copies")
     a = ap.parse_args(argv)
     run_dir = os.path.join(a.root, "runs", a.run_id)
     if not os.path.isdir(run_dir):
@@ -823,9 +820,7 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
         for ip in x["ips"]:
             ip_to_host.setdefault(ip, x["hostname"])
 
-    no_download = a.offline or a.no_feeds
-    epss_path = fetch_cached(EPSS_URL, os.path.join(a.root, "data", "epss"), "epss", ".csv.gz", no_download)
-    kev_path = fetch_cached(KEV_URL, os.path.join(a.root, "data", "kev"), "kev", ".json", no_download)
+    epss_path, kev_path = feed_paths(a.root, a.offline or a.no_feeds, a.lab_feeds)
     if a.no_feeds:
         print("enrichment: --no-feeds, EPSS and KEV not downloaded" + ("" if (epss_path or kev_path) else " (no cached copy: scores without them)"))
     epss, epss_date = load_epss(epss_path); kev, kev_ver = load_kev(kev_path)

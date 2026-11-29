@@ -193,7 +193,8 @@ def register(app):
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def overview(c: Ctx = Depends(get_ctx)):
         d = services.overview(c)
-        return render(c, "overview.html", nav="overview", d=d, bars=services.trend_bars(d["trend"]))
+        from . import candidates
+        return render(c, "overview.html", nav="overview", d=d, bars=services.trend_bars(d["trend"]), notice=candidates.notice(c))
 
     def finding_params(request):
         q = request.query_params
@@ -247,10 +248,30 @@ def register(app):
     @app.get("/assets/{host}", response_class=HTMLResponse, include_in_schema=False)
     def asset_page(request: Request, host: str = HOST, c: Ctx = Depends(get_ctx)):
         q = request.query_params
-        d = services.asset(c, host, q.get("cert_page"), q.get("tls_page"))
+        cand = {"recent": services.flag(q.get("cand_recent")), "kev": services.flag(q.get("cand_kev")),
+                "page": services.page_number(q.get("cand_page"))}
+        d = services.asset(c, host, q.get("cert_page"), q.get("tls_page"), cand)
         if not d:
             raise HTTPException(404, "No such host in the current snapshot.")
-        return render(c, "asset.html", nav="assets", d=d, host=host)
+        from .candidates import WHAT_A_MATCH_PROVES
+        return render(c, "asset.html", nav="assets", d=d, host=host, proves=WHAT_A_MATCH_PROVES)
+
+    @app.get("/candidates", response_class=HTMLResponse, include_in_schema=False)
+    def candidates_page(request: Request, c: Ctx = Depends(get_ctx)):
+        from . import candidates
+        from .nvd import products
+        q = request.query_params
+        product = q.get("product") if products.is_product(q.get("product")) else None
+        d = candidates.estate(c, services.flag(q.get("recent")), services.flag(q.get("kev")), product,
+                              services.flag(q.get("new")), services.page_number(q.get("page")))
+        return render(c, "candidates.html", nav="candidates", d=d, f=flash(request), proves=candidates.WHAT_A_MATCH_PROVES)
+
+    @app.post("/candidates/seen", include_in_schema=False)
+    def candidates_seen(c: Ctx = Depends(get_ctx)):
+        from . import candidates
+        n = candidates.notice(c)
+        candidates.mark_seen(c.db, c.session["user_id"], c.user, c.address, n["count"] if n else 0)
+        return back("/")
 
     @app.get("/domains", response_class=HTMLResponse, include_in_schema=False)
     def domains_page(c: Ctx = Depends(get_ctx)):
@@ -505,11 +526,12 @@ def register(app):
             s["id"] = s.pop("token_hash")[:16]
         users = [dict(r) for r in c.db.execute("SELECT username, role, created_at, password_changed_at FROM users ORDER BY username")]
         from .analyst import check as analyst_check, views as analyst_views
+        from . import feeds as feedsm
         from .nvd import views as nvd_views
         return render(c, "settings.html", nav="settings", sessions=sess, users=users, inst=services.instance(c), f=flash(request),
                       proxy_warning=services.proxy_warning(c.settings),
                       min_len=c.settings.password_min_length, analyst=analyst_views.settings_info(c), analyst_setup=analyst_views.SETUP, check_sends=analyst_check.SENDS,
-                      nvd=nvd_views.settings_info(c))
+                      nvd=nvd_views.settings_info(c), feeds=feedsm.state(c.db))
 
     @app.post("/settings/nvd/consent", include_in_schema=False)
     def settings_nvd_consent(confirm: str = Form(""), statement_sha256: str = Form(""), c: Ctx = Depends(get_ctx)):

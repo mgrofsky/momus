@@ -76,12 +76,14 @@ sys.path.insert(0, PIPE)
 import scope as S     # noqa: E402  name rules, ownership file, DNS proof record
 import approve as A   # noqa: E402  inventory approval
 import version_watch as VW   # noqa: E402  the watch rules (validate_watches) and the state folder's file names
+import feeds as FD    # noqa: E402  the EPSS and KEV feeds: checked cached copies and the derived published files
 
 SCHEMA = "momus-job-v1"
 STATUS_SCHEMA = "momus-status-v1"
 JOB_TYPES = ("scope-sync", "inventory", "full", "recheck", "version-watch", "update-templates", "retention")
 SCAN_TYPES = ("inventory", "full", "recheck")
 LAB_TYPES = ("inventory", "full", "version-watch")
+LAB_FEEDS = "/opt/lab-feeds"   # lab mode: the fixture EPSS and KEV pair, mounted read-only by compose.lab.yaml
 ACTIVE_TYPES = ("full", "recheck")      # job types whose approval is bound and written (active phases)
 FINAL = ("done", "failed", "rejected", "interrupted")
 STATES = ("queued", "running") + FINAL
@@ -694,7 +696,7 @@ class Runner:
         self._prog_at, self._log_at = 0.0, 0.0       # last progress publish; last read of recon.log for the phase string
         self._dom_cache = {}                         # target list -> (size, mtime, per-domain counts), for one job
         try:
-            for sub in ("status", "snapshots", "reports", "version-watch"):
+            for sub in ("status", "snapshots", "reports", "version-watch", "feeds"):
                 os.makedirs(os.path.join(self.pub, sub), exist_ok=True)
             probe = os.path.join(self.pub, "status", f".write-probe-{os.getpid()}")
             with open(probe, "w") as fh:
@@ -771,7 +773,7 @@ class Runner:
                 self.set_status(key, state="interrupted", ended_at=iso(), reason="the scanner stopped during this job")
                 n += 1
         vw = os.path.join(self.pub, "version-watch")
-        dirs = [os.path.join(self.pub, d) for d in ("status", "snapshots", "version-watch")]
+        dirs = [os.path.join(self.pub, d) for d in ("status", "snapshots", "version-watch", "feeds")]
         dirs += [os.path.join(vw, d) for d in os.listdir(vw) if os.path.isdir(os.path.join(vw, d)) and not os.path.islink(os.path.join(vw, d))]
         for p in dirs:   # temporary files of an interrupted write
             for f in os.listdir(p):
@@ -1314,6 +1316,8 @@ class Runner:
         ingest = self.py("ingest.py", "--root", root, "--run-id", jid)
         if "lab" in job:
             ingest.append("--no-feeds")   # lab runs never need the internet: the EPSS and KEV feeds are skipped
+            if self.lab_env is not None and os.path.isdir(LAB_FEEDS):
+                ingest += ["--lab-feeds", LAB_FEEDS]   # the lab's fixture pair (compose.lab.yaml mounts it read-only)
         rc = self.run_step(key, job, "ingest", ingest, "ingest")
         codes["ingest"] = rc
         if rc != 0:
@@ -1326,6 +1330,7 @@ class Runner:
             if k in prev:
                 cnt[k] = prev[k]
         self.set_status(key, snapshot=os.path.basename(snap), snapshot_sha256=digest, counts=cnt)
+        self.publish_feeds(lab="lab" in job and "--lab-feeds" in ingest)
         rc = self.run_step(key, job, "report", self.py("report.py", "--root", root, "--run-id", jid), "report")
         codes["report"] = rc
         if rc != 0:
@@ -1333,6 +1338,37 @@ class Runner:
         self.set_status(key, phase="publish-report")
         self.set_status(key, report_files=self.publish_report(jid))
         return "done"
+
+    def publish_feeds(self, lab=False):
+        """published/feeds/: epss.csv, kev.json, then latest.json, derived from the newest cached copies that pass
+        (feeds.derive), each written with write_atomic. Both feeds or nothing; nothing is written when both files are
+        the same as the published ones. A failure is logged and never fails the job. Returns True when written.
+        lab: a lab job that used the fixture pair publishes from the lab folders; every other job only from the real
+        cache, so a fixture is never published by a job that is not a lab job."""
+        try:
+            base = os.path.join(self.root, "data", "lab-feeds") if lab else os.path.join(self.root, "data")
+            epss, score_date = FD.load("epss", FD.newest(os.path.join(base, "epss"), "epss"))
+            kev, version = FD.load("kev", FD.newest(os.path.join(base, "kev"), "kev"))
+            if not epss or not kev:
+                return False
+            files = FD.derive(epss, score_date, kev, version, created_at=iso())
+            d = os.path.join(self.pub, "feeds")
+            try:
+                with open(os.path.join(d, FD.LATEST_FILE), "rb") as fh:
+                    cur = json.loads(fh.read(64 * 1024))
+                same = all(cur[k]["sha256"] == hashlib.sha256(files[f]).hexdigest()
+                           for k, f in (("epss", FD.EPSS_FILE), ("kev", FD.KEV_FILE)))
+            except (OSError, ValueError, KeyError, TypeError):
+                same = False
+            if same:
+                return False
+            for name in (FD.EPSS_FILE, FD.KEV_FILE, FD.LATEST_FILE):      # latest.json last
+                write_atomic(os.path.join(d, name), files[name])
+            self.log(f"feeds published: EPSS {len(epss)} rows, KEV {len(kev)} rows")
+            return True
+        except Exception as e:   # the scan's own results are already published; the feeds wait for the next job
+            self.log(f"feeds not published: {type(e).__name__}")
+            return False
 
     def publish_held_back(self, key, run_id):
         """published/held_back.json from <run>/held_back.json: host names, fixed reason codes and addresses (each

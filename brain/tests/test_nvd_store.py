@@ -312,9 +312,9 @@ def test_the_migration_from_schema_7(tmp_path):
     conn = dbm.connect(path)
     conn.execute("INSERT INTO settings(key, value, updated_by, updated_at) VALUES('x', '1', 'a', 't')")
     conn.close()
-    assert dbm.migrate(path) == [8, 9]
+    assert dbm.migrate(path) == [8, 9, 10]
     conn = dbm.connect(path)
-    assert dbm.schema_version(conn) == 9 and conn.execute("SELECT value FROM settings WHERE key='x'").fetchone()[0] == "1"
+    assert dbm.schema_version(conn) == 10 and conn.execute("SELECT value FROM settings WHERE key='x'").fetchone()[0] == "1"
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("INSERT INTO nvd_lookups(kind, product, ref, state, fetched_at) VALUES('version', 'Evil product', '1', 'answered', 't')")
     with pytest.raises(sqlite3.IntegrityError):

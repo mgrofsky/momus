@@ -213,6 +213,18 @@ def main():
         check(f"ui 6 the snapshot holds demo finding {cid} and the page lists it", cid in text, f"API check ids: {ids}")
     check("ui 6 findings API lists the demo findings", len(keys) >= len(a.expect.split(",")), len(keys))
 
+    # 6a. the lab scanner published its fixture EPSS and KEV files (demo/feeds/) after the full run; the brain loads them
+    # from its background tick and shows them on Settings
+    text, deadline = "", time.time() + 120
+    while time.time() < deadline:
+        s, _, text = b.get("/settings")
+        if "catalog 2026.11.27" in text:
+            break
+        time.sleep(3)
+    check("ui 6a the brain loaded the lab's published feeds (5 EPSS rows, 4 known exploited, one without a date, catalog 2026.11.27)",
+          "<code>5</code> CVEs, scores of 2026-11-27" in text and "<code>4</code> CVEs, catalog 2026.11.27" in text
+          and "were refused" not in text, text[text.find('id="feeds"'):][:600])
+
     # 6b. the analyst, with the mock provider (lab mode): confirm what is sent, a brief appears, its proposal is
     # accepted on its own page and becomes a mark with an audit entry
     s, _, text = b.get("/settings")

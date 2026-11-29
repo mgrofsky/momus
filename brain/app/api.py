@@ -109,13 +109,24 @@ def register(app):
     def assets(c: Ctx = Depends(get_ctx)):
         return services.assets(c)
 
-    @app.get(V1 + "/assets/{host}", summary="One host: profile, components, certificates, TLS, ports, endpoints, DNS, findings")
+    @app.get(V1 + "/assets/{host}", summary="One host: profile, components, certificates, TLS, ports, endpoints, DNS, findings, "
+                                             "candidate CVEs")
     def asset(host: str = HOST, cert_page: int = Query(1, ge=1, le=10000), tls_page: int = Query(1, ge=1, le=10000),
+              cand_recent: bool = False, cand_kev: bool = False, cand_page: int = Query(1, ge=1, le=400),
               c: Ctx = Depends(get_ctx)):
-        d = services.asset(c, host, cert_page, tls_page)
+        d = services.asset(c, host, cert_page, tls_page, {"recent": cand_recent, "kev": cand_kev, "page": cand_page})
         if not d:
             raise HTTPException(404, "No such host in the current snapshot.")
         return d
+
+    @app.get(f"{V1}/candidates", summary="Candidate CVEs across the estate, one row per CVE (possible: version match only), "
+                                         "with filters recent, kev, product, new; page")
+    def candidates_list(recent: bool = False, kev: bool = False, new: bool = False,
+                        product: Optional[str] = Query(None, pattern=r"^[a-z0-9][a-z0-9-]{0,31}$"),
+                        page: int = Query(1, ge=1, le=400), c: Ctx = Depends(get_ctx)):
+        from . import candidates
+        from .nvd import products
+        return candidates.estate(c, recent, kev, product if products.is_product(product) else None, new, page)
 
     @app.get(f"{V1}/domains", summary="Email and DNS posture per domain")
     def domains(c: Ctx = Depends(get_ctx)):

@@ -107,13 +107,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "Shown: Momus working tree of 2026-11-28  |  scanner base kalilinux/kali-rolling@sha256:69a9a33d98a5  |  brain and seeder base python:3.13-slim@sha256:7249d5587b78  |  FastAPI 0.165.0, Starlette 1.10.0, Jinja2 3.1.6, Uvicorn 0.54.0",
+   "text": "Shown: Momus working tree of 2026-11-29  |  scanner base kalilinux/kali-rolling@sha256:69a9a33d98a5  |  brain and seeder base python:3.13-slim@sha256:7249d5587b78  |  FastAPI 0.165.0, Starlette 1.10.0, Jinja2 3.1.6, Uvicorn 0.54.0",
    "fontSize": 14,
    "fontFamily": 8,
    "textAlign": "left",
    "verticalAlign": "top",
    "containerId": null,
-   "originalText": "Shown: Momus working tree of 2026-11-28  |  scanner base kalilinux/kali-rolling@sha256:69a9a33d98a5  |  brain and seeder base python:3.13-slim@sha256:7249d5587b78  |  FastAPI 0.165.0, Starlette 1.10.0, Jinja2 3.1.6, Uvicorn 0.54.0",
+   "originalText": "Shown: Momus working tree of 2026-11-29  |  scanner base kalilinux/kali-rolling@sha256:69a9a33d98a5  |  brain and seeder base python:3.13-slim@sha256:7249d5587b78  |  FastAPI 0.165.0, Starlette 1.10.0, Jinja2 3.1.6, Uvicorn 0.54.0",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -1368,9 +1368,9 @@
    "id": "p5-t",
    "type": "text",
    "x": 915.8,
-   "y": 1226.25,
+   "y": 1215.0,
    "width": 248.39999999999998,
-   "height": 67.5,
+   "height": 90.0,
    "angle": 0,
    "strokeColor": "#0f172a",
    "backgroundColor": "transparent",
@@ -1392,13 +1392,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "Result pages: Overview,\nFindings, Assets, Runs,\nVersion watch",
+   "text": "Result pages: Overview,\nFindings, Assets, Runs,\nVersion watch,\nCandidate CVEs",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "p5",
-   "originalText": "Result pages: Overview,\nFindings, Assets, Runs,\nVersion watch",
+   "originalText": "Result pages: Overview,\nFindings, Assets, Runs,\nVersion watch,\nCandidate CVEs",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -1922,9 +1922,9 @@
    "id": "s6",
    "type": "rectangle",
    "x": 1340,
-   "y": 1390,
+   "y": 1370,
    "width": 330,
-   "height": 70,
+   "height": 90,
    "angle": 0,
    "strokeColor": "#1d4ed8",
    "backgroundColor": "#dbeafe",
@@ -1952,6 +1952,10 @@
     {
      "type": "arrow",
      "id": "f14"
+    },
+    {
+     "type": "arrow",
+     "id": "f17"
     }
    ],
    "updated": 1,
@@ -1961,10 +1965,10 @@
   {
    "id": "s6-t",
    "type": "text",
-   "x": 1359.2,
-   "y": 1402.5,
-   "width": 291.6,
-   "height": 45.0,
+   "x": 1353.8,
+   "y": 1381.25,
+   "width": 302.4,
+   "height": 67.5,
    "angle": 0,
    "strokeColor": "#0f172a",
    "backgroundColor": "transparent",
@@ -1986,13 +1990,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "Scheduler: daily recheck,\nversion watch, monthly full",
+   "text": "Scheduler: daily recheck,\nversion watch, monthly full;\nloads the EPSS and KEV feeds",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "s6",
-   "originalText": "Scheduler: daily recheck,\nversion watch, monthly full",
+   "originalText": "Scheduler: daily recheck,\nversion watch, monthly full;\nloads the EPSS and KEV feeds",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -2284,6 +2288,10 @@
     {
      "type": "arrow",
      "id": "f10"
+    },
+    {
+     "type": "arrow",
+     "id": "f17"
     }
    ],
    "updated": 1,
@@ -2293,9 +2301,9 @@
   {
    "id": "g5-t",
    "type": "text",
-   "x": 1870.8,
+   "x": 1843.8,
    "y": 1215.0,
-   "width": 248.4,
+   "width": 302.4,
    "height": 90.0,
    "angle": 0,
    "strokeColor": "#0f172a",
@@ -2318,13 +2326,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "Snapshot hash check:\nSHA-256 of the copy,\nsize cap, plain tables,\nquick check",
+   "text": "Published file checks:\nsnapshot: SHA-256, size cap,\nplain tables, quick check;\nfeeds: SHA-256, strict rows",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "g5",
-   "originalText": "Snapshot hash check:\nSHA-256 of the copy,\nsize cap, plain tables,\nquick check",
+   "originalText": "Published file checks:\nsnapshot: SHA-256, size cap,\nplain tables, quick check;\nfeeds: SHA-256, strict rows",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -3190,7 +3198,7 @@
     "gap": 4,
     "fixedPoint": [
      1.0121212121212122,
-     0.5
+     0.5909090909090909
     ]
    },
    "endBinding": {
@@ -3729,10 +3737,10 @@
   {
    "id": "nvd-pages-t",
    "type": "text",
-   "x": 1623.2,
-   "y": 964.5,
-   "width": 243.6,
-   "height": 35.0,
+   "x": 1606.4,
+   "y": 955.75,
+   "width": 277.2,
+   "height": 52.5,
    "angle": 0,
    "strokeColor": "#334155",
    "backgroundColor": "transparent",
@@ -3752,13 +3760,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "candidate CVEs, review state,\nlookup state per component",
+   "text": "candidate CVEs and review state,\nalso on asset and Candidate CVEs\npages; lookup state per component",
    "fontSize": 14,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "nvd-pages",
-   "originalText": "candidate CVEs, review state,\nlookup state per component",
+   "originalText": "candidate CVEs and review state,\nalso on asset and Candidate CVEs\npages; lookup state per component",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -4552,9 +4560,9 @@
    "id": "pub",
    "type": "rectangle",
    "x": 1830,
-   "y": 1765,
+   "y": 1745,
    "width": 330,
-   "height": 90,
+   "height": 110,
    "angle": 0,
    "strokeColor": "#4b5563",
    "backgroundColor": "#f3f4f6",
@@ -4600,9 +4608,9 @@
    "id": "pub-t",
    "type": "text",
    "x": 1854.6,
-   "y": 1776.25,
+   "y": 1755.0,
    "width": 280.8,
-   "height": 67.5,
+   "height": 90.0,
    "angle": 0,
    "strokeColor": "#0f172a",
    "backgroundColor": "transparent",
@@ -4624,13 +4632,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "published/: scanner\nwrites, brain reads only\nsnapshots, status, reports",
+   "text": "published/: scanner\nwrites, brain reads only\nsnapshots, status, reports\nEPSS and KEV feeds",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "pub",
-   "originalText": "published/: scanner\nwrites, brain reads only\nsnapshots, status, reports",
+   "originalText": "published/: scanner\nwrites, brain reads only\nsnapshots, status, reports\nEPSS and KEV feeds",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -10341,9 +10349,9 @@
    "id": "f10",
    "type": "arrow",
    "x": 1995.0,
-   "y": 1761,
+   "y": 1741,
    "width": 0.0,
-   "height": 442,
+   "height": 422,
    "angle": 0,
    "strokeColor": "#475569",
    "backgroundColor": "transparent",
@@ -10372,12 +10380,12 @@
    "locked": false,
    "points": [
     [
-     0.0,
+     0,
      0
     ],
     [
-     0.0,
-     -442
+     0,
+     -422
     ]
    ],
    "lastCommittedPoint": null,
@@ -10409,10 +10417,10 @@
   {
    "id": "f10-t",
    "type": "text",
-   "x": 1940.4,
-   "y": 1531.25,
-   "width": 109.2,
-   "height": 17.5,
+   "x": 1936.2,
+   "y": 1512.5,
+   "width": 117.6,
+   "height": 35.0,
    "angle": 0,
    "strokeColor": "#334155",
    "backgroundColor": "transparent",
@@ -10434,13 +10442,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "snapshot file",
+   "text": "snapshot file,\nfeed files",
    "fontSize": 14,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "f10",
-   "originalText": "snapshot file",
+   "originalText": "snapshot file,\nfeed files",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -10448,7 +10456,7 @@
    "id": "badge-10",
    "type": "rectangle",
    "x": 1939.0,
-   "y": 1729,
+   "y": 1709,
    "width": 40,
    "height": 28,
    "angle": 0,
@@ -10484,7 +10492,7 @@
    "id": "badge-10-t",
    "type": "text",
    "x": 1950.6,
-   "y": 1734.25,
+   "y": 1714.25,
    "width": 16.8,
    "height": 17.5,
    "angle": 0,
@@ -10515,6 +10523,199 @@
    "verticalAlign": "middle",
    "containerId": "badge-10",
    "originalText": "10",
+   "lineHeight": 1.25,
+   "autoResize": true
+  },
+  {
+   "id": "f17",
+   "type": "arrow",
+   "x": 1826,
+   "y": 1300,
+   "width": 152,
+   "height": 115.0,
+   "angle": 0,
+   "strokeColor": "#475569",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 2,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": null,
+   "seed": 184497914,
+   "version": 1,
+   "versionNonce": 151402979,
+   "isDeleted": false,
+   "boundElements": [
+    {
+     "type": "text",
+     "id": "f17-t"
+    }
+   ],
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     -76,
+     0
+    ],
+    [
+     -76,
+     115.0
+    ],
+    [
+     -152,
+     115.0
+    ]
+   ],
+   "lastCommittedPoint": null,
+   "startArrowhead": null,
+   "endArrowhead": "triangle",
+   "elbowed": true,
+   "startBinding": {
+    "elementId": "g5",
+    "focus": 0,
+    "gap": 4,
+    "fixedPoint": [
+     -0.012121212121212121,
+     0.8636363636363636
+    ]
+   },
+   "endBinding": {
+    "elementId": "s6",
+    "focus": 0,
+    "gap": 4,
+    "fixedPoint": [
+     1.0121212121212122,
+     0.5
+    ]
+   },
+   "fixedSegments": [
+    {
+     "start": [
+      -76,
+      0
+     ],
+     "end": [
+      -76,
+      115.0
+     ],
+     "index": 2
+    }
+   ],
+   "startIsSpecial": false,
+   "endIsSpecial": false
+  },
+  {
+   "id": "f17-t",
+   "type": "text",
+   "x": 1716.4,
+   "y": 1340.0,
+   "width": 67.2,
+   "height": 35.0,
+   "angle": 0,
+   "strokeColor": "#334155",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 1,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": null,
+   "seed": 89622983,
+   "version": 1,
+   "versionNonce": 9322455,
+   "isDeleted": false,
+   "boundElements": null,
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "text": "EPSS and\nKEV rows",
+   "fontSize": 14,
+   "fontFamily": 8,
+   "textAlign": "center",
+   "verticalAlign": "middle",
+   "containerId": "f17",
+   "originalText": "EPSS and\nKEV rows",
+   "lineHeight": 1.25,
+   "autoResize": true
+  },
+  {
+   "id": "badge-17",
+   "type": "rectangle",
+   "x": 2946,
+   "y": 2159,
+   "width": 40,
+   "height": 28,
+   "angle": 0,
+   "strokeColor": "#0f172a",
+   "backgroundColor": "#0f172a",
+   "fillStyle": "solid",
+   "strokeWidth": 1,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": {
+    "type": 3
+   },
+   "seed": 63932894,
+   "version": 1,
+   "versionNonce": 126420547,
+   "isDeleted": false,
+   "boundElements": [
+    {
+     "type": "text",
+     "id": "badge-17-t"
+    }
+   ],
+   "updated": 1,
+   "link": null,
+   "locked": false
+  },
+  {
+   "id": "badge-17-t",
+   "type": "text",
+   "x": 2957.6,
+   "y": 2164.25,
+   "width": 16.8,
+   "height": 17.5,
+   "angle": 0,
+   "strokeColor": "#ffffff",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 1,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": null,
+   "seed": 13933100,
+   "version": 1,
+   "versionNonce": 155814991,
+   "isDeleted": false,
+   "boundElements": null,
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "text": "17",
+   "fontSize": 14,
+   "fontFamily": 8,
+   "textAlign": "center",
+   "verticalAlign": "middle",
+   "containerId": "badge-17",
+   "originalText": "17",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -10711,7 +10912,7 @@
     "gap": 4,
     "fixedPoint": [
      0.7575757575757576,
-     1.0444444444444445
+     1.0363636363636364
     ]
    },
    "fixedSegments": [
@@ -10733,9 +10934,9 @@
   {
    "id": "f9-t",
    "type": "text",
-   "x": 2400.0,
+   "x": 2370.6,
    "y": 1896.25,
-   "width": 210.0,
+   "width": 268.8,
    "height": 17.5,
    "angle": 0,
    "strokeColor": "#334155",
@@ -10758,13 +10959,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "snapshot and status files",
+   "text": "snapshot, status, and feed files",
    "fontSize": 14,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "f9",
-   "originalText": "snapshot and status files",
+   "originalText": "snapshot, status, and feed files",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -15033,9 +15234,9 @@
    "id": "flows",
    "type": "rectangle",
    "x": 3120,
-   "y": 1787.5,
+   "y": 1720.0,
    "width": 440,
-   "height": 1237.5,
+   "height": 1305.0,
    "angle": 0,
    "strokeColor": "#334155",
    "backgroundColor": "#ffffff",
@@ -15062,7 +15263,7 @@
    "id": "flows-tab",
    "type": "rectangle",
    "x": 3134,
-   "y": 1799.5,
+   "y": 1732.0,
    "width": 179.20000000000002,
    "height": 36,
    "angle": 0,
@@ -15098,7 +15299,7 @@
    "id": "flows-tab-t",
    "type": "text",
    "x": 3148.0,
-   "y": 1806.25,
+   "y": 1738.75,
    "width": 151.20000000000002,
    "height": 22.5,
    "angle": 0,
@@ -15136,9 +15337,9 @@
    "id": "flows-list",
    "type": "text",
    "x": 3140,
-   "y": 1851.5,
+   "y": 1784.0,
    "width": 345.59999999999997,
-   "height": 1147.5,
+   "height": 1215.0,
    "angle": 0,
    "strokeColor": "#0f172a",
    "backgroundColor": "transparent",
@@ -15160,13 +15361,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "1   Sign-in: password, then a\n    session cookie\n\n2   Scope and the ownership\n    statement entered\n\n3   Job file to the scanner: a\n    scope-sync job first\n\n4   DNS proof: TXT query to the\n    domain's nameservers\n\n5   Inventory job: discovery,\n    DNS, and HTTP and TLS\n    probes to every live host\n\n6   Approval of one inventory\n\n7   Full scan: probes to the\n    approved targets only\n\n8   Evidence minimized and\n    redacted into the scan DB\n\n9   Snapshot published with\n    its SHA-256\n\n10  Brain copies the snapshot\n    and checks its hash\n\n11  Result pages to the browser,\n    every value escaped\n\n12  Analyst run to the provider,\n    after consent; Check\n    connection: one minimal\n    request, no scan data\n\n13  Proposal accepted by a\n    person, then a stored mark\n\n14  Version watch, from the\n    scheduler as a job\n\n15  Seeding: names from your DNS\n    services, back to the gate\n\n16  NVD lookups (optional):\n    mapped product + version,\n    or CVE ids, after an admin\n    confirms",
+   "text": "1   Sign-in: password, then a\n    session cookie\n\n2   Scope and the ownership\n    statement entered\n\n3   Job file to the scanner: a\n    scope-sync job first\n\n4   DNS proof: TXT query to the\n    domain's nameservers\n\n5   Inventory job: discovery,\n    DNS, and HTTP and TLS\n    probes to every live host\n\n6   Approval of one inventory\n\n7   Full scan: probes to the\n    approved targets only\n\n8   Evidence minimized and\n    redacted into the scan DB\n\n9   Snapshot published with\n    its SHA-256\n\n10  Brain copies the snapshot\n    and checks its hash\n\n11  Result pages to the browser,\n    every value escaped\n\n12  Analyst run to the provider,\n    after consent; Check\n    connection: one minimal\n    request, no scan data\n\n13  Proposal accepted by a\n    person, then a stored mark\n\n14  Version watch, from the\n    scheduler as a job\n\n15  Seeding: names from your DNS\n    services, back to the gate\n\n16  NVD lookups (optional):\n    mapped product + version,\n    or CVE ids, after an admin\n    confirms\n\n17  Feeds: EPSS and CISA KEV,\n    published and loaded",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "left",
    "verticalAlign": "top",
    "containerId": null,
-   "originalText": "1   Sign-in: password, then a\n    session cookie\n\n2   Scope and the ownership\n    statement entered\n\n3   Job file to the scanner: a\n    scope-sync job first\n\n4   DNS proof: TXT query to the\n    domain's nameservers\n\n5   Inventory job: discovery,\n    DNS, and HTTP and TLS\n    probes to every live host\n\n6   Approval of one inventory\n\n7   Full scan: probes to the\n    approved targets only\n\n8   Evidence minimized and\n    redacted into the scan DB\n\n9   Snapshot published with\n    its SHA-256\n\n10  Brain copies the snapshot\n    and checks its hash\n\n11  Result pages to the browser,\n    every value escaped\n\n12  Analyst run to the provider,\n    after consent; Check\n    connection: one minimal\n    request, no scan data\n\n13  Proposal accepted by a\n    person, then a stored mark\n\n14  Version watch, from the\n    scheduler as a job\n\n15  Seeding: names from your DNS\n    services, back to the gate\n\n16  NVD lookups (optional):\n    mapped product + version,\n    or CVE ids, after an admin\n    confirms",
+   "originalText": "1   Sign-in: password, then a\n    session cookie\n\n2   Scope and the ownership\n    statement entered\n\n3   Job file to the scanner: a\n    scope-sync job first\n\n4   DNS proof: TXT query to the\n    domain's nameservers\n\n5   Inventory job: discovery,\n    DNS, and HTTP and TLS\n    probes to every live host\n\n6   Approval of one inventory\n\n7   Full scan: probes to the\n    approved targets only\n\n8   Evidence minimized and\n    redacted into the scan DB\n\n9   Snapshot published with\n    its SHA-256\n\n10  Brain copies the snapshot\n    and checks its hash\n\n11  Result pages to the browser,\n    every value escaped\n\n12  Analyst run to the provider,\n    after consent; Check\n    connection: one minimal\n    request, no scan data\n\n13  Proposal accepted by a\n    person, then a stored mark\n\n14  Version watch, from the\n    scheduler as a job\n\n15  Seeding: names from your DNS\n    services, back to the gate\n\n16  NVD lookups (optional):\n    mapped product + version,\n    or CVE ids, after an admin\n    confirms\n\n17  Feeds: EPSS and CISA KEV,\n    published and loaded",
    "lineHeight": 1.25,
    "autoResize": true
   }

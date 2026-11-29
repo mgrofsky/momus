@@ -74,12 +74,15 @@ class Unsafe(Exception):
 
 def open_regular(path, max_bytes=None, dir_fd=None):
     """Open a regular file without following a symbolic link at the last component. Returns a binary file object.
-    With dir_fd, path is a name inside that open directory."""
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), dir_fd=dir_fd)
+    With dir_fd, path is a name inside that open directory. The open does not block (a FIFO or a device would wait
+    for a writer): the type is checked on the descriptor first, and only a regular file is switched back to
+    blocking reads."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), dir_fd=dir_fd)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise Unsafe("not a regular file")
+        os.set_blocking(fd, True)
         if max_bytes is not None and st.st_size > max_bytes:
             raise Unsafe("file too large")
         return os.fdopen(fd, "rb")

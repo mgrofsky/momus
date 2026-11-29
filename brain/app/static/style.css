@@ -198,6 +198,10 @@ tr.row-link:hover { cursor:pointer; }
 .tag.conf-confirmed { background:var(--ok-bg); color:var(--ok); }
 .tag.conf-likely { background:var(--med-bg); color:var(--med); }
 .tag.conf-possible { background:var(--code-bg); color:var(--muted); }
+.tag.version-match { background:var(--code-bg); color:var(--muted); border:1px dashed var(--line-strong); }
+.candidates { border-style:dashed; border-color:var(--line-strong); }   /* candidate CVEs: apart from findings */
+.notice-new { border-left:3px solid var(--accent); }
+.notice-new ul { margin:0 0 var(--sp-s); padding-left:var(--sp-l); }
 .tag.decides { background:var(--accent-soft); color:var(--accent); font-weight:var(--fw-strong); }
 ul.reasons { margin:var(--sp-xs) 0 0; padding-left:var(--sp-l); color:var(--muted); }
 ul.reasons li + li { margin-top:var(--sp-2xs); }

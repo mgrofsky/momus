@@ -527,6 +527,11 @@ def tick(settings, now):
             nvd_store.kick(settings, now)
         except Exception as e:
             print(f"nvd: lookup not started: {type(e).__name__}", flush=True)
+        try:          # the EPSS and KEV files the scanner publishes, then the first-seen times of candidate CVEs: in
+            from . import candidates, feeds        # their own thread, never on a page request
+            feeds.kick(settings, after=candidates.record_seen)
+        except Exception as e:
+            print(f"feeds: refresh not started: {type(e).__name__}", flush=True)
         if not settings.scheduler_enabled:
             return
         for row in [dict(r) for r in db.execute("SELECT * FROM schedules ORDER BY kind")]:

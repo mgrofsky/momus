@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_pager.html" import pager %}
+{% import "_candidates.html" as cand %}
 {% block title %}Host{% endblock %}
 {% block body %}
 <p class="back"><a href="/assets">Assets</a></p>
@@ -33,6 +34,24 @@
 <h2>Findings</h2>
 {% if d.findings %}<div class="scroll"><table><thead><tr><th>Band</th><th class="num">Score</th><th>Likelihood · impact</th><th>Finding</th><th>Host</th><th>Source</th><th>Status</th><th>Verdict</th></tr></thead><tbody>
 {% for r in d.findings %}{% include "_finding_row.html" %}{% endfor %}</tbody></table></div>{% else %}<p class="note">None.</p>{% endif %}
+{% set k = d.candidates %}
+<section class="surface candidates" id="candidates" aria-labelledby="candidates-heading">
+<h2 id="candidates-heading">Candidate CVEs</h2>
+<p>{{ proves }} <a href="/docs/likelihood-and-impact#candidate-cves">How candidates are labelled and ordered</a>.</p>
+<form method="get" action="/assets/{{ host }}#candidates" class="filters">
+  <label class="check"><input type="checkbox" name="cand_recent" value="1"{% if k.filters.recent %} checked{% endif %}> Published in the last 30 days</label>
+  <label class="check"><input type="checkbox" name="cand_kev" value="1"{% if k.filters.kev %} checked{% endif %}> Known exploited only</label>
+  <button>Apply</button>
+</form>
+<p class="note">{{ k.count }} candidate CVE(s){% if k.count != k.total %} of {{ k.total }}{% endif %} on this host. Candidates are not findings: they are not counted, banded, reported, or marked.{% if k.truncated %} The list is capped; some product versions or CVEs are left out.{% endif %}</p>
+{% if k.rows %}<div class="scroll"><table>{{ cand.head() }}<tbody>
+{% for r in k.rows %}<tr>{{ cand.cells(r) }}<td class="nowrap">{{ r.product_name }} {{ r.version }}{% if r.range_unclear %} <span class="tag">range not understood</span>{% endif %}</td>{{ cand.rest(r) }}</tr>{% endfor %}
+</tbody></table></div>
+{% set cbase = {"cand_recent": "1" if k.filters.recent else "", "cand_kev": "1" if k.filters.kev else ""} %}
+{% if k.page > 1 or k.more %}<p class="pager">{% if k.page > 1 %}<a href="?{{ dict(cbase, cand_page=k.page - 1)|urlencode }}#candidates">Previous</a> {% endif %}<span class="note">page {{ k.page }}</span>{% if k.more %} <a href="?{{ dict(cbase, cand_page=k.page + 1)|urlencode }}#candidates">Next</a>{% endif %}</p>{% endif %}
+{% else %}<p class="empty">No candidate CVEs{% if k.filters.recent or k.filters.kev %} match the filters{% endif %}. Candidates come from vulnerability lookups of the mapped components below.</p>{% endif %}
+{{ cand.feeds_note(k.feeds) }}
+</section>
 {% if d.profile %}<h2>Profile</h2><dl class="facts">
 {# hosting, CDN, WAF, web server and certificate are in the grid at the top; each fact is shown once #}
 {% for k in ["asn","as_name","load_balancer","os","language","framework","cms","tls_min","tls_max","eol_count"] %}<dt>{{ labels.get(k, k|replace("_"," ")|capitalize) }}</dt><dd>{{ d.profile[k]|n }}</dd>{% endfor %}

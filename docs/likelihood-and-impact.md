@@ -64,6 +64,29 @@ A version match proves that the host reported a version that a vulnerable range 
 
 A content check that confirms a finding (verdict `confirmed`) makes it confirmed. A verdict that found nothing readable leaves the confidence where the observation put it; the likelihood's reasons say what the content check saw. A finding scanned before confidence was recorded shows "not recorded".
 
+## Candidate CVEs
+
+A candidate CVE is a CVE whose NVD record lists a range that includes a product version the scan detected on a host. The brain computes candidates from the newest verified snapshot's components, through the product map ([data flows](data-flows.md#products-vulnerability-lookups-look-up)), and the stored answers of vulnerability lookups (`brain/app/candidates.py`). A candidate is shown on the asset page in its own section, apart from the findings, on the Candidate CVEs page (`/candidates`, one row per CVE with the hosts it affects), and in the HTTP API. Candidates are not findings: they are never counted with findings, banded on Overview, put in a report, or marked.
+
+**What a version match proves.** The version the scan read falls in a range the CVE's record lists. It does not show that the weakness is present: a vendor can backport a fix without changing the version, a module can be off, and a banner can be changed. Every candidate's confidence is therefore possible, shown as "possible (version match only)", with one deciding reason of its own: "The version the scan read is in the range this CVE affects; nothing checked the weakness itself." (code `version_match`). That code is the brain's own: a reason list read from a snapshot that names it is dropped whole, so nothing the scanner writes can claim it.
+
+**The label rule.** A candidate's likelihood and impact follow the same rules scoring uses for a finding that has only CVE data:
+
+- likelihood: known exploited is 5; otherwise from the CVE's EPSS score, 0.4 and above is 4, 0.1 and above is 3, otherwise 2 (no EPSS record counts as 0);
+- impact: from the CVSS score NVD gives, 9.0 and above is 5, 7.0 and above is 4, 4.0 and above is 3, above 0 is 2; with no score, from NVD's severity word (critical 5, high 4, medium 3, low 2, otherwise 1).
+
+The reasons use the codes in the table below (`kev`, the `epss_` codes, `cvss`, the `severity_` codes). `brain/tests/test_candidates.py::test_the_label_rule_equals_the_scanners_scoring_for_cve_only_inputs` runs the brain's rule and the scanner's scoring on the same CVE-only inputs and compares the numbers and the reasons.
+
+**Known exploited and EPSS.** The scanner publishes the EPSS scores and CISA's known exploited list it downloads ([published folder layout](reference/published-layout.md#feeds)), and the brain loads them. When the list is loaded it decides whether a candidate is known exploited, either way, and the pages show the list's catalog version (a listed CVE whose date the list does not give in a valid form is known exploited, shown with no date); only when no list is loaded does the known-exploited date in the CVE's NVD record count. EPSS comes only from the published scores. Both are as fresh as the last scan job that downloaded them.
+
+**The order.** Known exploited first, then EPSS from high to low, then the newest published date, then the CVSS score from high to low. The filters are "published in the last 30 days" and "known exploited only", and on the Candidate CVEs page also a product and "new since you last looked". A page holds 50 rows.
+
+**Caps.** One computation considers at most 500 product versions (the most hosts first), keeps at most 2,000 candidates per product version and 20,000 in all (it stops reading once it has them), and says so when a list is cut. With no stored NVD answer it reads nothing. One result is kept in memory and computed again only when the verified snapshot, the stored NVD answers, or the loaded feeds change. An EPSS score below 0.1% is shown as "under 0.1%".
+
+**New since you last looked.** The brain records when each (CVE, product, version) first matched, from its background tick, keeping at most 50,000 such times: past that, the oldest of the triples that no longer match are removed, and a triple that still matches is never removed or re-dated. Overview lists up to five candidates that first matched after your marker, known exploited first, each as one line such as "CVE-2026-0001, known exploited, affects 14 hosts running PHP 8.1.10", with a link to the new ones on the Candidate CVEs page. "Mark as seen" moves your marker to now and is recorded in the audit log (`candidates-seen`). With nothing new there is no notice.
+
+The tests that show it: `brain/tests/test_candidates.py::test_a_candidate_is_never_above_possible`, `brain/tests/test_candidates.py::test_no_snapshot_reason_list_can_claim_the_candidate_reason`, `brain/tests/test_candidates.py::test_candidates_never_enter_findings_counts_bands_reports_or_marks`, `brain/tests/test_candidates.py::test_the_order_and_which_known_exploited_source_wins`.
+
 ## The scoring table
 
 Each finding source sets what its check observed, and that sets the confidence (`CONFIDENCE_RULES` in `scanner/pipeline/scoring.py`):

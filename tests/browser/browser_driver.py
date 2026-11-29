@@ -48,6 +48,7 @@ PAGES = [
     ("overview",           "/",                     True),
     ("findings",           "/findings",             True),
     ("assets",             "/assets",               True),
+    ("candidates",         "/candidates",           True),
     ("domains",            "/domains",              True),
     ("runs",               "/runs",                 True),
     ("scope",              "/scope",                True),
@@ -1410,7 +1411,13 @@ NVD_HOST = "target.demo.test"
 NVD_PAGES = [("version-watch-detail", f"/version-watch/{NVD_WATCH}", False),
              ("version-watch-nvd", f"/version-watch/{NVD_WATCH}/nvd/{NVD_VERSION}", False),
              ("asset-lookups", f"/assets/{NVD_HOST}", False),
-             ("lookups-version", f"/lookups/php/{NVD_VERSION}", False)]
+             ("lookups-version", f"/lookups/php/{NVD_VERSION}", False),
+             ("candidates-all", "/candidates", False),
+             ("candidates-recent", "/candidates?recent=1", False),
+             ("candidates-kev", "/candidates?kev=1", False),
+             ("candidates-php", "/candidates?product=php", False),
+             ("candidates-new", "/candidates?new=1", False),
+             ("overview-notice-before", "/", False)]
 
 
 def sign_in(page, base):
@@ -1552,6 +1559,67 @@ def nvd_asset(page, base, watch):
     page_clean(watch, "nvd 8 product version page")
 
 
+NOTICE_RE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,7}(, known exploited)?, affects 1 host running PHP " + re.escape(NVD_VERSION))
+
+
+def nvd_candidates(page, base, watch, timeout=180):
+    """Candidate CVEs from the seeded answer: the asset section apart from findings, the estate page with each filter,
+    and the Overview notice (first-seen times are recorded by the brain's background tick)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        page.goto(base + "/")
+        if page.locator("section.notice-new").count():
+            break
+        time.sleep(5)
+    notice = page.locator("section.notice-new")
+    lines = notice.locator("li.notice-line").all_inner_texts() if notice.count() else []
+    check("cand 1 Overview shows the notice of new candidates, at most five lines in the fixed form",
+          notice.count() == 1 and 0 < len(lines) <= 5 and all(NOTICE_RE.fullmatch(x.strip()) for x in lines), lines)
+    check("cand 1 the notice links to the estate page filtered to new ones",
+          notice.locator('a[href="/candidates?new=1"]').count() == 1)
+    page_clean(watch, "cand 1 overview with the notice")
+    page.goto(base + f"/assets/{NVD_HOST}")
+    sec = page.locator("section#candidates")
+    text = sec.inner_text() if sec.count() else ""
+    rows = sec.locator("tbody tr")
+    check("cand 2 the asset page has a Candidate CVEs section after the findings, each row possible (version match only)",
+          sec.count() == 1 and rows.count() > 0 and sec.locator(".tag.version-match").count() == rows.count()
+          and "A version match means" in text, text[:300])
+    check("cand 2 the section links the documentation page",
+          sec.locator('a[href="/docs/likelihood-and-impact#candidate-cves"]').count() == 1)
+    page_clean(watch, "cand 2 asset candidates")
+    n_all = None
+    for q, label in (("", "all"), ("?recent=1", "published in the last 30 days"), ("?kev=1", "known exploited only"),
+                     ("?product=php", "PHP"), ("?new=1", "new")):
+        page.goto(base + "/candidates" + q)
+        body = page.locator("main").inner_text()
+        m = re.search(r"([0-9]+) CVE\(s\), one row each", body)
+        n = int(m.group(1)) if m else None
+        n_all = n if q == "" else n_all
+        ok = n is not None and (q == "" and n > 0 or q != "" and n_all is not None and n <= n_all)
+        if q == "?kev=1":
+            ok = ok and page.locator("main tbody tr").count() == page.locator("main tbody tr .tag.kev").count()
+        check(f"cand 3 the estate page, {label}: {n} CVE(s)", ok, body[:300])
+        page_clean(watch, f"cand 3 estate page {label}")
+    # the lab's known exploited list gives CVE-2026-109619 no valid date: the badge shows alone
+    page.goto(base + "/candidates?kev=1")
+    row = page.locator("main tbody tr").filter(has_text="CVE-2026-109619")
+    cell = row.locator("td").nth(4) if row.count() else row
+    check("cand 3 a known-exploited row whose list date is not valid shows the badge with no date",
+          row.count() == 1 and cell.locator(".tag.kev").count() == 1 and "added" not in cell.inner_text(),
+          row.first.inner_text() if row.count() else "no row")
+
+
+def nvd_mark_seen(page, base, watch):
+    page.goto(base + "/")
+    with page.expect_navigation():
+        page.locator("section.notice-new").get_by_role("button", name="Mark as seen").click()
+    check("cand 4 after Mark as seen the notice is gone", page.locator("section.notice-new").count() == 0, page.url)
+    page.goto(base + "/audit")
+    check("cand 4 the audit log records it", "candidates-seen" in page.inner_text("main"))
+    page_clean(watch, "cand 4 mark as seen")
+
+
 def nvd_withdraw_and_confirm(page, base, watch):
     nav(page, "Settings")
     with page.expect_navigation():
@@ -1584,8 +1652,11 @@ def nvd_main(p, base, part, shots):
         else:
             nvd_seeded(page, base, watch)
             nvd_asset(page, base, watch)
+            nvd_candidates(page, base, watch)
             nvd_withdraw_and_confirm(page, base, watch)
             sweep(browser, base, ctx.storage_state(), {}, shots, pages=NVD_PAGES)
+            nvd_mark_seen(page, base, watch)
+            sweep(browser, base, ctx.storage_state(), {}, shots, pages=[("overview-notice-after", "/", False)])
     except Exception as e:
         check(f"nvd the run stopped at {page.url}", False, f"{type(e).__name__}: {e}")
     browser.close()

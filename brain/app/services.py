@@ -137,16 +137,28 @@ def assets(c, f=None):
     return out
 
 
-def asset(c, host, cert_page=1, tls_page=1):
+def asset(c, host, cert_page=1, tls_page=1, cand=None):
+    """cand: the candidate filters {"recent", "kev", "page"} (app/candidates.py for_host)."""
     if not published.is_hostname(host) or c.snap is None:
         return None
     d = queries.asset(c.snap, host, cert_page, tls_page, readable=True)
     for r in (d or {}).get("findings") or []:
         readable(r)
     if d:
+        from . import candidates
         from .nvd import views as nvd_views          # each component's vulnerability lookup state, in words
         nvd_views.component_lookups(c.settings, c.db, d["components"])
+        d["candidates"] = candidates.for_host(c, host, **(cand or {}))     # kept apart from the findings
     return d
+
+
+def flag(v):
+    """A filter switch from a query string: "1", "true", "on" or "yes"."""
+    return isinstance(v, str) and v.lower() in ("1", "true", "on", "yes")
+
+
+def page_number(v):
+    return int(v) if isinstance(v, str) and v.isascii() and v.isdigit() and 0 < len(v) <= 4 else 1
 
 
 def domains(c):
