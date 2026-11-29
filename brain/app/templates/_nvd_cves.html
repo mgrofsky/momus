@@ -8,6 +8,6 @@
 <td class="nowrap">{% if x.kev_added %}<span class="tag kev">known exploited</span> added {{ x.kev_added }}{% else %}-{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>
 <h2>Descriptions</h2>
-<dl class="facts">{% for x in v.cves %}<dt>{{ x.id or "-" }}</dt><dd>{{ x.description or "No English description." }}{% if x.description_shortened %} <span class="tag">shortened</span>{% endif %}{% if x.kev_name %} <span class="note">CISA: {{ x.kev_name }}{% if x.kev_action %}; {{ x.kev_action }}{% endif %}</span>{% endif %}</dd>{% endfor %}</dl>
+<dl class="facts">{% for x in v.cves %}<dt{% if x.id %} id="{{ x.id }}"{% endif %}>{{ x.id or "-" }}</dt><dd>{{ x.description or "No English description." }}{% if x.description_shortened %} <span class="tag">shortened</span>{% endif %}{% if x.kev_name %} <span class="note">CISA: {{ x.kev_name }}{% if x.kev_action %}; {{ x.kev_action }}{% endif %}</span>{% endif %}</dd>{% endfor %}</dl>
 {% elif v.answered_at %}<p class="empty">NVD lists no CVE that names this product version as vulnerable.</p>
 {% else %}<p class="empty">No answer yet.</p>{% endif %}

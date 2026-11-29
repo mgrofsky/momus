@@ -15,15 +15,16 @@ In the examples on this page, dates are written `YYYY-MM-DD` with only the day f
 - **Atomic writes.** Every file is written to a temporary name that starts with `.` in the same folder and then
   renamed into place. A report folder is assembled under a dot-prefixed name and renamed as a whole. Readers must
   ignore every name that starts with `.`. When the scanner starts, it deletes leftover temporary files (names that
-  start with `.` and contain `.tmp-`) in `status/`, `snapshots/`, `version-watch/`, and each watch folder.
+  start with `.` and contain `.tmp-`) in `status/`, `snapshots/`, `version-watch/`, each watch folder, and `feeds/`.
 - **Times.** UTC, `YYYY-MM-DDTHH:MM:SSZ`.
 - **JSON files** written by the job runner (`scanner.json`, `scope_status.json`, `held_back.json`, `status/*.json`,
-  `snapshots/latest.json`) use sorted keys and one-space indentation.
+  `snapshots/latest.json`, `feeds/latest.json`) use sorted keys and one-space indentation.
 - **Nothing else.** The scanner writes only the paths below. If the folder cannot be written, the job runner stops
   with one log line and exit code 75.
 - **How the brain reads it.** Every file is opened without following a symbolic link: each folder below the
   published folder is opened by descriptor, one step at a time, and the file inside it. A file must be a
-  regular file, and is size-checked on the open handle before anything is read. A file that is missing, too large,
+  regular file, and is size-checked on the open handle before anything is read. The open does not block: the
+  file's type is checked on the descriptor first, so a FIFO or device named like a published file is refused at once. A file that is missing, too large,
   half-written, or not valid JSON is treated as absent. Text values are capped and stripped of control characters,
   and each field is checked for type and pattern; a value that fails is dropped or shown as `unknown`. Unpaired
   surrogates in JSON strings become U+FFFD. A folder listing looks at no more than 50,000 entries.
@@ -42,6 +43,9 @@ In the examples on this page, dates are written `YYYY-MM-DD` with only the day f
 | `reports/<run id>/<run id>-<name>.csv` | as above, for each spreadsheet the run produced | CSV. `<name>` is one of `inventory`, `components`, `certificates`, `ports`, `domains`, `endpoints`, `fixlist`. | as above | never removed |
 | `version-watch/<watch id>/<YYYY-MM-DD>.json` | After every `version-watch` job, unless its DNS proof step failed (then nothing is probed or published), and after every `retention` job | `version-watch-v1`, see the version-watch schema reference | 4 MiB per file; 50 watch folders; 50 dated files per folder | mirrors the scanner's state folder (below) |
 | `version-watch/<watch id>/latest.json` | as above | as above | as above | as above |
+| `feeds/epss.csv` | After the ingest step of every `inventory`, `full`, and `recheck` job, when the newest checked copies of the two feeds differ from the published ones | one line per CVE, [below](#feeds) | 32 MiB; 1,000,000 rows | overwritten |
+| `feeds/kev.json` | as above | `momus-kev-v1`, [below](#feeds) | 4 MiB; 50,000 rows | overwritten |
+| `feeds/latest.json` | as above, written last | `momus-feeds-v1`, [below](#feeds) | 64 KiB | overwritten |
 
 `<run id>` is the job id of the scan job. A report folder is replaced as a whole when the same run publishes again.
 
@@ -224,6 +228,60 @@ the published folder. Instead, the scanner gives it one small file in a volume o
 ```json
 {"domains": ["example.test"], "schema": "momus-verified-domains-v1", "updated_at": "YYYY-MM-01T09:00:12Z"}
 ```
+
+## `feeds/`
+
+The EPSS scores and CISA's known exploited list that ingest downloads for scoring (`scanner/pipeline/feeds.py`),
+in a derived, minimal form for the brain's candidate CVEs. The runner derives the three files after ingest from the
+newest cached copies that pass the download checks and writes them with the atomic writer, `latest.json` last. Both
+feeds are published or neither; nothing is written when both files would be the same as the published ones, so a job
+that did not refresh the feeds publishes nothing new. A failure to publish is logged and never fails the job. Only
+rows the scanner validated are written.
+
+`epss.csv`: one line per CVE, sorted by id, ending with a newline, and nothing else:
+
+```text
+CVE-2021-44228,0.94358
+CVE-2024-4577,0.94210
+```
+
+The id has the strict form `CVE-YYYY-NNNN` (4 to 7 digits after the year); the probability is from 0 to 1 with five
+decimals.
+
+`kev.json` (compact, sorted keys): every CVE of the list that scoring uses, sorted by id, with its date added, or
+`null` when the list's date for it is not a valid date (the CVE is still known exploited). `catalog_version`
+is the list's own version string when it is 1 to 32 letters, digits, dots, and hyphens, else `null`.
+
+```json
+{"catalog_version":"2026.11.27","cves":[{"added":"2021-12-10","id":"CVE-2021-44228"}],"schema":"momus-kev-v1"}
+```
+
+`latest.json`:
+
+```json
+{
+ "created_at": "YYYY-MM-DDT13:00:00Z",
+ "epss": {"bytes": 22, "file": "epss.csv", "rows": 1, "score_date": "YYYY-MM-DD", "sha256": "<64 hex>"},
+ "kev": {"bytes": 101, "file": "kev.json", "rows": 1, "sha256": "<64 hex>"},
+ "schema": "momus-feeds-v1"
+}
+```
+
+`score_date` is the date EPSS gives for its scores, or `null`. The brain reads the three files as untrusted input
+(`brain/app/feeds.py`), from its background tick only: it opens only these three fixed names (nothing in `latest.json`
+is used as a path), each a regular file opened without following a link and within its cap, checked on the open
+handle, without blocking. `latest.json` must have exactly these keys and types. Each file's size and SHA-256 must equal what
+`latest.json` gives, every line or entry must have the strict form above, an id may appear once, and the row count
+must equal `rows`; the lines of `epss.csv` are counted on the bytes before it is decoded or split. A null `added` is
+accepted and shown as known exploited with no date. One bad row refuses the pair: the brain keeps the rows it loaded before and shows a fixed reason
+on Settings. A pair that passes replaces the stored rows in one transaction. The caps leave room above today's
+feeds: about 300,000 EPSS rows (about 7 MiB in this form) and about 1,500 known exploited CVEs.
+
+In lab mode the scanner makes no outbound request, so `compose.lab.yaml` mounts a small fixture pair, `demo/feeds/`,
+read-only at `/opt/lab-feeds`; for a lab job in lab mode the runner passes it to ingest (`--lab-feeds`), which checks
+it like a download and installs it in its own cache folders (`data/lab-feeds/epss` and `data/lab-feeds/kev` in the
+scanner's data volume), which only a lab job reads; the runner publishes from them only after a lab job that used
+them, and every other job publishes from the real cache. A real install has no such mount.
 
 ## What is never published
 

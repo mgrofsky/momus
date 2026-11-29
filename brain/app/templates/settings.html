@@ -80,6 +80,17 @@
 {% endif %}
 {% endif %}
 </section>
+<section class="card" id="feeds">
+<h2>EPSS and known-exploited feeds</h2>
+<p class="note">Read-only: the scanner downloads FIRST's EPSS scores and CISA's known exploited list when a scan job runs and publishes a checked copy; the brain loads it in the background. Used for candidate CVEs.</p>
+<dl class="facts">
+<dt>state</dt><dd>{% if feeds.loaded %}loaded at <span class="nowrap">{{ feeds.loaded_at|t }}</span>{% else %}not loaded: the scanner has not published the feeds yet{% endif %}</dd>
+<dt>EPSS</dt><dd>{% if feeds.loaded %}<code>{{ feeds.epss_rows|n }}</code> CVEs, scores of {{ feeds.epss_date or "an unknown date" }}{% else %}-{% endif %}</dd>
+<dt>known exploited</dt><dd>{% if feeds.loaded %}<code>{{ feeds.kev_rows|n }}</code> CVEs, catalog {{ feeds.kev_version or "version not given" }}{% else %}-{% endif %}</dd>
+</dl>
+{% if feeds.refused_reason %}<p class="rule">The newest published feed files were refused at <span class="nowrap">{{ feeds.refused_at|t }}</span>: {{ feeds.refused_words }}. The data loaded before is kept.</p>{% endif %}
+</section>
+
 <section class="card" id="nvd">
 <h2>Vulnerability lookups (NVD)</h2>
 <p class="note">Read-only: set with <code>MOMUS_NVD_*</code> variables and a restart (<a href="/docs/version-watch">version watch</a>); the key itself is never shown. Off by default.</p>

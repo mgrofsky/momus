@@ -18,6 +18,8 @@ ACTIONS = (
     # vulnerability lookups at NVD: consent and its withdrawal by a signed-in person; "nvd-failed" written once by the
     # scheduler when repeated errors turn lookups to a failed state
     "nvd-consent", "nvd-withdraw", "nvd-failed",
+    # "Mark as seen" on the Overview notice of new candidate CVEs, by a signed-in person
+    "candidates-seen",
     # written only by the host recovery command (tools/admin.py), with the fixed actor "host-admin"
     "login-delay-clear", "password-reset",
 )

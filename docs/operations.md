@@ -208,6 +208,10 @@ Off by default. To turn them on, set `MOMUS_NVD_LOOKUPS=1` in `.env`, recreate t
 - **The proxy.** `MOMUS_NVD_PROXY` (`http://host:port` or `https://host:port`, no user name, password, or path) sends the NVD requests through an egress proxy; an invalid value stops lookups and never falls back to a direct connection. The proxy is named in the confirmed statement. Like the analyst, the brain's network does not limit destinations by itself: to enforce "the model provider and NVD only", put the proxy or a host firewall rule in front of `brain_net`.
 - **When it fails.** The watch's page and the Settings page say so, with the reason and the next try; the brain backs off from 1 minute up to 6 hours, and the audit log records the turn to a failed state once (`nvd-failed`).
 
+## The EPSS and known exploited feeds
+
+The scanner downloads EPSS scores and CISA's known exploited list during ingest, at most once a day, and publishes a checked copy for the brain after the job's snapshot (`published/feeds/`). So the feeds are as fresh as the last scan job that ran on a new day; with no scan job, they age. Settings shows the loaded EPSS score date, the known exploited list's catalog version, when the brain loaded them, and a fixed reason when the newest published files were refused (the data loaded before stays in use). A refused download keeps the last good copy and is named in the scanner's log (`feeds: epss download refused (...)`). Candidate CVEs use these feeds for their labels and order ([likelihood and impact](likelihood-and-impact.md#candidate-cves)).
+
 ## The seeder and the cloud examples
 
 **Cloud examples.** `deploy/aws/` (a CloudFormation template) and `deploy/gcp/` (a script for Google Cloud) each set up one scanner host. Each README lists what it creates and how it is checked.

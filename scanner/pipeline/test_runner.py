@@ -1388,3 +1388,110 @@ class JobDatesRecordsAndVerifiedDomains(Base):
     def test_no_seed_scope_folder_means_no_file_and_no_error(self):
         self.r.write_scope(R.validate_job(good_job(), "full-1"))
         self.assertFalse(any("seed" in l for l in self.logs), self.logs)
+
+
+class Feeds(Base):
+    """published/feeds/: derived from the checked cached copies after ingest, both or nothing, written only when they
+    changed, never failing the job; the lab's fixture path is passed only for a lab job in lab mode."""
+    def cache(self, n_epss=3, n_kev=2, day="2026-11-27"):
+        import gzip
+        for kind in ("epss", "kev"):
+            os.makedirs(os.path.join(self.root, "data", kind), exist_ok=True)
+        rows = "".join(f"CVE-2024-{i:05d},0.{i:05d},0.5\n" for i in range(1, n_epss + 1))
+        text = "#model_version:v1,score_date:2026-11-27T00:00:00Z\ncve,epss,percentile\n" + rows
+        with open(os.path.join(self.root, "data", "epss", f"epss-{day}.csv.gz"), "wb") as fh:
+            fh.write(gzip.compress(text.encode(), mtime=0))
+        vulns = [{"cveID": f"CVE-2023-{i:05d}", "dateAdded": "2024-01-02"} for i in range(1, n_kev + 1)]
+        wr(os.path.join(self.root, "data", "kev", f"kev-{day}.json"), json.dumps({"catalogVersion": "2026.11.27", "vulnerabilities": vulns}))
+
+    def feeds_dir(self):
+        return os.path.join(self.pub, "feeds")
+
+    def test_the_three_files_are_published_after_ingest(self):
+        self.cache()
+        self.put("full-1.json", good_job())
+        calls, fake = self.fake_steps({})
+        with mock.patch.object(R.Runner, "run_step", fake):
+            self.r.step()
+        self.assertEqual(self.status("full-1")["state"], "done")
+        self.assertEqual(sorted(os.listdir(self.feeds_dir())), ["epss.csv", "kev.json", "latest.json"])
+        latest = rj(os.path.join(self.feeds_dir(), "latest.json"))
+        self.assertEqual((latest["schema"], latest["epss"]["rows"], latest["kev"]["rows"], latest["epss"]["score_date"]),
+                         ("momus-feeds-v1", 3, 2, "2026-11-27"))
+        with open(os.path.join(self.feeds_dir(), "epss.csv"), "rb") as fh:
+            self.assertEqual(hashlib.sha256(fh.read()).hexdigest(), latest["epss"]["sha256"])
+        self.assertTrue(any("feeds published" in x for x in self.logs))
+
+    def test_nothing_new_when_the_feeds_did_not_change(self):
+        self.cache()
+        self.assertTrue(self.r.publish_feeds())
+        before = {n: os.stat(os.path.join(self.feeds_dir(), n)).st_mtime_ns for n in os.listdir(self.feeds_dir())}
+        self.assertFalse(self.r.publish_feeds())
+        after = {n: os.stat(os.path.join(self.feeds_dir(), n)).st_mtime_ns for n in os.listdir(self.feeds_dir())}
+        self.assertEqual(before, after)
+        self.cache(n_epss=4, day="2026-11-28")        # a newer copy: published again
+        self.assertTrue(self.r.publish_feeds())
+        self.assertEqual(rj(os.path.join(self.feeds_dir(), "latest.json"))["epss"]["rows"], 4)
+
+    def test_both_feeds_or_nothing(self):
+        self.cache()
+        os.unlink(os.path.join(self.root, "data", "kev", "kev-2026-11-27.json"))
+        self.assertFalse(self.r.publish_feeds())
+        self.assertEqual(os.listdir(self.feeds_dir()), [])
+
+    def test_a_publish_error_never_fails_the_job(self):
+        self.cache()
+        self.put("full-1.json", good_job())
+        calls, fake = self.fake_steps({})
+        with mock.patch.object(R.Runner, "run_step", fake), mock.patch.object(R.FD, "derive", side_effect=ValueError("x")):
+            self.r.step()
+        self.assertEqual(self.status("full-1")["state"], "done")
+        self.assertEqual(os.listdir(self.feeds_dir()), [])
+        self.assertTrue(any("feeds not published: ValueError" in x for x in self.logs))
+
+    def test_interrupted_temporary_files_in_feeds_are_removed(self):
+        wr(os.path.join(self.feeds_dir(), ".epss.csv.tmp-123"), "CVE-")
+        self.r.recover()
+        self.assertEqual(os.listdir(self.feeds_dir()), [])
+
+    def test_the_lab_fixture_path_only_for_a_lab_job_in_lab_mode(self):
+        fixtures = os.path.join(self.tmp, "lab-feeds")
+        os.makedirs(fixtures)
+        lab = {"targets": ["target.demo.test"], "cidr": "10.89.47.0/24"}
+        r = R.Runner(self.root, self.jobs, self.pub, lab_env=LAB, keep_snapshots=2, app=self.tmp, log=self.logs.append, trace=self.traces.append)
+        with mock.patch.object(R, "LAB_FEEDS", fixtures):
+            self.put("lab-1.json", good_job(jid="lab-1", lab=lab))
+            calls, fake = self.fake_steps({})
+            with mock.patch.object(R.Runner, "run_step", fake):
+                r.step()
+            ingest = calls[1][1]
+            self.assertEqual(ingest[ingest.index("--lab-feeds") + 1], fixtures)
+            self.put("full-2.json", good_job(jid="full-2"))                       # lab mode, not a lab job
+            calls, fake = self.fake_steps({})
+            with mock.patch.object(R.Runner, "run_step", fake):
+                r.step()
+            self.assertNotIn("--lab-feeds", calls[1][1])
+            # a job carrying lab fields given to a runner not started in lab mode: no fixture path
+            calls, fake = self.fake_steps({"ingest": 1})
+            job = R.validate_job(good_job(jid="lab-3", lab=lab), "lab-3", LAB)
+            with mock.patch.object(R.Runner, "run_step", fake), mock.patch.object(R.Runner, "publish_held_back"):
+                self.assertEqual(self.r.job_scan("lab-3", job, {}, "full"), "failed")
+            self.assertTrue(calls and all("--lab-feeds" not in argv for _, argv, _ in calls))
+
+    def test_fixture_feeds_are_published_only_by_a_lab_job(self):
+        self.cache(n_epss=3)                                      # the real cache: 3 EPSS rows
+        lab_root = os.path.join(self.root, "data", "lab-feeds")
+        import gzip
+        for kind in ("epss", "kev"):
+            os.makedirs(os.path.join(lab_root, kind), exist_ok=True)
+        text = "cve,epss\n" + "".join(f"CVE-2099-{i:05d},0.5\n" for i in range(1, 6))
+        with open(os.path.join(lab_root, "epss", "epss-2026-11-29.csv.gz"), "wb") as fh:
+            fh.write(gzip.compress(text.encode(), mtime=0))
+        wr(os.path.join(lab_root, "kev", "kev-2026-11-29.json"),
+           json.dumps({"catalogVersion": "lab", "vulnerabilities": [{"cveID": "CVE-2099-00001", "dateAdded": "2099-01-01"}]}))
+        self.assertTrue(self.r.publish_feeds(lab=True))
+        self.assertEqual(rj(os.path.join(self.feeds_dir(), "latest.json"))["epss"]["rows"], 5)
+        self.assertTrue(self.r.publish_feeds())                   # a job that is not a lab job: the real cache only
+        self.assertEqual(rj(os.path.join(self.feeds_dir(), "latest.json"))["epss"]["rows"], 3)
+        with open(os.path.join(self.feeds_dir(), "epss.csv")) as fh:
+            self.assertNotIn("CVE-2099", fh.read())

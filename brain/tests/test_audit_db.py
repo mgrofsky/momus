@@ -77,12 +77,12 @@ def test_audit_page_filters(admin, published):
 def test_database_is_wal_with_schema_version(settings, admin):
     conn = dbm.connect(settings.db_path)
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-    assert dbm.schema_version(conn) == 9          # 0009_nvd_products, the latest migration
+    assert dbm.schema_version(conn) == 10         # 0010_feeds_candidates, the latest migration
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     for t in ("users", "sessions", "domains", "exclusions", "owned_ranges", "approved_hosts", "inventory_approvals", "scope_profiles",
               "schedules", "jobs", "finding_marks", "notes", "settings", "audit_log", "agent_runs", "agent_messages", "proposals",
               "schema_version", "version_watches", "agent_steps", "nvd_lookups", "nvd_queue", "nvd_cves", "nvd_lookup_cves",
-              "nvd_state"):
+              "nvd_state", "feed_epss", "feed_kev", "feed_state", "candidate_seen", "candidate_marker"):
         assert t in tables, t
     cols = {r[1] for r in conn.execute("PRAGMA table_info(domains)")}
     assert "token" not in " ".join(cols)            # the brain stores no DNS token (the scanner mints it)

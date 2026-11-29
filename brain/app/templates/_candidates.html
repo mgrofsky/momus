@@ -1,0 +1,10 @@
+{# Candidate CVEs: version matches, never findings. Every value comes from app/candidates.py (checked CVE fields, the
+   product map, the strict version, numbers) and is escaped here like any other text. #}
+{% macro head(estate=false) %}<thead><tr><th>CVE</th><th>{{ "Product versions" if estate else "Product and version" }}</th>{% if estate %}<th class="num">Hosts</th>{% endif %}<th>Likelihood · impact</th><th>Known exploited</th><th class="num">EPSS</th><th>Published</th><th>CVSS</th><th>Confidence</th></tr></thead>{% endmacro %}
+{% macro cells(r) %}<td class="nowrap"><code>{{ r.id }}</code>{% if r.product %} <a href="/lookups/{{ r.product }}/{{ r.version }}#{{ r.id }}">detail</a>{% endif %}</td>{% endmacro %}
+{% macro rest(r) %}<td class="nowrap">{{ r.likelihood_label }} · {{ r.impact_label }}</td>
+<td class="nowrap">{% if r.known_exploited %}<span class="tag kev">known exploited</span>{% if r.kev_added %} added {{ r.kev_added }}{% endif %}{% else %}-{% endif %}</td>
+<td class="num">{{ r.epss_pct or "-" }}</td><td class="nowrap">{{ r.published or "-" }}</td>
+<td class="nowrap">{% if r.severity %}<span class="band b-{{ r.severity|lower }}">{{ r.severity }}</span>{% endif %} {{ r.score if r.score is not none else "-" }}</td>
+<td class="nowrap"><span class="tag version-match">possible (version match only)</span></td>{% endmacro %}
+{% macro feeds_note(f) %}<p class="note">{% if f.kev_source == "list" %}Known exploited: CISA's list as the scanner last published it{% if f.kev_version %} (catalog {{ f.kev_version }}){% endif %}.{% else %}Known exploited: from each NVD record (the scanner has not published CISA's list yet).{% endif %} {% if f.epss_date %}EPSS scores of {{ f.epss_date }}.{% else %}No EPSS scores loaded.{% endif %} The feeds are refreshed when a scan job runs.</p>{% endmacro %}
