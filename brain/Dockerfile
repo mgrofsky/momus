@@ -16,7 +16,7 @@ COPY --chmod=0644 brain/app/static/vendor/htmx-2.0.7.min.js ./app/static/vendor/
 COPY brain/run.py ./run.py
 # host recovery commands: docker compose exec brain python -B -m tools.admin <command> (run from WORKDIR /opt/brain)
 COPY brain/tools ./tools
-COPY docs/data-flows.md docs/version-watch.md docs/analyst.md ./docs/
+COPY docs/data-flows.md docs/version-watch.md docs/analyst.md docs/likelihood-and-impact.md ./docs/
 COPY docs/diagrams/README.md docs/diagrams/momus-dataflow.svg docs/diagrams/momus-dataflow-light.svg ./docs/diagrams/
 # the analyst's outgoing text passes through the scanner's own redaction module: one source of truth, copied, not forked
 COPY scanner/pipeline/redact.py ./shared/redact.py

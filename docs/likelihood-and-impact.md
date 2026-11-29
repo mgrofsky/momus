@@ -1,0 +1,138 @@
+# Likelihood and impact
+
+Every finding has a likelihood and an impact, each from 1 to 5. Their product is the score (1 to 25), which sets the band and the fix-by days ([findings and evidence](findings-and-evidence.md#how-scores-are-computed)). Each finding also has a confidence: how sure the scan is that the finding is real. The scanner's scoring (`scanner/pipeline/scoring.py`) publishes the reasons for each number with the numbers, and the finding page shows them in words.
+
+The confidence is not the evidence level of a run, which sets how much of each finding's evidence is stored ([evidence levels](findings-and-evidence.md#evidence-levels)).
+
+## Labels
+
+The finding page reads "Likelihood: High (4 of 5)". The same words are used for impact, on the findings list, and in the HTTP API (`likelihood_label`, `impact_label`).
+
+| Number | Label |
+|---|---|
+| 1 | Very low |
+| 2 | Low |
+| 3 | Medium |
+| 4 | High |
+| 5 | Very high |
+
+## How impact is reached
+
+The first rule that applies sets impact:
+
+1. A zone transfer (the `axfr` tag): 5.
+2. A CVSS score above 0: 9.0 and above is 5, 7.0 and above is 4, 4.0 and above is 3, above 0 is 2.
+3. The severity the tool reported: critical 5, high 4, medium 3, low 2, info or unknown 1.
+
+## How likelihood is reached
+
+The first rule that applies sets likelihood:
+
+1. The content check found nothing readable (verdict `names_only`, `empty`, `redirect`, or `gone`): 1.
+2. A CVE of the finding is in CISA's Known Exploited Vulnerabilities (KEV) list: 5.
+3. The finding has CVEs: from the highest EPSS score among them, 0.4 and above is 4, 0.1 and above is 3, otherwise 2. A CVE with no EPSS record counts as 0.
+4. Severity info with no exposure tag: 1.
+5. An exposure tag (such as `exposure`, `config`, `backup`, `default-login`, `takeover`, `rce`, `sqli`): 4 on a host that is yours (`owned`, `cdn_fronted`, or `unverified`), 3 on a third-party host.
+6. A host that is yours: 3 for critical, high, or medium severity, otherwise 2.
+7. Otherwise 2.
+
+Three signals are shown beside the likelihood and never change it:
+
+- a public check exists for it: a pinned nuclei template matched;
+- reachable over the network without a login: the CVSS vector the template carries says attack vector network (`AV:N`) and no privileges (`PR:N`, CVSS 3.0, 3.1, and 4.0) or no authentication (`Au:N`, CVSS 2). The vector comes from the template's `classification` in nuclei's output;
+- internet-facing as scanned: the scanner reached the host from outside. Outside lab mode the scanner's egress firewall lets it reach only public addresses, so a host it reached is reachable from the internet. Every finding from nmap, sslscan, and HTTP has it, and so do zone transfers and nuclei findings from any template that is not a DNS template. A nuclei DNS template's finding, a public record with an internal address, and every finding of a lab run (which reaches its targets over the internal lab network) do not.
+
+## Floors from triage
+
+When triage reads what a finding exposes, the result raises the numbers as floors:
+
+- a readable credential (`credential`) or personal data (`data`): impact at least 4, or at least 5 on a host in the strict-SLA host list, and likelihood at least 4;
+- readable source code (`source`): impact at least 3;
+- nothing readable (`nothing`) on a finding whose content check said `confirmed`: likelihood 1.
+
+A floor that changed a number is the reason that decided it; the earlier reasons are then shown as signals. A floor that changed nothing is shown as a signal.
+
+## Confidence
+
+| Confidence | What it proves |
+|---|---|
+| confirmed | A check observed the condition on the host: a nuclei template's matchers saw it in the host's answer, a port answered, the TLS scan or a DNS query returned it, or the content check confirmed it. One case the rule cannot tell apart: a template that matches a version string with a plain word or regex matcher is counted as confirmed. |
+| likely | A version read from the host falls in a known vulnerable range. The weakness itself was not tested. |
+| possible | Only a version string or banner points to it. Nothing tested the weakness. |
+
+A version match proves that the host reported a version that a vulnerable range includes. It does not prove that the weakness is present: a vendor can backport a fix without changing the version, a module can be turned off, a front end can report its own version or another host's, and a banner can be changed. A likely finding is worth checking by hand before it is treated as confirmed.
+
+A content check that confirms a finding (verdict `confirmed`) makes it confirmed. A verdict that found nothing readable leaves the confidence where the observation put it; the likelihood's reasons say what the content check saw. A finding scanned before confidence was recorded shows "not recorded".
+
+## The scoring table
+
+Each finding source sets what its check observed, and that sets the confidence (`CONFIDENCE_RULES` in `scanner/pipeline/scoring.py`):
+
+| Source | Check | Confidence | Reason code |
+|---|---|---|---|
+| nuclei | a template whose matchers inspected the host's answer | confirmed | `check_matched` |
+| nuclei | a template that compares a version read from the host: its file calls `compare_versions`, or it is tagged `vd` or `version-detect` | likely | `version_in_range` |
+| nuclei | a detection template (tagged `tech`, `detect`, or `fingerprint`) that carries CVE ids and compares no version | possible | `version_only` |
+| nuclei | a template whose file could not be read (no path in nuclei's output, outside the run's templates folder, missing, unreadable, or over 1 MiB) | likely | `template_unread` |
+| nmap | an open port answered: a risky service, an open port, or a front that accepts every port | confirmed | `port_answered` |
+| sslscan | the TLS handshake: legacy protocols, weak ciphers, Heartbleed, insecure renegotiation, and the certificate's expiry, issuer, and signature | confirmed | `tls_observed` |
+| dns | a zone transfer returned the zone, or a public record holds an internal address | confirmed | `dns_observed` |
+| http | the host answered over HTTP with no HTTPS endpoint | confirmed | `http_observed` |
+
+Ingest reads a template file only from the run's templates folder, only a regular `.yaml` file under 1 MiB. A template whose file it cannot read is likely, never confirmed. A finding without a known source check is possible (`no_basis`).
+
+## Reason codes
+
+Each reason is a record with a code, the part it explains (likelihood, impact, or confidence), whether it decided the number, and at most one number: an EPSS probability or a CVSS score. The brain writes every sentence itself from the code; nothing the scanner wrote is shown as text. The finding page lists the deciding reasons first, marked "decides".
+
+| Code | Part | Sentence |
+|---|---|---|
+| `kev` | likelihood | CISA lists a CVE of this finding as known to be exploited. |
+| `epss_high` | likelihood | EPSS puts the chance of exploitation activity in the next 30 days at N% (0.4 or more). |
+| `epss_medium` | likelihood | EPSS puts the chance of exploitation activity in the next 30 days at N% (0.1 to 0.4). |
+| `epss_low` | likelihood | EPSS puts the chance of exploitation activity in the next 30 days at N% (under 0.1). |
+| `epss_none` | likelihood | The finding names CVEs, and none has an EPSS score. |
+| `info_only` | likelihood | The check reports information only, with no exposure. |
+| `exposure_tag` | likelihood | The check is of a kind that exposes something directly (a takeover, a panel, a file, an injection). |
+| `asset_owned` | likelihood | The host is yours. |
+| `asset_cdn_fronted` | likelihood | The host is yours, behind a CDN. |
+| `asset_third_party` | likelihood | The host is run by a third party. |
+| `asset_unverified` | likelihood | The host's ownership is not verified; it is scored as yours. |
+| `verify_names_only` | likelihood | The content check saw only names, nothing readable. |
+| `verify_empty` | likelihood | The content check found it empty. |
+| `verify_redirect` | likelihood | The content check was redirected away. |
+| `verify_gone` | likelihood | The content check found it gone. |
+| `public_check` | likelihood | A public check for it exists: a pinned nuclei template matched. |
+| `network_no_login` | likelihood | Its CVSS vector says it is reachable over the network without a login. |
+| `internet_facing` | likelihood | The scanner reached it from the internet. |
+| `severity_critical` | impact, likelihood | The tool rates it critical. |
+| `severity_high` | impact, likelihood | The tool rates it high. |
+| `severity_medium` | impact, likelihood | The tool rates it medium. |
+| `severity_low` | impact, likelihood | The tool rates it low. |
+| `severity_info` | impact, likelihood | The tool rates it informational. |
+| `cvss` | impact | Its CVSS base score is N. |
+| `zone_transfer` | impact | The name server hands the whole zone to anyone who asks. |
+| `triage_credential` | impact, likelihood | Triage found a readable credential. |
+| `triage_data` | impact, likelihood | Triage found readable personal data. |
+| `triage_source` | impact | Triage found readable source code. |
+| `triage_nothing` | likelihood | Triage found nothing readable behind it. |
+| `strict_sla_host` | impact | The host is on the strict-SLA list, which raises the floor for exposed credentials and data. |
+| `check_matched` | confidence | A nuclei template's matchers observed it in the host's answer. |
+| `port_answered` | confidence | The port answered the scanner. |
+| `tls_observed` | confidence | The TLS scan observed it in the handshake or certificate. |
+| `dns_observed` | confidence | A DNS query returned it. |
+| `http_observed` | confidence | The host answered over HTTP with no HTTPS endpoint. |
+| `version_in_range` | confidence | The check compares a version read from the host with a vulnerable range. |
+| `version_only` | confidence | A detection check reported the product or version only. |
+| `template_unread` | confidence | A nuclei template matched; its file could not be read to tell whether it compares a version. |
+| `no_basis` | confidence | The scan did not record what its check observed. |
+| `verify_confirmed` | confidence | The content check confirmed it. |
+| `verify_unverified` | confidence | The content check could not check it. |
+
+## Where it is stored
+
+Ingest writes two columns of `finding_observations`: `confidence` (one of the three words) and `reasons_json` (a JSON list of at most 16 reason records). A recheck carries both forward with the rest of an observation it did not repeat. Rows written before the columns existed keep them empty.
+
+The brain treats both as untrusted input. It keeps a confidence only when it is one of the three words. It keeps a reason list only when it is at most 4 KiB of strict JSON (no `NaN`, no `Infinity`, no repeated key) holding at most 16 records, each with a code from the brain's own copy of the vocabulary, a part that code may explain, a true or false value, and an optional finite number in the range its code allows (0 to 1 for EPSS, 0 to 10 for CVSS). Anything else drops the whole list, and the page shows the numbers and labels alone. A snapshot without the two columns still loads.
+
+The tests that show it: `scanner/pipeline/test_scoring.py::TestNumbersUnchanged::test_the_whole_input_table_gives_the_same_numbers`, `scanner/pipeline/test_scoring.py::TestReasonsAndConfidence::test_the_scoring_table`, `scanner/pipeline/test_scoring.py::TestReasonsAndConfidence::test_every_reason_is_well_formed_and_every_code_is_reachable`, `scanner/pipeline/test_ingest_reasons.py::TestBasis::test_nuclei_basis_from_tags_and_the_template_file`, `brain/tests/test_reasons.py::test_any_malformed_list_is_dropped_whole`, `brain/tests/test_scanner_contract.py::test_reason_vocabulary_matches_the_scanner`, `brain/tests/test_finding_reasons_pages.py::test_a_snapshot_without_the_columns_still_lists_and_shows_findings`.

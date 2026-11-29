@@ -51,6 +51,8 @@ Each run that sees a finding, or carries it forward, writes one row to `finding_
 | `verdict` | the content check's verdict (for example `confirmed`, `names_only`, `empty`, `redirect`, `gone`) | fixed vocabulary |
 | `verification` | the content check's short evidence (a redirect target, listed file names) | redacted, strict, 300 characters |
 | `exposure` | what triage found the finding exposes (`credential`, `data`, `source`, `config`, `internal`, `names`, `nothing`, and others) | fixed vocabulary |
+| `confidence` | how sure the scan is of the finding: `confirmed`, `likely`, or `possible` ([likelihood and impact](likelihood-and-impact.md#confidence)) | fixed vocabulary |
+| `reasons_json` | the reasons for the likelihood, the impact, and the confidence ([reason codes](likelihood-and-impact.md#reason-codes)) | JSON list of at most 16 records, each a fixed code, a part, a true or false value, and at most one number (an EPSS probability or a CVSS score) |
 | `raw_json` | the minimized evidence record (next section) | allowlisted keys, each typed or redacted |
 
 ### The minimized evidence record
@@ -270,7 +272,7 @@ The test that shows it: `scanner/pipeline/test_ingest.py::TestTriageStorage::tes
 
 ## How scores are computed
 
-`scanner/pipeline/scoring.py` scores every finding as impact (1 to 5) times likelihood (1 to 5), giving 1 to 25.
+`scanner/pipeline/scoring.py` scores every finding as impact (1 to 5) times likelihood (1 to 5), giving 1 to 25. It also records a confidence and the reasons for each number, which the finding page shows in words ([likelihood and impact](likelihood-and-impact.md)).
 
 | Band | Score | Default fix-by days |
 |---|---|---|

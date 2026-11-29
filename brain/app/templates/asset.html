@@ -31,7 +31,7 @@
 {% for r in rows %}<tr>{% for c in cols %}<td class="{{ 'wrap' if c in wide else 'nowrap' }}">{% if c in times and r[c] %}{{ r[c]|t }}{% else %}{{ r[c]|n }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>{% else %}<p class="note">None recorded.</p>{% endif %}{% endmacro %}
 {% set detail = true %}
 <h2>Findings</h2>
-{% if d.findings %}<div class="scroll"><table><thead><tr><th>Band</th><th class="num">Score</th><th>Finding</th><th>Host</th><th>Source</th><th>Status</th><th>Verdict</th></tr></thead><tbody>
+{% if d.findings %}<div class="scroll"><table><thead><tr><th>Band</th><th class="num">Score</th><th>Likelihood · impact</th><th>Finding</th><th>Host</th><th>Source</th><th>Status</th><th>Verdict</th></tr></thead><tbody>
 {% for r in d.findings %}{% include "_finding_row.html" %}{% endfor %}</tbody></table></div>{% else %}<p class="note">None.</p>{% endif %}
 {% if d.profile %}<h2>Profile</h2><dl class="facts">
 {# hosting, CDN, WAF, web server and certificate are in the grid at the top; each fact is shown once #}

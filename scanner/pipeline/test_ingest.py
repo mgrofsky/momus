@@ -60,7 +60,7 @@ class TestTriageStorage(unittest.TestCase):
         db.executescript(I.SCHEMA)
         return db, db.cursor()
 
-    def test_migrate_adds_exposure_once(self):
+    def test_migrate_adds_the_later_columns_once(self):
         import sqlite3
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
@@ -68,7 +68,7 @@ class TestTriageStorage(unittest.TestCase):
         db.execute("CREATE TABLE finding_observations(run_id TEXT, finding_key TEXT, band TEXT)")
         cur = db.cursor(); I.migrate(cur); I.migrate(cur)
         cols = [r[1] for r in cur.execute("PRAGMA table_info(finding_observations)")]
-        self.assertEqual(cols[-3:], ["verdict", "verification", "exposure"])
+        self.assertEqual(cols[3:], ["verdict", "verification", "exposure", "confidence", "reasons_json"])
 
     def test_carry_triage_only_for_carried_keys(self):
         db, cur = self.db()

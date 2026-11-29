@@ -3,7 +3,7 @@ import datetime as dt
 import os
 import re
 
-from . import audit, live, marks as marksm, published, queries, scheduler, scope as scopem, watches as watchesm
+from . import audit, live, marks as marksm, published, queries, reasons, scheduler, scope as scopem, watches as watchesm
 
 KEY_RE = re.compile(r"[0-9a-f]{8,64}")           # always used with fullmatch
 COUNT_NAME_RE = re.compile(r"[a-z][a-z0-9_.-]{0,39}")   # a count or exit-code name shown on a job page; fullmatch
@@ -36,7 +36,7 @@ def overview(c):
     out["latest"] = scored[-1] if scored else None
     out["trend"] = scored[-20:]
     m = marksm.with_staleness(c.db, c.snap)
-    out["top"] = [{**f, "mark": m.get(f["finding_key"])} for f in queries.top_open(c.snap, 3)]
+    out["top"] = [readable({**f, "mark": m.get(f["finding_key"])}) for f in queries.top_open(c.snap, 3, readable=True)]
     return out
 
 
@@ -67,19 +67,35 @@ def findings(c, p):
     current = {k for k, v in m.items() if not v["stale"]}
     rows, total = queries.findings(c.snap, band=p.get("band"), state=p.get("state"), domain=p.get("domain"), klass=p.get("klass"),
                                    source=p.get("source"), marked=p.get("marked"), marked_keys=current, sort=p.get("sort") or "priority",
-                                   limit=100, offset=100 * max(0, (p.get("page") or 1) - 1), host=p.get("host"))
+                                   limit=100, offset=100 * max(0, (p.get("page") or 1) - 1), host=p.get("host"),
+                                   confidence=p.get("confidence"), readable=True)
     for r in rows:
         r["mark"] = m.get(r["finding_key"])
+        readable(r)
     out.update(rows=rows, total=total, facets=queries.facets(c.snap))
     return out
+
+
+def readable(r):
+    """Adds a finding row's confidence, likelihood and impact labels, and its reasons with the brain's sentences
+    (reasons.explain); impact and likelihood become None unless they are integers from 1 to 5; the stored reasons_json
+    itself is removed."""
+    e = reasons.explain(r)
+    r.pop("reasons_json", None)
+    r.update(impact=reasons.level(r.get("impact")), likelihood=reasons.level(r.get("likelihood")), confidence=e["confidence"],
+             likelihood_label=e["likelihood_label"], impact_label=e["impact_label"], reasons=e["reasons"])
+    return r
 
 
 def finding(c, key, hist_page=1):
     if not isinstance(key, str) or not KEY_RE.fullmatch(key) or c.snap is None:
         return None
-    d = queries.finding(c.snap, key, hist_page)
+    d = queries.finding(c.snap, key, hist_page, readable=True)
     if not d:
         return None
+    readable(d["finding"])
+    for k in ("impact", "likelihood"):   # 1 to 5, or None (the same check as the finding object's)
+        d["score"][k] = reasons.level(d["score"].get(k))
     d["mark"] = marksm.with_staleness(c.db, c.snap).get(key)
     d["mark_history"] = marksm.history(c.db, key)
     return d
@@ -124,7 +140,10 @@ def assets(c, f=None):
 def asset(c, host, cert_page=1, tls_page=1):
     if not published.is_hostname(host) or c.snap is None:
         return None
-    return queries.asset(c.snap, host, cert_page, tls_page)
+    d = queries.asset(c.snap, host, cert_page, tls_page, readable=True)
+    for r in (d or {}).get("findings") or []:
+        readable(r)
+    return d
 
 
 def domains(c):

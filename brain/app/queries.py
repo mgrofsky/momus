@@ -8,6 +8,7 @@ import hashlib
 import json
 import sqlite3
 
+from . import reasons
 from .snapshot import Timeout, loads
 
 BANDS = ("Critical", "High", "Medium", "Low", "Info")
@@ -110,7 +111,27 @@ def summaries(db, limit=30):
 FINDING_COLS = ("f.finding_key, f.hostname, f.apex, f.source, f.check_id, f.port, f.title, f.severity, f.status, f.cve_ids, "
                 "f.first_seen_run, f.last_seen_run, f.fixed_run, o.band, o.score, o.state, o.asset_class, o.verdict, o.exposure, "
                 "o.kev, o.epss, o.cvss")
+# Read only for a caller that words them (readable=True: services.readable validates and strips reasons_json); every
+# other caller, the analyst's among them, gets FINDING_COLS alone. The two reason columns are optional: a snapshot
+# written before them has neither, and its findings are read without them.
+READABLE_COLS = ", o.impact, o.likelihood"
+REASON_COLS = ", o.confidence, o.reasons_json"
 FINDING_JOIN = "FROM findings f LEFT JOIN finding_observations o ON o.finding_key=f.finding_key AND o.run_id=f.last_seen_run"
+
+
+def has_reasons(db):
+    """Whether the snapshot's finding_observations has the confidence and reasons_json columns."""
+    try:
+        cols = {r[1] for r in db.execute("PRAGMA table_info(finding_observations)").fetchall()}
+    except sqlite3.Error:
+        return False
+    return {"confidence", "reasons_json"} <= cols
+
+
+def finding_cols(db, readable=False):
+    if not readable:
+        return FINDING_COLS
+    return FINDING_COLS + READABLE_COLS + (REASON_COLS if has_reasons(db) else "")
 
 
 def band_counts(db):
@@ -123,9 +144,11 @@ def band_counts(db):
 
 
 def findings(db, band=None, state=None, domain=None, klass=None, source=None, marked=None, marked_keys=(), sort="priority",
-             limit=200, offset=0, host=None):
-    """marked: None/'any', 'unmarked' or 'marked'; marked_keys: finding keys with a current (not stale) mark."""
+             limit=200, offset=0, host=None, confidence=None, readable=False):
+    """marked: None/'any', 'unmarked' or 'marked'; marked_keys: finding keys with a current (not stale) mark;
+    confidence: one of reasons.CONFIDENCES (a snapshot without the column has no finding with a confidence)."""
     where, args = ["1=1"], []
+    cols = finding_cols(db, readable)
     if band in BANDS:
         where.append("o.band = ?"); args.append(band)
     if state in ("open", "fixed"):
@@ -140,11 +163,16 @@ def findings(db, band=None, state=None, domain=None, klass=None, source=None, ma
         where.append("f.source = ?"); args.append(source)
     if host:
         where.append("f.hostname = ?"); args.append(str(host)[:253])
+    if confidence in reasons.CONFIDENCES:
+        if has_reasons(db):
+            where.append("o.confidence = ?"); args.append(confidence)
+        else:
+            where.append("0")
     if marked in ("marked", "unmarked"):
         where.append(("" if marked == "marked" else "NOT ") + "f.finding_key IN (SELECT value FROM json_each(?))")  # nosec B608 -- fixed SQL text; the keys are bound as one JSON parameter
         args.append(json.dumps(sorted(marked_keys)))
     order = SORTS.get(sort, SORTS["priority"])
-    sql = f"SELECT {FINDING_COLS} {FINDING_JOIN} WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ? OFFSET ?"
+    sql = f"SELECT {cols} {FINDING_JOIN} WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ? OFFSET ?"
     rows = _rows(db, sql, args + [max(1, min(int(limit), 1000)), max(0, int(offset))])
     total = _one(db, f"SELECT COUNT(*) AS n {FINDING_JOIN} WHERE {' AND '.join(where)}", args)
     return rows, (total or {}).get("n", 0)
@@ -155,12 +183,12 @@ def facets(db):
             "classes": [r["c"] for r in _rows(db, "SELECT DISTINCT asset_class AS c FROM finding_observations WHERE asset_class IS NOT NULL ORDER BY c LIMIT 50")]}
 
 
-def top_open(db, n=3):
-    return _rows(db, f"SELECT {FINDING_COLS} {FINDING_JOIN} WHERE f.status='open' ORDER BY {SORTS['priority']} LIMIT ?", (n,))
+def top_open(db, n=3, readable=False):
+    return _rows(db, f"SELECT {finding_cols(db, readable)} {FINDING_JOIN} WHERE f.status='open' ORDER BY {SORTS['priority']} LIMIT ?", (n,))
 
 
-def finding(db, key, hist_page=1):
-    f = _one(db, f"SELECT {FINDING_COLS} {FINDING_JOIN} WHERE f.finding_key=?", (key,))
+def finding(db, key, hist_page=1, readable=False):
+    f = _one(db, f"SELECT {finding_cols(db, readable)} {FINDING_JOIN} WHERE f.finding_key=?", (key,))
     if not f:
         return None
     obs = _one(db, "SELECT * FROM finding_observations WHERE finding_key=? AND run_id=?", (key, f["last_seen_run"])) or {}
@@ -286,7 +314,7 @@ def open_counts(db):
                                               "GROUP BY hostname LIMIT 20000") if isinstance(r["h"], str)}
 
 
-def asset(db, host, cert_page=1, tls_page=1):
+def asset(db, host, cert_page=1, tls_page=1, readable=False):
     run_id = None
     r = _one(db, "SELECT a.run_id AS run_id FROM asset_observations a JOIN runs r ON r.run_id=a.run_id WHERE a.hostname=? "
                  "ORDER BY r.seq DESC LIMIT 1", (host,))
@@ -316,7 +344,7 @@ def asset(db, host, cert_page=1, tls_page=1):
         "ports": _rows(db, "SELECT ip, port, proto, service, product, risky FROM host_ports WHERE run_id=? AND hostname=? ORDER BY port LIMIT 500", (run_id, host)),
         "endpoints": endpoints,
         "dns": _rows(db, "SELECT rtype, name, value, ttl FROM dns_records WHERE run_id=? AND hostname=? ORDER BY rtype, value LIMIT 200", (run_id, host)),
-        "findings": _rows(db, f"SELECT {FINDING_COLS} {FINDING_JOIN} WHERE f.hostname=? ORDER BY {SORTS['priority']} LIMIT 200", (host,)),
+        "findings": _rows(db, f"SELECT {finding_cols(db, readable)} {FINDING_JOIN} WHERE f.hostname=? ORDER BY {SORTS['priority']} LIMIT 200", (host,)),
     }
 
 

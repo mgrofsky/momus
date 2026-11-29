@@ -218,3 +218,29 @@ def test_what_the_scanner_publishes_passes_the_brain_unchanged():
         got = brain_pub.clean_progress(json.loads(json.dumps(p)))
         assert [(x["key"], x["state"], x["skip"]) for x in got["phases"]] == [(x["key"], x["state"], x.get("skip")) for x in p["phases"]]
         assert all(x["started_at"] == y.get("started_at") and x["ended_at"] == y.get("ended_at") for x, y in zip(got["phases"], p["phases"]))
+
+
+# ---------------------------------------------------------------- scoring reasons: the brain's vocabulary equals the scanner's
+import scoring as scanner_scoring  # noqa: E402
+from app import reasons as brain_reasons  # noqa: E402
+
+
+def test_reason_vocabulary_matches_the_scanner():
+    assert brain_reasons.CODES == scanner_scoring.REASON_CODES
+    assert brain_reasons.PARTS == scanner_scoring.PARTS
+    assert brain_reasons.CONFIDENCES == scanner_scoring.CONFIDENCES
+    assert brain_reasons.MAX_REASONS == scanner_scoring.MAX_REASONS
+    assert {c for _, _, _, c, _ in scanner_scoring.CONFIDENCE_RULES} <= set(brain_reasons.CONFIDENCES)
+
+
+def test_what_the_scanner_writes_the_brain_accepts():
+    for f, kw in (({"severity": "critical", "cve_ids": ["CVE-2099-0001"], "cvss": 9.8, "source": "nuclei", "basis": "template_version",
+                    "reached": True, "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"},
+                   {"epss": {"CVE-2099-0001": 0.97}, "kev": {"CVE-2099-0001"}, "verdict": "confirmed", "exposure": "credential",
+                    "host": "a.strict.example", "pci_suffixes": ["strict.example"]}),
+                  ({"severity": "info", "tags": ["axfr"], "basis": "dns"}, {"verdict": "gone"}),
+                  ({"severity": "low"}, {})):
+        r = scanner_scoring.score(f, **kw)
+        stored = scanner_scoring.reasons_json(r["reasons"])
+        assert brain_reasons.parse_reasons(stored) == r["reasons"]
+        assert brain_reasons.parse_confidence(r["confidence"]) == r["confidence"]

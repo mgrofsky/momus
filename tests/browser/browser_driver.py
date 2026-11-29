@@ -40,8 +40,9 @@ PROOF_DOMAIN = "proof.example.test"
 LIVE_PATHS = ("/runs/live", "/scope/live", "/analyst/live", "/activity/live")
 JOB_LIVE_RE = re.compile(r"/runs/[a-z0-9][a-z0-9-]{0,62}[a-z0-9]/live")
 
-# The sweep: every page in the sidebar (the three /docs pages among them), one asset page, one job page, and one
-# finding page. To cover a new page, add one line. "sidebar" marks the pages that must match the sidebar's links exactly.
+# The sweep: every page in the sidebar (the /docs pages among them), one asset page, one job page, one finding
+# page, and the findings list filtered by confidence. To cover a new page, add one line. "sidebar" marks the pages
+# that must match the sidebar's links exactly.
 PAGES = [
     # key,                 path,                    sidebar
     ("overview",           "/",                     True),
@@ -62,6 +63,8 @@ PAGES = [
     ("docs-data-flows",    "/docs/data-flows",      True),
     ("docs-version-watch", "/docs/version-watch",   True),
     ("docs-analyst",       "/docs/analyst",         True),
+    ("docs-likelihood",    "/docs/likelihood-and-impact", True),
+    ("findings-confirmed", "/findings?state=open&confidence=confirmed", False),   # the confidence filter
 ]
 WIDTHS = {"desktop": (1440, 900), "narrow": (390, 844)}
 THEMES = ("light", "dark")
@@ -74,7 +77,7 @@ LAYOUT_PAGES = ("assets", "scope", "runs")
 DETAIL_PAGES = ("asset", "finding", "job", "job-inventory", "version-watch-detail", "version-watch-nvd")
 # The documentation pages (docs/*.md rendered by the brain): type scale and contrast, the "On this page" list, and on
 # the data flows page the diagram.
-DOC_PAGES = ("docs-data-flows", "docs-version-watch", "docs-analyst")
+DOC_PAGES = ("docs-data-flows", "docs-version-watch", "docs-analyst", "docs-likelihood")
 FONT_SIZES = (28, 20, 15, 13, 12, 11)
 FONT_WEIGHTS = ("400", "600")
 # table columns whose cells hold a host name, a job or run id, an address or a date: they must stay on one line
@@ -287,6 +290,46 @@ def doc_checks(page, name, key, theme):
           and -2 <= t["top"] <= (t["inner"] if t.get("atEnd") else 80))
     check(f"{name}: the \"On this page\" link to #{frag} moves the page to its heading", ok, t)
     page.evaluate("() => window.scrollTo(0, 0)")
+
+
+REASONS_JS = """() => {
+  const dd = (label) => { const dt = [...document.querySelectorAll('main dl.facts dt')].find(e => e.textContent.trim() === label);
+    return dt ? dt.nextElementSibling : null; };
+  const part = (label) => { const d = dd(label); if (!d) return null;
+    const items = [...d.querySelectorAll('ul.reasons li')];
+    const firstSignal = items.findIndex(li => !li.querySelector('.tag.decides'));
+    const lastDecides = items.map(li => !!li.querySelector('.tag.decides')).lastIndexOf(true);
+    return {text: d.textContent.replace(/\\s+/g, ' ').trim().slice(0, 80), items: items.length,
+            decides: items.filter(li => li.querySelector('.tag.decides')).length,
+            orderOk: firstSignal === -1 || lastDecides < firstSignal}; };
+  return {likelihood: part('Likelihood'), impact: part('Impact'), confidence: part('Confidence'),
+          internet: (document.querySelector('main') || document.body).textContent.includes('reached it from the internet'),
+          badge: (document.querySelector('main dl.facts .tag[class*="conf-"]') || {}).textContent || null}; }"""
+LIST_JS = """() => ({header: [...document.querySelectorAll('main thead th')].some(th => th.textContent.trim() === 'Likelihood · impact'),
+  rows: document.querySelectorAll('main tbody tr').length,
+  badges: [...document.querySelectorAll('main tbody .tag[class*="conf-"]')].map(t => t.textContent.trim()),
+  labels: [...document.querySelectorAll('main tbody tr')].map(tr => tr.children[2] ? tr.children[2].textContent.replace(/\\s+/g, ' ').trim() : ''),
+  select: !!document.querySelector('main select[name="confidence"]')})"""
+LEVEL_RE = re.compile(r"^(Very low|Low|Medium|High|Very high) \([1-5] of 5\)")
+
+
+def reason_checks(page, name, key):
+    """The finding page shows likelihood and impact in words with their reasons, deciding ones first and marked, and
+    the confidence; the findings list shows the two labels and a confidence badge, and the filter keeps only its rows."""
+    if key == "finding":
+        r = page.evaluate(REASONS_JS)
+        ok = all(r.get(k) and r[k]["items"] > 0 and r[k]["decides"] >= 1 and r[k]["orderOk"] for k in ("likelihood", "impact", "confidence"))
+        check(f"{name}: likelihood, impact and confidence each list their reasons, the deciding ones first and marked", ok, r)
+        check(f"{name}: likelihood and impact read as a label and \"N of 5\", and a confidence badge is shown",
+              all(r.get(k) and LEVEL_RE.match(r[k]["text"]) for k in ("likelihood", "impact")) and r.get("badge") in ("confirmed", "likely", "possible"), r)
+        check(f"{name}: a lab finding does not say the scanner reached it from the internet", r.get("internet") is False, r)
+    elif key in ("findings", "findings-confirmed"):
+        r = page.evaluate(LIST_JS)
+        labels_ok = r["rows"] > 0 and all(re.fullmatch(r"(Very low|Low|Medium|High|Very high) · (Very low|Low|Medium|High|Very high)( (confirmed|likely|possible))?", x) for x in r["labels"])
+        check(f"{name}: the list has the likelihood and impact column with two labels and a confidence badge per row (never clipped), and the confidence filter",
+              r["header"] and labels_ok and len(r["badges"]) == r["rows"] and r["select"], r)
+        if key == "findings-confirmed":
+            check(f"{name}: the confidence filter keeps only confirmed findings", r["rows"] > 0 and set(r["badges"]) == {"confirmed"}, r["badges"])
 
 
 def outside_click_stays(page):
@@ -1334,6 +1377,8 @@ def sweep(browser, base, state, found, shots, pages=None):
                     detail_checks(page, name)
                 if key in DOC_PAGES:
                     doc_checks(page, name, key, theme)
+                if key in ("finding", "findings", "findings-confirmed"):
+                    reason_checks(page, name, key)
                 if key in ("assets", "runs"):
                     row_click_checks(page, base, name, key, found)
                 if key == "assets":

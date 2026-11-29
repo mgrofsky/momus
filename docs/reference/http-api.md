@@ -106,10 +106,22 @@ session; every `POST` also needs `Origin` and `X-CSRF-Token`.
 | Method and path | Body or query | Response | Route errors |
 |---|---|---|---|
 | `GET /api/v1/overview` | | `{"snapshot", "scanner", "counts", "latest", "trend", "top"}`: open findings per band, the latest scored run's summary, the last 20 scored run summaries (the latest included), the top three open findings with their marks, and the scanner heartbeat with `age_seconds` and `stale` | |
-| `GET /api/v1/findings` | query: `band` (`Critical`, `High`, `Medium`, `Low`, `Info`), `state` (`open`, `fixed`, `new`, `reopened`, `persistent`), `domain`, `class`, `source` (`dns`, `http`, `nmap`, `sslscan`, `nuclei`), `marked` (`any`, `marked`, `unmarked`), `sort` (`priority` (default), `score`, `host`, `title`, `first_seen`, `last_seen`, `source`), `page` (integer, clamped to 1 to 10,000). An unknown `band`, `state`, or `source` is ignored. | `{"snapshot", "rows", "total", "facets": {"domains", "classes"}, "filters"}`; 100 rows per page, each with its current `mark` | `422` for a `marked` or `sort` value outside the list |
+| `GET /api/v1/findings` | query: `band` (`Critical`, `High`, `Medium`, `Low`, `Info`), `state` (`open`, `fixed`, `new`, `reopened`, `persistent`), `domain`, `class`, `source` (`dns`, `http`, `nmap`, `sslscan`, `nuclei`), `confidence` (`confirmed`, `likely`, `possible`), `marked` (`any`, `marked`, `unmarked`), `sort` (`priority` (default), `score`, `host`, `title`, `first_seen`, `last_seen`, `source`), `page` (integer, clamped to 1 to 10,000). An unknown `band`, `state`, or `source` is ignored. | `{"snapshot", "rows", "total", "facets": {"domains", "classes"}, "filters"}`; 100 rows per page, each with its current `mark` and the fields of a finding object (below) | `422` for a `confidence`, `marked`, or `sort` value outside the list |
 | `GET /api/v1/findings/{key}` | query: `hist_page` (1 to 10,000) | `{"finding", "description", "remediation", "matched", "verification", "tags", "references", "score", "evidence_text", "triage", "history", "history_page", "history_more", "evidence_fp", "mark", "mark_history"}` | `404` `No such finding in the current snapshot.` |
 | `POST /api/v1/findings/{key}/mark` | `kind` (`false_positive`, `accepted_risk`, `duplicate`), `reason` (3 to 2,000 characters), `evidence_fp` (1 to 64 characters: the `evidence_fp` from `GET /api/v1/findings/{key}`) | `{"ok": true}` | `400`, for example `The evidence changed since this page was shown. Nothing was saved: review the finding again.` A mark never changes a finding's score, verdict, or status. |
 | `POST /api/v1/findings/{key}/unmark` | none | `{"ok": true}` | `400` `That finding has no mark.` |
+
+Every finding object (each row of `GET /api/v1/findings`, `finding` in `GET /api/v1/findings/{key}`, `top` in the overview, and `findings` of an asset) has these fields from scoring ([likelihood and impact](../likelihood-and-impact.md)):
+
+| Field | Value |
+|---|---|
+| `impact`, `likelihood` | 1 to 5 |
+| `impact_label`, `likelihood_label` | `Very low`, `Low`, `Medium`, `High`, `Very high`; `null` when the number is missing |
+| `confidence` | `confirmed`, `likely`, `possible`, or `null` when none was recorded or the recorded value is not one of the three |
+| `reasons` | a list of `{"code", "part", "sets", "value", "sentence"}`: a code from the fixed vocabulary, the part it explains (`likelihood`, `impact`, `confidence`), whether it decided the number, a number or `null`, and the brain's sentence for it; `null` when no valid list was recorded |
+
+| Method and path | Body or query | Response | Route errors |
+|---|---|---|---|
 | `GET /api/v1/assets` | | `{"snapshot", "run_id", "rows"}`: the inventory of the latest run with assets | |
 | `GET /api/v1/assets/{host}` | query: `cert_page`, `tls_page` (1 to 10,000) | `{"run_id", "asset", "profile", "components", "certificates", "certificates_page", "certificates_more", "tls", "tls_page", "tls_more", "ports", "endpoints", "dns", "findings"}` | `404` `No such host in the current snapshot.` |
 | `GET /api/v1/domains` | | `{"snapshot", "run_id", "rows"}`: email and DNS posture per domain | |

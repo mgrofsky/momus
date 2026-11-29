@@ -35,6 +35,7 @@ MEMO = 16
 # The tables the brain reads and the columns it reads from each (queries.py). A snapshot in which one of these is
 # present but is not a plain table with at least these columns is refused. A missing table is allowed (its page shows
 # nothing). runs: kind, evidence_level and inventory_only are optional (queries.runs falls back without them).
+# finding_observations: confidence and reasons_json are optional (queries.finding_cols reads them only when both exist).
 REQUIRED = {
     "runs": {"seq", "run_id", "started", "finished"},
     "run_summary": {"run_id", "json"},
