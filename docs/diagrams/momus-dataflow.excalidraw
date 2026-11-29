@@ -1870,6 +1870,10 @@
     {
      "type": "arrow",
      "id": "snaprows"
+    },
+    {
+     "type": "arrow",
+     "id": "f16c"
     }
    ],
    "updated": 1,
@@ -2914,9 +2918,9 @@
   {
    "id": "g-nvd-t",
    "type": "text",
-   "x": 1887.0,
+   "x": 1843.8,
    "y": 1030.0,
-   "width": 216.0,
+   "width": 302.4,
    "height": 90.0,
    "angle": 0,
    "strokeColor": "#0f172a",
@@ -2939,13 +2943,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "Before each request:\nconfirmed statement,\nfixed destination,\nstrict version form",
+   "text": "Before each request:\nconfirmed statement,\nfixed pairs and destination,\nstrict version form",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "g-nvd",
-   "originalText": "Before each request:\nconfirmed statement,\nfixed destination,\nstrict version form",
+   "originalText": "Before each request:\nconfirmed statement,\nfixed pairs and destination,\nstrict version form",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -2999,6 +3003,10 @@
     {
      "type": "arrow",
      "id": "nvd-pages"
+    },
+    {
+     "type": "arrow",
+     "id": "f16c"
     }
    ],
    "updated": 1,
@@ -3033,13 +3041,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "Vulnerability lookups:\nproduct + version, or\nCVE ids;\ncache, rate limit",
+   "text": "Vulnerability lookups:\nmapped product +\nversion, or CVE ids;\ncache, rate limit",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "nvd-lookup",
-   "originalText": "Vulnerability lookups:\nproduct + version, or\nCVE ids;\ncache, rate limit",
+   "originalText": "Vulnerability lookups:\nmapped product +\nversion, or CVE ids;\ncache, rate limit",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -3721,9 +3729,9 @@
   {
    "id": "nvd-pages-t",
    "type": "text",
-   "x": 1682.0,
+   "x": 1623.2,
    "y": 964.5,
-   "width": 126.0,
+   "width": 243.6,
    "height": 35.0,
    "angle": 0,
    "strokeColor": "#334155",
@@ -3744,13 +3752,136 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "candidate CVEs,\nreview state",
+   "text": "candidate CVEs, review state,\nlookup state per component",
    "fontSize": 14,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "nvd-pages",
-   "originalText": "candidate CVEs,\nreview state",
+   "originalText": "candidate CVEs, review state,\nlookup state per component",
+   "lineHeight": 1.25,
+   "autoResize": true
+  },
+  {
+   "id": "f16c",
+   "type": "arrow",
+   "x": 1600,
+   "y": 1201,
+   "width": 760,
+   "height": 67,
+   "angle": 0,
+   "strokeColor": "#475569",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 2,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": null,
+   "seed": 144673792,
+   "version": 1,
+   "versionNonce": 204267396,
+   "isDeleted": false,
+   "boundElements": [
+    {
+     "type": "text",
+     "id": "f16c-t"
+    }
+   ],
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     -33
+    ],
+    [
+     760,
+     -33
+    ],
+    [
+     760,
+     -67
+    ]
+   ],
+   "lastCommittedPoint": null,
+   "startArrowhead": null,
+   "endArrowhead": "triangle",
+   "elbowed": true,
+   "startBinding": {
+    "elementId": "s5",
+    "focus": 0,
+    "gap": 4,
+    "fixedPoint": [
+     0.7878787878787878,
+     -0.03636363636363636
+    ]
+   },
+   "endBinding": {
+    "elementId": "nvd-lookup",
+    "focus": 0,
+    "gap": 4,
+    "fixedPoint": [
+     0.15384615384615385,
+     1.0363636363636364
+    ]
+   },
+   "fixedSegments": [
+    {
+     "start": [
+      0,
+      -33
+     ],
+     "end": [
+      760,
+      -33
+     ],
+     "index": 2
+    }
+   ],
+   "startIsSpecial": false,
+   "endIsSpecial": false
+  },
+  {
+   "id": "f16c-t",
+   "type": "text",
+   "x": 1904.4,
+   "y": 1159.25,
+   "width": 151.2,
+   "height": 17.5,
+   "angle": 0,
+   "strokeColor": "#334155",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 1,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": null,
+   "seed": 136968759,
+   "version": 1,
+   "versionNonce": 164374597,
+   "isDeleted": false,
+   "boundElements": null,
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "text": "component versions",
+   "fontSize": 14,
+   "fontFamily": 8,
+   "textAlign": "center",
+   "verticalAlign": "middle",
+   "containerId": "f16c",
+   "originalText": "component versions",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -14902,9 +15033,9 @@
    "id": "flows",
    "type": "rectangle",
    "x": 3120,
-   "y": 1810.0,
+   "y": 1787.5,
    "width": 440,
-   "height": 1215.0,
+   "height": 1237.5,
    "angle": 0,
    "strokeColor": "#334155",
    "backgroundColor": "#ffffff",
@@ -14931,7 +15062,7 @@
    "id": "flows-tab",
    "type": "rectangle",
    "x": 3134,
-   "y": 1822.0,
+   "y": 1799.5,
    "width": 179.20000000000002,
    "height": 36,
    "angle": 0,
@@ -14967,7 +15098,7 @@
    "id": "flows-tab-t",
    "type": "text",
    "x": 3148.0,
-   "y": 1828.75,
+   "y": 1806.25,
    "width": 151.20000000000002,
    "height": 22.5,
    "angle": 0,
@@ -15005,9 +15136,9 @@
    "id": "flows-list",
    "type": "text",
    "x": 3140,
-   "y": 1874.0,
+   "y": 1851.5,
    "width": 345.59999999999997,
-   "height": 1125.0,
+   "height": 1147.5,
    "angle": 0,
    "strokeColor": "#0f172a",
    "backgroundColor": "transparent",
@@ -15029,13 +15160,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "1   Sign-in: password, then a\n    session cookie\n\n2   Scope and the ownership\n    statement entered\n\n3   Job file to the scanner: a\n    scope-sync job first\n\n4   DNS proof: TXT query to the\n    domain's nameservers\n\n5   Inventory job: discovery,\n    DNS, and HTTP and TLS\n    probes to every live host\n\n6   Approval of one inventory\n\n7   Full scan: probes to the\n    approved targets only\n\n8   Evidence minimized and\n    redacted into the scan DB\n\n9   Snapshot published with\n    its SHA-256\n\n10  Brain copies the snapshot\n    and checks its hash\n\n11  Result pages to the browser,\n    every value escaped\n\n12  Analyst run to the provider,\n    after consent; Check\n    connection: one minimal\n    request, no scan data\n\n13  Proposal accepted by a\n    person, then a stored mark\n\n14  Version watch, from the\n    scheduler as a job\n\n15  Seeding: names from your DNS\n    services, back to the gate\n\n16  NVD lookups (optional):\n    product + version, or CVE\n    ids, after an admin confirms",
+   "text": "1   Sign-in: password, then a\n    session cookie\n\n2   Scope and the ownership\n    statement entered\n\n3   Job file to the scanner: a\n    scope-sync job first\n\n4   DNS proof: TXT query to the\n    domain's nameservers\n\n5   Inventory job: discovery,\n    DNS, and HTTP and TLS\n    probes to every live host\n\n6   Approval of one inventory\n\n7   Full scan: probes to the\n    approved targets only\n\n8   Evidence minimized and\n    redacted into the scan DB\n\n9   Snapshot published with\n    its SHA-256\n\n10  Brain copies the snapshot\n    and checks its hash\n\n11  Result pages to the browser,\n    every value escaped\n\n12  Analyst run to the provider,\n    after consent; Check\n    connection: one minimal\n    request, no scan data\n\n13  Proposal accepted by a\n    person, then a stored mark\n\n14  Version watch, from the\n    scheduler as a job\n\n15  Seeding: names from your DNS\n    services, back to the gate\n\n16  NVD lookups (optional):\n    mapped product + version,\n    or CVE ids, after an admin\n    confirms",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "left",
    "verticalAlign": "top",
    "containerId": null,
-   "originalText": "1   Sign-in: password, then a\n    session cookie\n\n2   Scope and the ownership\n    statement entered\n\n3   Job file to the scanner: a\n    scope-sync job first\n\n4   DNS proof: TXT query to the\n    domain's nameservers\n\n5   Inventory job: discovery,\n    DNS, and HTTP and TLS\n    probes to every live host\n\n6   Approval of one inventory\n\n7   Full scan: probes to the\n    approved targets only\n\n8   Evidence minimized and\n    redacted into the scan DB\n\n9   Snapshot published with\n    its SHA-256\n\n10  Brain copies the snapshot\n    and checks its hash\n\n11  Result pages to the browser,\n    every value escaped\n\n12  Analyst run to the provider,\n    after consent; Check\n    connection: one minimal\n    request, no scan data\n\n13  Proposal accepted by a\n    person, then a stored mark\n\n14  Version watch, from the\n    scheduler as a job\n\n15  Seeding: names from your DNS\n    services, back to the gate\n\n16  NVD lookups (optional):\n    product + version, or CVE\n    ids, after an admin confirms",
+   "originalText": "1   Sign-in: password, then a\n    session cookie\n\n2   Scope and the ownership\n    statement entered\n\n3   Job file to the scanner: a\n    scope-sync job first\n\n4   DNS proof: TXT query to the\n    domain's nameservers\n\n5   Inventory job: discovery,\n    DNS, and HTTP and TLS\n    probes to every live host\n\n6   Approval of one inventory\n\n7   Full scan: probes to the\n    approved targets only\n\n8   Evidence minimized and\n    redacted into the scan DB\n\n9   Snapshot published with\n    its SHA-256\n\n10  Brain copies the snapshot\n    and checks its hash\n\n11  Result pages to the browser,\n    every value escaped\n\n12  Analyst run to the provider,\n    after consent; Check\n    connection: one minimal\n    request, no scan data\n\n13  Proposal accepted by a\n    person, then a stored mark\n\n14  Version watch, from the\n    scheduler as a job\n\n15  Seeding: names from your DNS\n    services, back to the gate\n\n16  NVD lookups (optional):\n    mapped product + version,\n    or CVE ids, after an admin\n    confirms",
    "lineHeight": 1.25,
    "autoResize": true
   }
