@@ -559,7 +559,7 @@
    "type": "text",
    "x": 40,
    "y": 100,
-   "width": 1522.8000000000002,
+   "width": 1782.0,
    "height": 45.0,
    "angle": 0,
    "strokeColor": "#334155",
@@ -580,13 +580,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "What decides whether Momus sends anything to a host, and how much. Each input is checked by the green box on its row, and the green\nboxes run top to bottom in the order the code runs them. Only the scanner sends packets, and every packet leaves through its egress firewall.",
+   "text": "What decides whether Momus sends anything to a host, and how much. Each input is checked by the green box on its row, and the green\nboxes run top to bottom in the order the code runs them. Only the scanner sends anything to your hosts, and every packet it sends leaves through its egress firewall.",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "left",
    "verticalAlign": "top",
    "containerId": null,
-   "originalText": "What decides whether Momus sends anything to a host, and how much. Each input is checked by the green box on its row, and the green\nboxes run top to bottom in the order the code runs them. Only the scanner sends packets, and every packet leaves through its egress firewall.",
+   "originalText": "What decides whether Momus sends anything to a host, and how much. Each input is checked by the green box on its row, and the green\nboxes run top to bottom in the order the code runs them. Only the scanner sends anything to your hosts, and every packet it sends leaves through its egress firewall.",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -595,7 +595,7 @@
    "type": "text",
    "x": 40,
    "y": 160,
-   "width": 2503.2000000000003,
+   "width": 2536.7999999999997,
    "height": 17.5,
    "angle": 0,
    "strokeColor": "#475569",
@@ -616,13 +616,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "Shown: Momus working tree of 2026-11-26  |  scanner base kalilinux/kali-rolling@sha256:69a9a33d98a5  |  brain base python:3.13-slim@sha256:7249d5587b78  |  policy code: brain/app/jobs.py, scanner/runner.py, scanner/recon.sh, scanner/entrypoint.sh, scanner/pipeline/scope.py, approve.py, classify.py",
+   "text": "Shown: Momus working tree of 2026-11-28  |  scanner base kalilinux/kali-rolling@sha256:69a9a33d98a5  |  nuclei-templates 10.5.3  |  brain base python:3.13-slim@sha256:7249d5587b78  |  policy code: brain/app/jobs.py, scanner/runner.py, recon.sh, entrypoint.sh, pipeline/scope.py, approve.py, classify.py",
    "fontSize": 14,
    "fontFamily": 8,
    "textAlign": "left",
    "verticalAlign": "top",
    "containerId": null,
-   "originalText": "Shown: Momus working tree of 2026-11-26  |  scanner base kalilinux/kali-rolling@sha256:69a9a33d98a5  |  brain base python:3.13-slim@sha256:7249d5587b78  |  policy code: brain/app/jobs.py, scanner/runner.py, scanner/recon.sh, scanner/entrypoint.sh, scanner/pipeline/scope.py, approve.py, classify.py",
+   "originalText": "Shown: Momus working tree of 2026-11-28  |  scanner base kalilinux/kali-rolling@sha256:69a9a33d98a5  |  nuclei-templates 10.5.3  |  brain base python:3.13-slim@sha256:7249d5587b78  |  policy code: brain/app/jobs.py, scanner/runner.py, recon.sh, entrypoint.sh, pipeline/scope.py, approve.py, classify.py",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -776,7 +776,7 @@
    "x": 2290,
    "y": 340,
    "width": 300,
-   "height": 143,
+   "height": 165,
    "angle": 0,
    "strokeColor": "#1d4ed8",
    "backgroundColor": "#dbeafe",
@@ -820,9 +820,9 @@
    "id": "pages-t",
    "type": "text",
    "x": 2305.0,
-   "y": 355.25,
+   "y": 355.0,
    "width": 270.0,
-   "height": 112.5,
+   "height": 135.0,
    "angle": 0,
    "strokeColor": "#0f172a",
    "backgroundColor": "transparent",
@@ -842,13 +842,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "Pages the admin reads:\nScope: verification, TXT\nrecord, Awaiting approval\nRuns: state and reason\nAudit: the audit log",
+   "text": "Pages the admin reads:\nScope: verification, TXT\nrecord, Awaiting approval\nRuns: state and reason\nJob page: phase lanes\nAudit: the audit log",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "pages",
-   "originalText": "Pages the admin reads:\nScope: verification, TXT\nrecord, Awaiting approval\nRuns: state and reason\nAudit: the audit log",
+   "originalText": "Pages the admin reads:\nScope: verification, TXT\nrecord, Awaiting approval\nRuns: state and reason\nJob page: phase lanes\nAudit: the audit log",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -858,7 +858,7 @@
    "x": 70,
    "y": 340,
    "width": 280,
-   "height": 143,
+   "height": 165,
    "angle": 0,
    "strokeColor": "#b45309",
    "backgroundColor": "#fef3c7",
@@ -894,7 +894,7 @@
    "id": "reads-t",
    "type": "text",
    "x": 129.0,
-   "y": 377.75,
+   "y": 388.75,
    "width": 162.0,
    "height": 67.5,
    "angle": 0,
@@ -1619,9 +1619,9 @@
   {
    "id": "o2-t",
    "type": "text",
-   "x": 1779.6,
+   "x": 1763.4,
    "y": 1358.0,
-   "width": 280.8,
+   "width": 313.2,
    "height": 90.0,
    "angle": 0,
    "strokeColor": "#0f172a",
@@ -1642,13 +1642,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "Rejected: a final status\nwith a fixed reason; the\njob never runs. Runs page:\nstate and reason",
+   "text": "Rejected: a final status\nwith a fixed reason; the\njob never runs. Runs page and\njob page: state and reason",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "o2",
-   "originalText": "Rejected: a final status\nwith a fixed reason; the\njob never runs. Runs page:\nstate and reason",
+   "originalText": "Rejected: a final status\nwith a fixed reason; the\njob never runs. Runs page and\njob page: state and reason",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -2903,9 +2903,9 @@
   {
    "id": "o5a-t",
    "type": "text",
-   "x": 1763.4,
+   "x": 1752.6,
    "y": 2826.0,
-   "width": 313.20000000000005,
+   "width": 334.8,
    "height": 90.0,
    "angle": 0,
    "strokeColor": "#0f172a",
@@ -2926,13 +2926,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "Inventory only: no valid\napproval, so the run stops\nafter fingerprinting; no\nport scan, TLS scan or nuclei",
+   "text": "Inventory only: no valid\napproval, so it stops after\nfingerprinting; job page: port\nscan, TLS, nuclei lanes skipped",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "o5a",
-   "originalText": "Inventory only: no valid\napproval, so the run stops\nafter fingerprinting; no\nport scan, TLS scan or nuclei",
+   "originalText": "Inventory only: no valid\napproval, so it stops after\nfingerprinting; job page: port\nscan, TLS, nuclei lanes skipped",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -4413,7 +4413,7 @@
     "gap": 4,
     "fixedPoint": [
      -0.013333333333333334,
-     0.26573426573426573
+     0.23030303030303031
     ]
    },
    "endBinding": {
@@ -4422,7 +4422,7 @@
     "gap": 4,
     "fixedPoint": [
      1.0142857142857142,
-     0.26573426573426573
+     0.23030303030303031
     ]
    },
    "fixedSegments": null,
@@ -5280,7 +5280,7 @@
     "gap": 4,
     "fixedPoint": [
      -0.013333333333333334,
-     0.8041958041958042
+     0.696969696969697
     ]
    },
    "fixedSegments": [
@@ -5703,7 +5703,7 @@
    "x": 2440.0,
    "y": 1002,
    "width": 0.0,
-   "height": 515,
+   "height": 493,
    "angle": 0,
    "strokeColor": "#475569",
    "backgroundColor": "transparent",
@@ -5735,7 +5735,7 @@
     ],
     [
      0.0,
-     -515
+     -493
     ]
    ],
    "lastCommittedPoint": null,
@@ -5757,7 +5757,7 @@
     "gap": 4,
     "fixedPoint": [
      0.5,
-     1.027972027972028
+     1.0242424242424242
     ]
    },
    "fixedSegments": null,
@@ -5768,7 +5768,7 @@
    "id": "a-pub-t",
    "type": "text",
    "x": 2389.6,
-   "y": 735.75,
+   "y": 746.75,
    "width": 100.80000000000001,
    "height": 17.5,
    "angle": 0,
@@ -10951,7 +10951,7 @@
    "x": 2700,
    "y": 34,
    "width": 440,
-   "height": 560,
+   "height": 526,
    "angle": 0,
    "strokeColor": "#334155",
    "backgroundColor": "#ffffff",
@@ -11271,84 +11271,10 @@
    "autoResize": true
   },
   {
-   "id": "lgc-provider",
+   "id": "lgc-data",
    "type": "rectangle",
    "x": 2925,
    "y": 160,
-   "width": 195,
-   "height": 58,
-   "angle": 0,
-   "strokeColor": "#6d28d9",
-   "backgroundColor": "#ede9fe",
-   "fillStyle": "solid",
-   "strokeWidth": 2,
-   "strokeStyle": "solid",
-   "roughness": 2,
-   "opacity": 100,
-   "groupIds": [
-    "g-legend"
-   ],
-   "frameId": null,
-   "roundness": {
-    "type": 3
-   },
-   "seed": 4521,
-   "version": 1,
-   "versionNonce": 4528,
-   "isDeleted": false,
-   "boundElements": [
-    {
-     "type": "text",
-     "id": "lgc-provider-t"
-    }
-   ],
-   "updated": 1,
-   "link": null,
-   "locked": false
-  },
-  {
-   "id": "lgc-provider-t",
-   "type": "text",
-   "x": 2946.9,
-   "y": 177.75,
-   "width": 151.20000000000002,
-   "height": 22.5,
-   "angle": 0,
-   "strokeColor": "#0f172a",
-   "backgroundColor": "transparent",
-   "fillStyle": "solid",
-   "strokeWidth": 1,
-   "strokeStyle": "solid",
-   "roughness": 2,
-   "opacity": 100,
-   "groupIds": [
-    "g-legend"
-   ],
-   "frameId": null,
-   "roundness": null,
-   "seed": 4535,
-   "version": 1,
-   "versionNonce": 4542,
-   "isDeleted": false,
-   "boundElements": null,
-   "updated": 1,
-   "link": null,
-   "locked": false,
-   "text": "Model provider",
-   "fontSize": 18,
-   "fontFamily": 8,
-   "textAlign": "center",
-   "verticalAlign": "middle",
-   "containerId": "lgc-provider",
-   "originalText": "Model provider",
-   "lineHeight": 1.25,
-   "autoResize": true
-  },
-  {
-   "id": "lgc-data",
-   "type": "rectangle",
-   "x": 2720,
-   "y": 224,
    "width": 195,
    "height": 58,
    "angle": 0,
@@ -11383,8 +11309,8 @@
   {
    "id": "lgc-data-t",
    "type": "text",
-   "x": 2747.3,
-   "y": 230.5,
+   "x": 2952.3,
+   "y": 166.5,
    "width": 140.4,
    "height": 45.0,
    "angle": 0,
@@ -11421,7 +11347,7 @@
   {
    "id": "lgc-cred",
    "type": "rectangle",
-   "x": 2925,
+   "x": 2720,
    "y": 224,
    "width": 195,
    "height": 58,
@@ -11457,7 +11383,7 @@
   {
    "id": "lgc-cred-t",
    "type": "text",
-   "x": 2968.5,
+   "x": 2763.5,
    "y": 241.75,
    "width": 108.0,
    "height": 22.5,
@@ -11981,180 +11907,10 @@
    "autoResize": true
   },
   {
-   "id": "lg-both-a",
-   "type": "rectangle",
-   "x": 2724,
-   "y": 476,
-   "width": 12,
-   "height": 12,
-   "angle": 0,
-   "strokeColor": "#64748b",
-   "backgroundColor": "#64748b",
-   "fillStyle": "solid",
-   "strokeWidth": 1,
-   "strokeStyle": "solid",
-   "roughness": 2,
-   "opacity": 100,
-   "groupIds": [
-    "g-legend"
-   ],
-   "frameId": null,
-   "roundness": null,
-   "seed": 4773,
-   "version": 1,
-   "versionNonce": 4780,
-   "isDeleted": false,
-   "boundElements": [
-    {
-     "type": "arrow",
-     "id": "lg-both"
-    }
-   ],
-   "updated": 1,
-   "link": null,
-   "locked": false
-  },
-  {
-   "id": "lg-both-b",
-   "type": "rectangle",
-   "x": 2824,
-   "y": 476,
-   "width": 12,
-   "height": 12,
-   "angle": 0,
-   "strokeColor": "#64748b",
-   "backgroundColor": "#64748b",
-   "fillStyle": "solid",
-   "strokeWidth": 1,
-   "strokeStyle": "solid",
-   "roughness": 2,
-   "opacity": 100,
-   "groupIds": [
-    "g-legend"
-   ],
-   "frameId": null,
-   "roundness": null,
-   "seed": 4787,
-   "version": 1,
-   "versionNonce": 4794,
-   "isDeleted": false,
-   "boundElements": [
-    {
-     "type": "arrow",
-     "id": "lg-both"
-    }
-   ],
-   "updated": 1,
-   "link": null,
-   "locked": false
-  },
-  {
-   "id": "lg-both",
-   "type": "arrow",
-   "x": 2740,
-   "y": 482,
-   "width": 80,
-   "height": 0,
-   "angle": 0,
-   "strokeColor": "#dc2626",
-   "backgroundColor": "transparent",
-   "fillStyle": "solid",
-   "strokeWidth": 2,
-   "strokeStyle": "solid",
-   "roughness": 2,
-   "opacity": 100,
-   "groupIds": [
-    "g-legend"
-   ],
-   "frameId": null,
-   "roundness": null,
-   "seed": 4801,
-   "version": 1,
-   "versionNonce": 4808,
-   "isDeleted": false,
-   "boundElements": null,
-   "updated": 1,
-   "link": null,
-   "locked": false,
-   "points": [
-    [
-     0,
-     0
-    ],
-    [
-     80,
-     0
-    ]
-   ],
-   "lastCommittedPoint": null,
-   "startArrowhead": "triangle",
-   "endArrowhead": "triangle",
-   "elbowed": false,
-   "startBinding": {
-    "elementId": "lg-both-a",
-    "focus": 0,
-    "gap": 4,
-    "fixedPoint": [
-     1.333,
-     0.5
-    ]
-   },
-   "endBinding": {
-    "elementId": "lg-both-b",
-    "focus": 0,
-    "gap": 4,
-    "fixedPoint": [
-     -0.333,
-     0.5
-    ]
-   },
-   "fixedSegments": null,
-   "startIsSpecial": false,
-   "endIsSpecial": false
-  },
-  {
-   "id": "lg-both-l",
-   "type": "text",
-   "x": 2856,
-   "y": 473.25,
-   "width": 151.20000000000002,
-   "height": 17.5,
-   "angle": 0,
-   "strokeColor": "#334155",
-   "backgroundColor": "transparent",
-   "fillStyle": "solid",
-   "strokeWidth": 1,
-   "strokeStyle": "solid",
-   "roughness": 2,
-   "opacity": 100,
-   "groupIds": [
-    "g-legend"
-   ],
-   "frameId": null,
-   "roundness": null,
-   "seed": 4815,
-   "version": 1,
-   "versionNonce": 4822,
-   "isDeleted": false,
-   "boundElements": null,
-   "updated": 1,
-   "link": null,
-   "locked": false,
-   "text": "request and answer",
-   "fontSize": 14,
-   "fontFamily": 8,
-   "textAlign": "left",
-   "verticalAlign": "top",
-   "containerId": null,
-   "originalText": "request and answer",
-   "lineHeight": 1.25,
-   "autoResize": true
-  },
-  {
    "id": "lg-badge",
    "type": "rectangle",
    "x": 2724,
-   "y": 510,
+   "y": 476,
    "width": 40,
    "height": 28,
    "angle": 0,
@@ -12190,7 +11946,7 @@
    "id": "lg-badge-t",
    "type": "text",
    "x": 2739.8,
-   "y": 515.25,
+   "y": 481.25,
    "width": 8.4,
    "height": 17.5,
    "angle": 0,
@@ -12228,7 +11984,7 @@
    "id": "lg-badge-l",
    "type": "text",
    "x": 2856,
-   "y": 515.25,
+   "y": 481.25,
    "width": 201.60000000000002,
    "height": 17.5,
    "angle": 0,

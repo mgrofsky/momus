@@ -1,4 +1,4 @@
-"""Step 20, addendum 1: the review fixes. A lookup step never fails silently, the gate is checked before every
+"""Vulnerability lookups under failure and hostile answers. A lookup step never fails silently, the gate is checked before every
 request, one deadline covers the whole request, the size cap counts bytes off the wire, more wanted lookups than the
 cap do not churn, OpenSSL 1.x is not looked up, an exact version with a qualifier is compared, the statement says
 what is true, and a confirmation must name the statement that was shown."""

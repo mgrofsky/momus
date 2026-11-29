@@ -6,10 +6,9 @@
 # three end-to-end scripts (each in its own job, so each has its own machine and the fixed lab range is never shared).
 # The browser test builds a test-only image from the official Playwright image, pinned by digest, and runs Chromium in
 # a container on the lab brain's internal network only.
-# Left out: seeder/tests/run_container_test.sh. It bind-mounts a temporary folder owned by the runner's user into a
-# container that runs as another user, so whether the container can read it depends on the runner's file permissions.
-# Run it locally (CONTRIBUTING.md). It needs Docker and the scanner image, which the "checks" job builds; to add it,
-# put "seeder/tests/run_container_test.sh" as a step after the shim test.
+# seeder/tests/run_container_test.sh runs locally only (CONTRIBUTING.md): it bind-mounts a temporary folder owned by the
+# runner's user into a container that runs as another user, so whether the container can read it depends on the
+# runner's file permissions. It needs Docker and the scanner image.
 #
 # Least privilege: the token can only read the repository, no secret is used, nothing is published or pushed, and the
 # checkout does not keep the token in the local git configuration. Every action is pinned by its full commit hash.

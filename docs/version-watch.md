@@ -68,14 +68,7 @@ A run in which more than half of a watch's hosts are `UNREACHABLE` is marked **s
 
 A version with a fourth number (`1.21.4.1`) is not read as its first three parts.
 
-Considered and left out:
-
-- **Microsoft IIS** (`Microsoft-IIS/10.0`): the header carries only the major and minor version. Fixes arrive as Windows updates that do not change it.
-- **ASP.NET** (`X-AspNet-Version: 4.0.30319`): the value names the runtime band, not a patch level.
-- **Express** (`X-Powered-By: Express`): there is no version in the header.
-- **OpenResty** (`openresty/1.21.4.1`): it uses four-part versions, which do not fit the branch-and-patch rule.
-- **lighttpd** (`lighttpd/1.4.x`): it fits the rule but is not in the table. Adding it takes one entry in the product table of `scanner/pipeline/version_watch.py`, the same entry in its copy in `brain/app/watches.py`, and a test.
-- **Tomcat and Jetty:** they rarely put a full version in the headers of `GET /`.
+A product is one entry in the product table of `scanner/pipeline/version_watch.py`, the same entry in its copy in `brain/app/watches.py`, and a test.
 
 ## Example definition (an example only)
 

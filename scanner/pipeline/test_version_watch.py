@@ -310,7 +310,7 @@ class FullRun(unittest.TestCase):
         (self.root / "scope" / "domains.txt").write_text("one.test\ntwo.test\n")
         verified_scope(self.root / "scope", "one.test", "two.test")
         proof_passed(self.root / "runs" / "vw-1", "one.test", "two.test")
-        self.hosts = ["redir.two.test", "down.two.test", "pass.one.test"]      # what the asset register used to add
+        self.hosts = ["redir.two.test", "down.two.test", "pass.one.test"]      # the watch's extra hosts
 
     def tearDown(self):
         shutil.rmtree(self.root)

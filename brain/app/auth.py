@@ -191,8 +191,7 @@ _dummy_hash = prepare_dummy_hash
 # clears nothing, so real and unknown usernames get the same answers, including after the owner has signed in, with one
 # exception: a client that holds a username at its limit sees the effect of other people's failed attempts on that
 # name (the wait grows), and of a sign-in on it being checked for a moment (it counts as a failure until it ends).
-# Only a real account's owner produces those, so for that client a real name can differ from an unknown one
-# (closing it needs a separate count for a browser that has signed in before, which is not built).
+# Only a real account's owner produces those, so for that client a real name can differ from an unknown one.
 # From MOMUS_LOGIN_MAX_FAILURES failures for a username, or twice that for an
 # address, every further attempt waits a delay after the last failure: DELAY_BASE seconds, doubling with each
 # further failure, at most MOMUS_LOGIN_MAX_DELAY_SECONDS. An attempt refused for the delay writes nothing and hashes
