@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS findings(finding_key TEXT PRIMARY KEY, hostname TEXT,
   title TEXT, severity TEXT, cve_ids TEXT, first_seen_run TEXT, last_seen_run TEXT, status TEXT, fixed_run TEXT);
 CREATE TABLE IF NOT EXISTS finding_observations(run_id TEXT, finding_key TEXT, asset_class TEXT, matched TEXT, description TEXT,
   remediation TEXT, reference TEXT, tags TEXT, cvss REAL, epss REAL, kev INTEGER, impact INTEGER, likelihood INTEGER, score INTEGER,
-  band TEXT, sla_days INTEGER, state TEXT, raw_json TEXT, verdict TEXT, verification TEXT, exposure TEXT, PRIMARY KEY(run_id, finding_key));
+  band TEXT, sla_days INTEGER, state TEXT, raw_json TEXT, verdict TEXT, verification TEXT, exposure TEXT, confidence TEXT, reasons_json TEXT,
+  PRIMARY KEY(run_id, finding_key));
 -- triage.py: what each High/Medium/confirmed finding actually exposes (items and secrets never carry a value)
 CREATE TABLE IF NOT EXISTS finding_triage(run_id TEXT, finding_key TEXT, exposure TEXT, summary TEXT, fix TEXT, items_json TEXT,
   secrets_json TEXT, pci INTEGER, triaged_at TEXT, PRIMARY KEY(run_id, finding_key));
@@ -122,7 +123,8 @@ def migrate(cur):
     cur.execute("UPDATE runs SET snapshot = CASE WHEN kind = 'inventory' THEN 0 ELSE 1 END WHERE snapshot IS NULL")
     # verify.py content verdicts; runs ingested before the columns existed keep NULL
     have = {r[1] for r in cur.execute("PRAGMA table_info(finding_observations)").fetchall()}
-    for col in ("verdict", "verification", "exposure"):   # exposure: triage.py
+    # exposure: triage.py; confidence and reasons_json: scoring.py (rows ingested before them keep NULL)
+    for col in ("verdict", "verification", "exposure", "confidence", "reasons_json"):
         if col not in have:
             cur.execute(f"ALTER TABLE finding_observations ADD COLUMN {col} TEXT")
 
@@ -179,12 +181,14 @@ def load_coverage(run_dir, manifest):
 def template_id(path, templates_dir, cache):
     """The id of the nuclei template at path (its first "id:" line), read only from a regular .yaml file inside the
     run's templates folder; otherwise the file name without .yaml (nuclei's convention, true for most templates)."""
+    if not isinstance(path, str):
+        return "*"
     if path in cache:
         return cache[path]
     base = os.path.basename(path)
     tid = base[:-5] if base.endswith(".yaml") else base
     try:
-        real, root = os.path.realpath(path), os.path.realpath(templates_dir) if templates_dir else None
+        real, root = os.path.realpath(path), os.path.realpath(templates_dir) if isinstance(templates_dir, str) and templates_dir else None
         if root and real.startswith(root + os.sep) and real.endswith(".yaml") and os.path.isfile(real) and os.path.getsize(real) < 1 << 20:
             with open(real, errors="ignore") as fh:
                 for line in fh:
@@ -192,10 +196,46 @@ def template_id(path, templates_dir, cache):
                     if m:
                         tid = m.group(1)
                         break
-    except OSError:
+    except (OSError, ValueError, TypeError):   # a NUL byte or a value that is not a path: the file name stands
         pass
     cache[path] = M.ident(tid, 100) or "*"
     return cache[path]
+
+DETECTION_TAGS = {"tech", "detect", "fingerprint"}
+VERSION_TAGS = {"vd", "version-detect"}
+
+def template_compares_versions(path, templates_dir, cache):
+    """Whether the nuclei template at path compares a version (its text calls compare_versions): True or False when
+    it was read, from a regular .yaml file under 1 MiB inside the run's templates folder; None when it could not be
+    read (no path, no folder, outside the folder, missing, unreadable, too large, or not a usable path)."""
+    if not isinstance(path, str) or not path or not isinstance(templates_dir, str) or not templates_dir:
+        return None
+    if path in cache:
+        return cache[path]
+    found = None
+    try:
+        real, root = os.path.realpath(path), os.path.realpath(templates_dir)
+        if real.startswith(root + os.sep) and real.endswith(".yaml") and os.path.isfile(real) and os.path.getsize(real) < 1 << 20:
+            with open(real, errors="ignore") as fh:
+                found = "compare_versions(" in fh.read()
+    except (OSError, ValueError, TypeError):   # ValueError: a NUL byte in the path or the folder
+        found = None
+    cache[path] = found
+    return found
+
+def nuclei_basis(d, tags, cves, templates_dir=None, cache=None):
+    """What a nuclei result rests on (scoring.CONFIDENCE_RULES): a version compared with a vulnerable range
+    (template_version), a detection template carrying CVE ids (template_detection), a template whose file could not
+    be read (template_unread), or the template's matchers on the host's answer (template)."""
+    tagset = {t for t in tags if isinstance(t, str)}
+    if tagset & VERSION_TAGS:
+        return "template_version"
+    compares = template_compares_versions(d.get("template-path"), templates_dir, {} if cache is None else cache)
+    if compares:
+        return "template_version"
+    if tagset & DETECTION_TAGS and cves:
+        return "template_detection"
+    return "template_unread" if compares is None else "template"
 
 def url_path(u):
     """The path of a URL ("/" when it has none), or None when u is not an http(s) URL."""
@@ -476,13 +516,14 @@ def load_asn(run_dir):
         return {}
 
 # ------------------------------------------------------------------ normalizers
-def norm_nuclei(run_dir, asset_class):
+def norm_nuclei(run_dir, asset_class, templates_dir=None):
     # representative URL -> every sibling URL that is the same app (see dedupe.py)
     gp = os.path.join(run_dir, "nuclei_groups.json")
     groups = json.load(open(gp)) if os.path.exists(gp) else {}
     sib_by_host = {}
     for rep, urls in groups.items():
         sib_by_host[hostname_of(rep)] = sorted({hostname_of(u) for u in urls} - {hostname_of(rep)})
+    template_cache = {}
     for fn in ("nuclei_owned.jsonl", "nuclei_tech.jsonl", "nuclei_tp.jsonl", "nuclei_dns.jsonl", "nuclei_fp.jsonl"):
         for d in jsonl(os.path.join(run_dir, fn)):
             info = d.get("info") or {}
@@ -518,6 +559,8 @@ def norm_nuclei(run_dir, asset_class):
                 "tags": tags, "asset_class": cls, "matched": d.get("matched-at"),
                 "description": desc, "remediation": (info.get("remediation") or "").strip(),
                 "reference": info.get("reference") or [], "raw": {**d, "siblings": sibs},
+                "basis": nuclei_basis(d, tags, cves, templates_dir, template_cache),
+                "cvss_vector": classification.get("cvss-metrics"), "reached": d.get("type") != "dns",
             })
 
 def norm_nmap(run_dir, ip_to_host, asset_class):
@@ -541,7 +584,7 @@ def norm_nmap(run_dir, ip_to_host, asset_class):
         if len(risky_wrapped) >= 5:
             yield ("finding", host, {
                 "source": "nmap", "check_id": "catch-all-proxy", "port": None, "title": f"Accepts connections on every probed port ({len(open_ports)} open, all tcpwrapped) - proxy/anycast front",
-                "severity": "low", "cvss": None, "cve_ids": [], "tags": ["network"], "asset_class": asset_class.get(host, "unverified"), "matched": ip,
+                "severity": "low", "cvss": None, "cve_ids": [], "tags": ["network"], "asset_class": asset_class.get(host, "unverified"), "matched": ip, "basis": "port", "reached": True,
                 "description": f"{ip} completes the TCP handshake on all probed ports including {', '.join(str(p.get('portid')) for p in risky_wrapped[:8])}, then closes without a banner. "
                                "This is the behaviour of an edge proxy (e.g. Fly.io, a WAF) rather than real exposed services; confirm with the hosting provider what is actually routed.",
                 "remediation": "No action if this is a known edge proxy. If it is a real host, restrict the listening services by firewall.", "reference": [],
@@ -566,7 +609,7 @@ def norm_nmap(run_dir, ip_to_host, asset_class):
                 title = f"Exposed service: {name or port}/{proto} {product}".strip()
             yield ("finding", host, {
                 "source": "nmap", "check_id": f"{port}/{proto}", "port": port, "title": title, "severity": sev, "cvss": None,
-                "cve_ids": [], "tags": tags, "asset_class": asset_class.get(host, "unverified"), "matched": f"{ip}:{port}",
+                "cve_ids": [], "tags": tags, "asset_class": asset_class.get(host, "unverified"), "matched": f"{ip}:{port}", "basis": "port", "reached": True,
                 "description": f"Service {name} ({product or 'unknown version'}) is reachable from the internet on {ip}:{port}/{proto}."
                                + (" This service class should not be internet-exposed; restrict by firewall or VPN." if risky else ""),
                 "remediation": "Confirm the service must be public; otherwise firewall it. Keep the daemon patched." if risky else "",
@@ -655,7 +698,8 @@ def norm_sslscan(run_dir, asset_class):
     for t in root.iter("ssltest"):
         host = hostname_of(t.get("host")); port = int(t.get("port") or 443)
         cls = asset_class.get(host, "unverified")
-        base = {"source": "sslscan", "port": port, "cvss": None, "cve_ids": [], "asset_class": cls, "matched": f"{host}:{port}", "reference": [], "raw": {}}
+        base = {"source": "sslscan", "port": port, "cvss": None, "cve_ids": [], "asset_class": cls, "matched": f"{host}:{port}", "reference": [], "raw": {},
+                "basis": "tls", "reached": True}
         legacy = [f"{pr.get('type','').upper()}{pr.get('version')}" for pr in t.findall("protocol")
                   if pr.get("enabled") == "1" and (pr.get("type") == "ssl" or pr.get("version") in ("1.0", "1.1"))]
         if legacy:
@@ -712,7 +756,7 @@ def norm_axfr(run_dir, asset_class):
     for a in json.load(open(p)):
         if a.get("success"):
             yield ("finding", a["apex"], {"source": "dns", "check_id": f"axfr:{M.host(a['ns'])}", "port": 53, "title": f"DNS zone transfer (AXFR) allowed from {a['ns']}",
-                   "severity": "high", "cvss": None, "cve_ids": [], "tags": ["axfr", "dns", "exposure"], "asset_class": "owned", "matched": a["ns"],
+                   "severity": "high", "cvss": None, "cve_ids": [], "tags": ["axfr", "dns", "exposure"], "asset_class": "owned", "matched": a["ns"], "basis": "dns", "reached": True,
                    "description": f"The authoritative server {a['ns']} returned the full zone for {a['apex']} ({a.get('records')} records) to an unauthenticated client.",
                    "remediation": "Restrict zone transfers (allow-transfer) to secondary nameservers only.", "reference": [], "raw": a})
 
@@ -720,7 +764,7 @@ def norm_internal(assets):
     for a in assets:
         if a["class"] == "internal":
             yield ("finding", a["hostname"], {"source": "dns", "check_id": "internal-ip-disclosure", "port": None, "title": f"Public DNS exposes internal IP ({', '.join(a['ips'])})",
-                   "severity": "low", "cvss": None, "cve_ids": [], "tags": ["dns", "info-leak"], "asset_class": "owned", "matched": a["hostname"],
+                   "severity": "low", "cvss": None, "cve_ids": [], "tags": ["dns", "info-leak"], "asset_class": "owned", "matched": a["hostname"], "basis": "dns", "reached": False,
                    "description": "A public DNS record resolves to RFC1918/private space. It leaks internal addressing and naming to anyone who enumerates the zone.",
                    "remediation": "Move the record to an internal (split-horizon) zone, or remove it if unused.", "reference": [], "raw": {"ips": a["ips"], "cnames": a["cnames"]}})
 
@@ -732,7 +776,7 @@ def norm_http_only(assets):
         http_ok = [e for e in a["endpoints"] if (e.get("url") or "").startswith("http://") and (e.get("status") or 0) < 300 and not (e.get("final_url") or "").startswith("https://")]
         if not has_https and http_ok:
             yield ("finding", a["hostname"], {"source": "http", "check_id": "http-only", "port": 80, "title": "Served over plaintext HTTP only (no HTTPS)",
-                   "severity": "low", "cvss": None, "cve_ids": [], "tags": ["headers", "misconfig"], "asset_class": a["class"], "matched": http_ok[0].get("url"),
+                   "severity": "low", "cvss": None, "cve_ids": [], "tags": ["headers", "misconfig"], "asset_class": a["class"], "matched": http_ok[0].get("url"), "basis": "http", "reached": True,
                    "description": "No HTTPS endpoint answered and HTTP does not redirect to HTTPS.", "remediation": "Enable TLS and redirect HTTP to HTTPS.", "reference": [], "raw": {}})
 
 # ------------------------------------------------------------------ main
@@ -846,11 +890,15 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
 
     nuclei_tech = {}
     findings = []
-    for kind, host, payload in list(norm_nuclei(run_dir, asset_class)) + list(norm_nmap(run_dir, ip_to_host, asset_class)) \
+    # the run's own lab marker (recon.sh writes manifest "lab" as {"lab": true, ...} in lab mode, null otherwise)
+    lab_run = isinstance(manifest.get("lab"), dict) and manifest["lab"].get("lab") is True
+    for kind, host, payload in list(norm_nuclei(run_dir, asset_class, manifest.get("nuclei_templates_dir"))) + list(norm_nmap(run_dir, ip_to_host, asset_class)) \
             + list(norm_sslscan(run_dir, asset_class)) + list(norm_axfr(run_dir, asset_class)) + list(norm_http_only(assets)) + list(norm_internal(assets)):
         if kind == "tech":
             nuclei_tech.setdefault(host, []).append(payload)
         else:
+            if lab_run:
+                payload["reached"] = False   # a lab run reaches its targets over the internal lab network, not the internet
             findings.append((host, payload))
 
     # fingerprint evidence that is not per-asset yet: nmap banners, sslscan protocols, ASN, scope lists
@@ -1115,11 +1163,13 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
                          M.text(f["title"], 300), f["severity"], ",".join(f["cve_ids"]), a.run_id, a.run_id, "open", None))
         stats[state if state != "reopened" else "new"] += 1; stats["total"] += 1
         cur.execute("INSERT OR REPLACE INTO finding_observations(run_id, finding_key, asset_class, matched, description, remediation, reference, tags, "
-                    "cvss, epss, kev, impact, likelihood, score, band, sla_days, state, raw_json, verdict, verification, exposure) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "cvss, epss, kev, impact, likelihood, score, band, sla_days, state, raw_json, verdict, verification, exposure, confidence, reasons_json) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (a.run_id, key, f["asset_class"], M.hostport(f.get("matched")), M.text(f.get("description"), 2000), (f.get("remediation") or "")[:2000],
                      json.dumps([M.url(r, 300) for r in (f.get("reference") if isinstance(f.get("reference"), list) else [f.get("reference")] if f.get("reference") else [])[:10]]),
                      json.dumps(f.get("tags") or []), f.get("cvss"), best_epss, in_kev, sc["impact"], sc["likelihood"], sc["score"], sc["band"], sc["sla_days"],
-                     state, M.to_json(M.minimize(f["source"], f.get("raw"), level)), verdict, M.text(evidence, 300), tri["exposure"] if tri else None))
+                     state, M.to_json(M.minimize(f["source"], f.get("raw"), level)), verdict, M.text(evidence, 300), tri["exposure"] if tri else None,
+                     sc["confidence"], S.reasons_json(sc["reasons"])))
         if tri:
             st = M.triage_record(tri)   # summary, fix, items and secrets as stored: redacted per field, secrets masked
             cur.execute("INSERT OR REPLACE INTO finding_triage VALUES(?,?,?,?,?,?,?,?,?)",

@@ -38,7 +38,8 @@ MAX_ORDERED_START = 999_999_999
 
 # the documents that have an in-app page: a link to one of them (with or without "docs/", with or without a fragment)
 # becomes its route
-ROUTES = {"data-flows.md": "/docs/data-flows", "version-watch.md": "/docs/version-watch", "analyst.md": "/docs/analyst"}
+ROUTES = {"data-flows.md": "/docs/data-flows", "version-watch.md": "/docs/version-watch", "analyst.md": "/docs/analyst",
+          "likelihood-and-impact.md": "/docs/likelihood-and-impact"}
 # ids the page itself uses: a heading never gets one of these
 RESERVED_IDS = ("main-content", "sidebar-nav", "on-this-page", "diagram", "numbered-flows", "colors-and-lines", "what-is-sent",
                 "document")

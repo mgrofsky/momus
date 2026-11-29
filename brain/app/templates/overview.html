@@ -54,7 +54,7 @@
   <h2>Highest-priority open findings</h2>
   {% if d.top %}
   <div class="scroll"><table>
-    <thead><tr><th>Band</th><th class="num">Score</th><th>Finding</th><th>Host</th><th>Source</th><th>Status</th><th>Verdict</th></tr></thead>
+    <thead><tr><th>Band</th><th class="num">Score</th><th>Likelihood · impact</th><th>Finding</th><th>Host</th><th>Source</th><th>Status</th><th>Verdict</th></tr></thead>
     <tbody>{% for r in d.top %}{% include "_finding_row.html" %}{% endfor %}</tbody>
   </table></div>
   {% else %}<p class="note">No open findings.</p>{% endif %}

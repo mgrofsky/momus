@@ -52,7 +52,37 @@ def results_checks(a):
         r = by.get(cid)
         check(f"3 demo finding {cid} present with a verdict", r is not None and r[1] is not None,
               f"found={sorted(by)}" if r is None else f"verdict={r[1]}")
+    # the brain's own validator (brain/app/reasons.py, mounted read-only at /brain) accepts every finding's confidence
+    # and reasons
+    sys.path.insert(0, "/brain")
+    import reasons as brain_reasons
+    scored = db.execute("SELECT f.check_id, o.confidence, o.reasons_json FROM findings f JOIN finding_observations o USING(finding_key) "
+                        "WHERE o.run_id=?", (st.get("run_id"),)).fetchall()
+    bad_conf = [r[0] for r in scored if brain_reasons.parse_confidence(r[1]) is None]
+    parsed = {r[0]: brain_reasons.parse_reasons(r[2]) for r in scored}
+    bad_reasons = [k for k, v in parsed.items() if not v]
+    check(f"3 every finding of the run carries a confidence the brain accepts ({len(scored)} findings)", scored and not bad_conf, f"bad={bad_conf[:5]}")
+    check("3 every finding of the run carries a reason list the brain accepts", scored and not bad_reasons, f"bad={bad_reasons[:5]}")
+    deciding = all({p for p in ("likelihood", "impact", "confidence") if any(x["part"] == p and x["sets"] for x in v)} ==
+                   {"likelihood", "impact", "confidence"} for v in parsed.values() if v)
+    check("3 each reason list names what decided the likelihood, the impact, and the confidence", scored and deciding)
+    facing = [k for k, v in parsed.items() if v and any(x["code"] == "internet_facing" for x in v)]
+    check("3 no finding of this lab run says it is internet-facing (the lab reaches its targets over the internal network)",
+          scored and not facing, f"with it: {facing[:5]}")
     db.close()
+    # nuclei's own output names each result's template file inside the run's templates folder: ingest reads that file to
+    # tell a version comparison from a matcher on the answer
+    run_dir = os.path.join(a.raw, "runs", st.get("run_id", "x"))
+    tdir = os.path.realpath(load_json(os.path.join(run_dir, "manifest.json")).get("nuclei_templates_dir") or "/nonexistent")
+    recs = []
+    for fn in ("nuclei_owned.jsonl", "nuclei_tech.jsonl", "nuclei_tp.jsonl", "nuclei_dns.jsonl"):
+        p = os.path.join(run_dir, fn)
+        if os.path.exists(p):
+            recs += [json.loads(line) for line in open(p) if line.strip()]
+    paths = [r.get("template-path") for r in recs]
+    inside = [isinstance(x, str) and os.path.realpath(x).startswith(tdir + os.sep) and x.endswith(".yaml") and os.path.isfile(x) for x in paths]
+    check(f"3 every nuclei result names its template file inside the run's templates folder ({len(recs)} results)",
+          recs and all(inside), f"tdir={tdir} first={paths[:2]}")
     rep = os.path.join(a.published, "reports", st.get("run_id", "x"))
     page = open(os.path.join(rep, f"{st.get('run_id')}.html"), encoding="utf-8").read()
     canon = load_json(a.canaries)
@@ -177,7 +207,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("mode", choices=("results", "canaries", "scope", "watch"))
     ap.add_argument("--domain")
-    ap.add_argument("--raw", default="/raw", help="scope mode: the scanner's data volume (read-only)")
+    ap.add_argument("--raw", default="/raw", help="scope and results modes: the scanner's data volume (read-only)")
     ap.add_argument("--published", required=True)
     ap.add_argument("--canaries", required=True)
     ap.add_argument("--job")

@@ -196,6 +196,11 @@ file into its own cache while hashing it, and uses the copy only when the hash m
 only plain tables and indexes (no view, trigger, or virtual table) with the columns the brain reads, and SQLite's
 quick check passes. The copy is opened read-only. Nothing is ever written to the published folder.
 
+Two columns of `finding_observations` are optional: `confidence` (`confirmed`, `likely`, or `possible`) and
+`reasons_json` (a JSON list of at most 16 reason records, at most 4 KiB). A snapshot without them loads, and its findings
+show no confidence or reasons. The brain keeps a confidence only when it is one of the three words and a reason list only
+when every record is well formed ([where it is stored](../likelihood-and-impact.md#where-it-is-stored)).
+
 ```json
 {"created_at": "YYYY-MM-02T11:02:40Z", "file": "full-20300102-100000-0a1b2c.sqlite",
  "job_id": "full-20300102-100000-0a1b2c", "run_id": "full-20300102-100000-0a1b2c", "schema": "momus-snapshot-v1",

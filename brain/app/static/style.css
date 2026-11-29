@@ -195,6 +195,12 @@ tr.row-link:hover { cursor:pointer; }
 .tag.stale { background:var(--warn-bg); color:var(--warn); }
 .tag.review { background:var(--accent-soft); color:var(--accent); }   /* neutral: a person should look; never the error style */
 .tag.kev { background:var(--warn-bg); color:var(--warn); font-weight:var(--fw-strong); }
+.tag.conf-confirmed { background:var(--ok-bg); color:var(--ok); }
+.tag.conf-likely { background:var(--med-bg); color:var(--med); }
+.tag.conf-possible { background:var(--code-bg); color:var(--muted); }
+.tag.decides { background:var(--accent-soft); color:var(--accent); font-weight:var(--fw-strong); }
+ul.reasons { margin:var(--sp-xs) 0 0; padding-left:var(--sp-l); color:var(--muted); }
+ul.reasons li + li { margin-top:var(--sp-2xs); }
 .state { font-weight:var(--fw-strong); white-space:nowrap; }
 .s-done { color:var(--ok); } .s-failed,.s-rejected,.s-interrupted { color:var(--err); } .s-running { color:var(--accent); }
 .v-FAIL { color:var(--err); } .v-PASS { color:var(--ok); } .v-UNKNOWN,.v-UNREACHABLE,.v-unknown { color:var(--muted); }

@@ -38,9 +38,15 @@
 <section><h2>Description</h2><p class="pre">{{ d.description or "-" }}</p></section>
 <section><h2>Remediation</h2><p class="pre">{{ d.remediation or "-" }}</p></section>
 <section>
-<h2>Score</h2>
+<h2>Likelihood and impact</h2>
+<p class="note">How each number and label is reached: <a href="/docs/likelihood-and-impact">likelihood and impact</a>.</p>
+{% macro reason_list(fx, part) %}{% set rs = (fx.reasons or [])|selectattr("part", "equalto", part)|sort(attribute="sets", reverse=True)|list %}{% if rs %}
+<ul class="reasons">{% for r in rs %}<li>{% if r.sets %}<span class="tag decides">decides</span> {% endif %}{{ r.sentence }}</li>{% endfor %}</ul>{% endif %}{% endmacro %}
 <dl class="facts">
-  {% for k, l in [("score","Score"),("impact","Impact"),("likelihood","Likelihood"),("cvss","CVSS"),("epss","EPSS"),("kev","In KEV"),("sla_days","Fix within (days)")] %}
+  <dt>Likelihood</dt><dd>{% if fx.likelihood_label %}<strong>{{ fx.likelihood_label }}</strong> ({{ d.score.likelihood }} of 5){% else %}{{ d.score.likelihood|n }}{% endif %}{{ reason_list(fx, "likelihood") }}</dd>
+  <dt>Impact</dt><dd>{% if fx.impact_label %}<strong>{{ fx.impact_label }}</strong> ({{ d.score.impact }} of 5){% else %}{{ d.score.impact|n }}{% endif %}{{ reason_list(fx, "impact") }}</dd>
+  <dt>Confidence</dt><dd>{% if fx.confidence %}<span class="tag conf-{{ fx.confidence }}">{{ fx.confidence }}</span> {{ words[fx.confidence][1] }}{% else %}not recorded{% endif %}{{ reason_list(fx, "confidence") }}</dd>
+  {% for k, l in [("score","Score"),("band","Band"),("cvss","CVSS"),("epss","EPSS"),("kev","In KEV"),("sla_days","Fix within (days)")] %}
   <dt>{{ l }}</dt><dd>{{ d.score[k]|n }}</dd>
   {% endfor %}
 </dl>

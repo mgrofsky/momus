@@ -71,14 +71,15 @@ def register(app):
     def overview(c: Ctx = Depends(get_ctx)):
         return services.overview(c)
 
-    @app.get(f"{V1}/findings", summary="Findings with filters: band, state, domain, class, source, marked; sort; page")
+    @app.get(f"{V1}/findings", summary="Findings with filters: band, state, domain, class, source, confidence, marked; sort; page")
     def findings(band: Optional[str] = None, state: Optional[str] = None, domain: Optional[str] = None,
                  klass: Optional[str] = Query(None, alias="class"), source: Optional[str] = None,
+                 confidence: Optional[Literal["confirmed", "likely", "possible"]] = None,
                  marked: Optional[Literal["any", "marked", "unmarked"]] = None,
                  sort: Literal["priority", "score", "host", "title", "first_seen", "last_seen", "source"] = "priority",
                  page: int = 1, c: Ctx = Depends(get_ctx)):
-        p = {"band": band, "state": state, "domain": domain, "klass": klass, "source": source, "marked": marked, "sort": sort,
-             "page": max(1, min(page, 10000))}
+        p = {"band": band, "state": state, "domain": domain, "klass": klass, "source": source, "confidence": confidence,
+             "marked": marked, "sort": sort, "page": max(1, min(page, 10000))}
         return services.findings(c, p)
 
     @app.get(V1 + "/findings/{key}", summary="One finding: description, remediation, score, verdict, evidence, history, marks")

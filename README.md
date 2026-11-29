@@ -88,7 +88,7 @@ Then, in this order:
 
    Other new hosts and changed addresses wait for a newer inventory ([hosts held back](docs/scope-and-authorization.md#8-hosts-and-domains-held-back)). The scanner checks addresses first, but most tools look up host names again. If a DNS record changes in between, a probe could go to another public address ([scope control limits](docs/scope-and-authorization.md#what-these-controls-do-not-stop)).
 6. **Run a full scan.** On the Runs page, queue a full run. The Schedules page can queue a daily recheck, a daily version watch, and a monthly full run.
-7. **Read the results.** Overview, Findings, Assets, and Domains show the latest snapshot. Each finding has its evidence, score, and history. Mark a finding as a false positive, an accepted risk, or a duplicate when that is the case ([findings and evidence](docs/findings-and-evidence.md)).
+7. **Read the results.** Overview, Findings, Assets, and Domains show the latest snapshot. Each finding has its evidence, its likelihood and impact in words with the reasons for each, how sure the scan is of it, its score, and its history. Mark a finding as a false positive, an accepted risk, or a duplicate when that is the case ([findings and evidence](docs/findings-and-evidence.md)).
 8. **Optionally, configure the analyst.** Set a model provider in `.env`, recreate the brain, and confirm on the Settings page what will be sent to the provider ([the analyst](docs/analyst.md)). Everything else works without it.
 
 ## Documentation
@@ -99,6 +99,7 @@ Then, in this order:
 - [Threat model](docs/threat-model.md): each attacker, what the design stops, and what each can still do.
 - [Data flows](docs/data-flows.md): everything that leaves the machine, to whom, and how to turn it off.
 - [Findings and evidence](docs/findings-and-evidence.md): what is stored, redaction and its limits, retention, scores, and marks.
+- [Likelihood and impact](docs/likelihood-and-impact.md): the labels on every finding, how each number is reached, what each confidence proves, and the reasons shown with them.
 - [The analyst](docs/analyst.md): what the AI analyst can and cannot do, and how to configure a provider (Anthropic, OpenAI, the Gemini API, Amazon Bedrock, or Vertex AI).
 - [Version watch](docs/version-watch.md): tracking product versions against the fixed releases you name.
 - [Configuration](docs/configuration.md): every setting of every container.

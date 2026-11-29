@@ -15,14 +15,15 @@ from helpers import routes
 
 REPO = os.environ.get("MOMUS_REPO") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DOCS = os.path.join(REPO, "docs")
-SOURCES = ("data-flows.md", "version-watch.md", "analyst.md", "diagrams/README.md")
-PAGES = {"/docs/data-flows": ("data-flows.md", 6), "/docs/version-watch": ("version-watch.md", 4), "/docs/analyst": ("analyst.md", 3)}
+SOURCES = ("data-flows.md", "version-watch.md", "analyst.md", "likelihood-and-impact.md", "diagrams/README.md")
+PAGES = {"/docs/data-flows": ("data-flows.md", 6), "/docs/version-watch": ("version-watch.md", 4), "/docs/analyst": ("analyst.md", 3),
+         "/docs/likelihood-and-impact": ("likelihood-and-impact.md", 4)}
 
 # what the rendered documentation may contain: these tags, these attributes, nothing else
 TAGS = {"article", "h1", "h2", "h3", "h4", "p", "code", "pre", "strong", "em", "a", "ul", "ol", "li", "div", "table", "thead",
         "tbody", "tr", "th", "td", "blockquote", "nav", "section", "figure", "figcaption", "picture", "source", "img"}
 ATTRS = {"class", "id", "href", "rel", "start", "scope", "aria-labelledby", "media", "srcset", "src", "width", "height", "alt"}
-HREF_RE = re.compile(r"#[a-z0-9-]+|/docs/(data-flows|version-watch|analyst)(#[a-z0-9-]+)?|/docs/diagrams/momus-dataflow(-light)?\.svg|https://[^\s\"'<>]+")
+HREF_RE = re.compile(r"#[a-z0-9-]+|/docs/(data-flows|version-watch|analyst|likelihood-and-impact)(#[a-z0-9-]+)?|/docs/diagrams/momus-dataflow(-light)?\.svg|https://[^\s\"'<>]+")
 
 
 class Tags(html.parser.HTMLParser):
@@ -418,9 +419,10 @@ def test_a_source_over_the_cap_is_refused(tmp_path):
     assert "docs/version-watch.md is too large to show here (over 512 KiB)." in body and "<table>" not in body
 
 
-def test_the_sidebar_and_mobile_menu_link_the_three_pages(admin):
+def test_the_sidebar_and_mobile_menu_link_the_documentation_pages(admin):
     text = admin.get("/").text
-    for href, label in (("/docs/data-flows", "Data flows"), ("/docs/version-watch", "Version watch guide"), ("/docs/analyst", "Analyst guide")):
+    for href, label in (("/docs/data-flows", "Data flows"), ("/docs/version-watch", "Version watch guide"), ("/docs/analyst", "Analyst guide"),
+                        ("/docs/likelihood-and-impact", "Likelihood and impact")):
         assert text.count(f'href="{href}" aria-label="{label}"') == 2      # sidebar and mobile menu
     page = admin.get("/docs/analyst").text
     assert page.count('href="/docs/analyst" aria-label="Analyst guide" title="Analyst guide" aria-current="page"') == 2

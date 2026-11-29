@@ -9,7 +9,7 @@ from fastapi import Depends, Form, Path, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from starlette.exceptions import HTTPException
 
-from . import audit, auth, flash as flashm, markdown, marks as marksm, published, scope as scopem, services, watches as watchesm
+from . import audit, auth, flash as flashm, markdown, marks as marksm, published, reasons, scope as scopem, services, watches as watchesm
 from .web import DOWNLOAD_CSP, Ctx, get_ctx, new_pre_token
 
 NEXT_RE = re.compile(r"^/(?!/)[A-Za-z0-9/_.\-?=&%]{0,300}$")
@@ -198,7 +198,7 @@ def register(app):
         q = request.query_params
         # host: one host name, from the Assets page's open-findings link; anything that is not a host name is ignored
         host = q.get("host") if published.is_hostname(q.get("host")) else None
-        if not any(k in q for k in ("band", "state", "domain", "class", "source", "marked", "sort", "page", "host")):
+        if not any(k in q for k in ("band", "state", "domain", "class", "source", "confidence", "marked", "sort", "page", "host")):
             return {"state": "open", "marked": "unmarked", "sort": "priority", "page": 1, "default": True, "host": None}
         try:
             page = max(1, min(int(q.get("page") or 1), 10000))
@@ -206,6 +206,7 @@ def register(app):
             page = 1
         return {"band": q.get("band") or None, "state": q.get("state") or None, "domain": (q.get("domain") or None),
                 "klass": q.get("class") or None, "source": q.get("source") or None, "marked": q.get("marked") or None,
+                "confidence": q.get("confidence") if q.get("confidence") in reasons.CONFIDENCES else None,
                 "sort": q.get("sort") or "priority", "page": page, "default": False, "host": host}
 
     @app.get("/findings", response_class=HTMLResponse, include_in_schema=False)
@@ -218,7 +219,7 @@ def register(app):
         d = services.finding(c, key, request.query_params.get("hist_page"))
         if not d:
             raise HTTPException(404, "No such finding in the current snapshot.")
-        return render(c, "finding.html", nav="findings", d=d, kinds=marksm.KINDS, f=flash(request))
+        return render(c, "finding.html", nav="findings", d=d, kinds=marksm.KINDS, f=flash(request), words=reasons.CONFIDENCE_WORDS)
 
     @app.post("/findings/{key}/mark", include_in_schema=False)
     def finding_mark(key: str = KEY, kind: str = Form(""), reason: str = Form(""), evidence_fp: str = Form(""),
@@ -444,6 +445,10 @@ def register(app):
     @app.get("/docs/analyst", response_class=HTMLResponse, include_in_schema=False)
     def analyst_doc(c: Ctx = Depends(get_ctx)):
         return doc_page(c, "analyst.md", "The analyst", "docs-analyst")
+
+    @app.get("/docs/likelihood-and-impact", response_class=HTMLResponse, include_in_schema=False)
+    def likelihood_doc(c: Ctx = Depends(get_ctx)):
+        return doc_page(c, "likelihood-and-impact.md", "Likelihood and impact", "docs-likelihood")
 
     # The two data flow diagram exports, served from the docs folder by fixed name (no path parameter). Shown through
     # <img> an SVG runs no script; opened directly, this policy still forbids script and allows only the file's own

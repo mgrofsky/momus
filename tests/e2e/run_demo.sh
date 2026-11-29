@@ -29,6 +29,7 @@ py_check(){ # runs check_demo.py in a no-network container over the published vo
   local out rc
   out=$(docker run --rm --network none --user 10001:10001 --entrypoint python3 \
     -v "${PROJECT}_published:/p:ro" -v "$ROOT/demo/canaries.json:/c/canaries.json:ro" -v "$ROOT/tests/e2e:/e2e:ro" \
+    -v "$ROOT/brain/app/reasons.py:/brain/reasons.py:ro" \
     -v "$WORK/logs:/logs:ro" -v "${PROJECT}_scan_data:/raw:ro" momus-scanner -I -B /e2e/check_demo.py "$@" --published /p --canaries /c/canaries.json 2>&1); rc=$?
   printf '%s\n' "$out"
   PASS=$((PASS + $(printf '%s\n' "$out" | grep -c '^PASS'))); FAIL=$((FAIL + $(printf '%s\n' "$out" | grep -c '^FAIL')))
