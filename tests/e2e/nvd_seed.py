@@ -19,7 +19,7 @@ db = dbm.connect(settings.db_path)
 try:
     store.store_answer(db, (store.VERSION, product, version),
                        {"cves": page["cves"], "total": page["total"], "skipped": page["skipped"], "incomplete": False},
-                       dbm.iso(), keep=store.limited(store.wanted(settings, db))[0])
+                       dbm.iso(), keep=store.kept_now(settings, db))
     row = store.lookup(db, store.VERSION, product, version)
     print(f"seeded {product} {version}: state {row['state']}, {row['stored']} CVE(s)")
 finally:

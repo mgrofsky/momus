@@ -302,7 +302,7 @@ def test_the_migration_from_schema_7(tmp_path):
     old = tmp_path / "mig7"
     old.mkdir()
     for f in os.listdir(real):
-        if f.endswith(".sql") and not f.startswith("0008"):
+        if f.endswith(".sql") and int(f[:4]) <= 7:
             shutil.copy(os.path.join(real, f), old / f)
     dbm.MIGRATIONS = str(old)
     try:
@@ -312,11 +312,11 @@ def test_the_migration_from_schema_7(tmp_path):
     conn = dbm.connect(path)
     conn.execute("INSERT INTO settings(key, value, updated_by, updated_at) VALUES('x', '1', 'a', 't')")
     conn.close()
-    assert dbm.migrate(path) == [8]
+    assert dbm.migrate(path) == [8, 9]
     conn = dbm.connect(path)
-    assert dbm.schema_version(conn) == 8 and conn.execute("SELECT value FROM settings WHERE key='x'").fetchone()[0] == "1"
+    assert dbm.schema_version(conn) == 9 and conn.execute("SELECT value FROM settings WHERE key='x'").fetchone()[0] == "1"
     with pytest.raises(sqlite3.IntegrityError):
-        conn.execute("INSERT INTO nvd_lookups(kind, product, ref, state, fetched_at) VALUES('version', 'evil', '1', 'answered', 't')")
+        conn.execute("INSERT INTO nvd_lookups(kind, product, ref, state, fetched_at) VALUES('version', 'Evil product', '1', 'answered', 't')")
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("INSERT INTO nvd_state(id, value) VALUES(2, '{}')")
     conn.close()
@@ -413,7 +413,7 @@ def test_no_transaction_is_open_during_the_request(s):
 # ---------------------------------------------------------------- consent
 def test_statement_text_and_hash(s):
     text = consent.statement(s)
-    for part in ("services.nvd.nist.gov", "operated by NIST", "a product name and a version number", "CVE ids",
+    for part in ("services.nvd.nist.gov", "operated by NIST", "a product name from a fixed list and a version number", "CVE ids",
                  "The version is the one value that comes from a scanned site", "No API key is used", "NVD learns that an install at this address"):
         assert part in text, part
     import hashlib

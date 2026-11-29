@@ -58,15 +58,63 @@ The brain needs outbound HTTPS to the configured provider (for Vertex AI, both `
 
 ## Sent to NVD by vulnerability lookups (the brain)
 
-Only when `MOMUS_NVD_LOOKUPS=1` (off by default; with it off the brain builds no client and makes no request) and an admin has confirmed, on the Settings page, the statement of what is sent and to whom. That confirmation is asked again whenever the statement changes: whether a key is used, the proxy, or the refresh interval. Withdrawing it on the same page stops the next request, also between the pages of one lookup. Full details: [version watch](version-watch.md#vulnerability-lookups-nvd).
+Only when `MOMUS_NVD_LOOKUPS=1` (off by default; with it off the brain builds no client and makes no request) and an admin has confirmed, on the Settings page, the statement of what is sent and to whom. That confirmation is asked again whenever the statement changes: what is sent and where it comes from, whether a key is used, the proxy, or the refresh interval. Withdrawing it on the same page stops the next request, also between the pages of one lookup. Full details: [version watch](version-watch.md#vulnerability-lookups-nvd).
 
 | What | To whom | When | How to turn it off |
 |---|---|---|---|
-| A product name and a version number: `GET /rest/json/cves/2.0?virtualMatchString=cpe:2.3:a:<vendor>:<product>:<version>&noRejected`, where the vendor and product come from a fixed table (PHP `php:php`, nginx `f5:nginx`, Apache HTTP Server `apache:http_server`, OpenSSL `openssl:openssl`) and the version is one the newest version-watch result reports, strictly parsed (digits and dots only, at most four parts; never a value that reads as a full four-part IPv4 address; OpenSSL below 3.0 is not looked up, because version watch does not read its release letters). Or CVE ids listed in your watch definitions: `?cveIds=CVE-...,CVE-...`. Plus a page number (`startIndex`) when an answer has more than one page. Headers: `User-Agent: momus`, `Accept-Encoding: identity`, and `apiKey` when a key is set; no cookie. The version is the one value that comes from a scanned site (version watch reads it from the host's response headers), so a scanned site chooses the digits NVD sees for it, and nothing else; short versions such as `10.1` pass even though they could also be read as short address forms. No host name, domain, or other text read from a target is sent. | The NVD API at `services.nvd.nist.gov`, operated by NIST (the U.S. National Institute of Standards and Technology); through the proxy `MOMUS_NVD_PROXY` when it is set (no proxy from the environment is ever used, and no redirect is followed) | From the scheduler, at most one lookup per 30-second tick: a version or CVE id that has no answer yet, or whose answer is older than `MOMUS_NVD_REFRESH_HOURS` (default 24); and when a person presses "Look up now" on a watch's page. Within NVD's limits: at most 5 requests in 30 seconds and 6 seconds apart without a key (50 and 1 second with one), and a growing pause after a failure (1 minute, doubling to 6 hours) | Unset `MOMUS_NVD_LOOKUPS`, or withdraw the confirmation on the Settings page. |
+| A product name and a version number: `GET /rest/json/cves/2.0?virtualMatchString=cpe:2.3:a:<vendor>:<product>:<version>&noRejected`, where the vendor and product are one of the fixed pairs of the product map (below; a product NVD files under two names is asked once for each, and the `\!` in `joomla\!` is sent as `%5C%21`) and the version is one the newest version-watch result reports, or one the scan last detected on each of your hosts: the fingerprint phase's record, in each host's newest run in the snapshot, of a component whose name is exactly a name in the map. The version is used exactly as recorded, or not at all: digits and dots only, at most four parts; never a value that reads as a full four-part IPv4 address; OpenSSL below 3.0 is not looked up, because its release letters are not read. One lookup per product and version, however many hosts run it. Or CVE ids listed in your watch definitions: `?cveIds=CVE-...,CVE-...`. Plus a page number (`startIndex`) when an answer has more than one page. Headers: `User-Agent: momus`, `Accept-Encoding: identity`, and `apiKey` when a key is set; no cookie. The version is the one value that comes from a scanned site (version watch reads it from the host's response headers; the fingerprint phase from banners, headers, and page content), so a scanned site chooses the digits NVD sees for it, and nothing else; short versions such as `10.1` pass even though they could also be read as short address forms. No host name, domain, address, component name as text, evidence, or other text read from a target is sent. | The NVD API at `services.nvd.nist.gov`, operated by NIST (the U.S. National Institute of Standards and Technology); through the proxy `MOMUS_NVD_PROXY` when it is set (no proxy from the environment is ever used, and no redirect is followed) | From the scheduler, at most one lookup per 30-second tick: a version or CVE id that has no answer yet, or whose answer is older than `MOMUS_NVD_REFRESH_HOURS` (default 24); and when a person presses "Look up now" on a watch's page. At most 500 lookups are kept: when more are wanted, the versions your version watches report go first, then the CVE ids in your watch definitions, then the detected versions by the number of hosts that report them (ties by product and version), and the rest wait. A host that reports more than 3 versions of one product adds none of them, and a host adds at most 12 product versions. Within NVD's limits: at most 5 requests in 30 seconds and 6 seconds apart without a key (50 and 1 second with one), and a growing pause after a failure (1 minute, doubling to 6 hours) | Unset `MOMUS_NVD_LOOKUPS`, or withdraw the confirmation on the Settings page. |
 
-**What NVD learns:** that an install at your address (or your proxy's) runs, or is interested in, those product versions and CVEs, at the times it asks. A network observer sees that the brain contacts `services.nvd.nist.gov` and how much is sent, not the content (TLS). With a key, NVD can link every request to the key's owner.
+**What NVD learns:** that an install at your address (or your proxy's) runs, or is interested in, those product versions and CVEs, at the times it asks. With components looked up, that is your detected software stack, version by version. A network observer sees that the brain contacts `services.nvd.nist.gov` and how much is sent, not the content (TLS). With a key, NVD can link every request to the key's owner.
 
 **What comes back** is untrusted input. The brain refuses a compressed answer, reads at most 8 MiB of it as it comes off the wire, and gives the whole request one 30-second deadline (connecting, headers, and body; only the system's name resolution cannot be cut short, see the threat model), validates every field before it is stored (ids, dates, scores, severities, and statuses against fixed patterns or lists; description and CISA text kept as plain text with caps), keeps the answer in its app database (at most 500 lookups and 20,000 CVE rows), and shows the values as NVD gives them, escaped. A description longer than 1,000 characters is cut and labeled shortened. This product uses the NVD API but is not endorsed or certified by the NVD.
+
+### Products vulnerability lookups look up
+
+The product map (`brain/app/nvd/products.py`). A component is looked up when its name is exactly one in the second column, as the scanner's fingerprint catalog spells it; any other component is shown as not looked up and is never sent. The third column is what a request names. The asset page shows each component's lookup state, and `brain/tests/test_nvd_stack_pages.py` keeps this table equal to the map.
+
+| Product | Component name | NVD vendor and product |
+|---|---|---|
+| PHP | `PHP` | `php:php` |
+| nginx | `nginx` | `f5:nginx` |
+| Apache HTTP Server | `Apache` | `apache:http_server` |
+| OpenSSL | `OpenSSL` | `openssl:openssl` |
+| OpenSSH | `OpenSSH` | `openbsd:openssh` |
+| Node.js | `Node.js` | `nodejs:node.js` |
+| WordPress | `WordPress` | `wordpress:wordpress` |
+| Drupal | `Drupal` | `drupal:drupal` |
+| Joomla | `Joomla` | `joomla:joomla\!` |
+| Microsoft IIS | `IIS` | `microsoft:internet_information_services`, `microsoft:internet_information_server` |
+| Express | `Express` | `openjsf:express` |
+| Next.js | `Next.js` | `vercel:next.js` |
+| Laravel | `Laravel` | `laravel:laravel`, `laravel:framework` |
+| Django | `Django` | `djangoproject:django` |
+| jQuery | `jQuery` | `jquery:jquery` |
+| jQuery UI | `jQuery UI` | `jqueryui:jquery_ui` |
+| Bootstrap | `Bootstrap` | `getbootstrap:bootstrap` |
+| Ruby on Rails | `Ruby on Rails` | `rubyonrails:rails`, `rubyonrails:ruby_on_rails` |
+| OpenResty | `OpenResty` | `openresty:openresty` |
+| lighttpd | `lighttpd` | `lighttpd:lighttpd` |
+| LiteSpeed | `LiteSpeed` | `litespeedtech:openlitespeed`, `litespeedtech:litespeed_web_server` |
+| Eclipse Jetty | `Jetty` | `eclipse:jetty` |
+| HAProxy | `HAProxy` | `haproxy:haproxy` |
+| MySQL | `MySQL` | `oracle:mysql` |
+| MariaDB | `MariaDB` | `mariadb:mariadb` |
+| PostgreSQL | `PostgreSQL` | `postgresql:postgresql` |
+| Redis | `Redis` | `redis:redis` |
+| Exim | `Exim` | `exim:exim` |
+| Postfix | `Postfix` | `postfix:postfix` |
+| Dovecot | `Dovecot` | `dovecot:dovecot` |
+| ProFTPD | `ProFTPD` | `proftpd:proftpd` |
+| vsftpd | `vsftpd` | `vsftpd_project:vsftpd` |
+| phpMyAdmin | `phpMyAdmin` | `phpmyadmin:phpmyadmin` |
+| Grafana | `Grafana` | `grafana:grafana` |
+| Jenkins | `Jenkins` | `jenkins:jenkins` |
+| GitLab | `GitLab` | `gitlab:gitlab` |
+| Magento | `Magento` | `magento:magento`, `adobe:magento` |
+| Moodle | `Moodle` | `moodle:moodle` |
+| Apache Struts | `Struts` | `apache:struts` |
+| Kibana | `Kibana` | `elastic:kibana` |
+| Elasticsearch | `Elasticsearch` | `elastic:elasticsearch` |
 
 ## Sent by the seeder (optional; off unless the `seed` profile is used)
 

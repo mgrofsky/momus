@@ -89,6 +89,9 @@
 <dt>proxy</dt><dd><code>{{ nvd.proxy or ("invalid: lookups stopped" if nvd.proxy_invalid else "none (direct)") }}</code></dd>
 <dt>refresh after (hours)</dt><dd><code>{{ nvd.refresh_hours }}</code></dd>
 <dt>state</dt><dd>{{ nvd.state.words }}</dd>
+<dt>products in the map</dt><dd><a href="/docs/data-flows#products-vulnerability-lookups-look-up">{{ nvd.products|n }}</a></dd>
+<dt>lookups cached</dt><dd><code>{{ nvd.lookups|n }}</code> of at most <code>{{ nvd.cap|n }}</code></dd>
+<dt>queued (Look up now)</dt><dd><code>{{ nvd.queued|n }}</code></dd>
 </dl>
 {% if nvd.problem %}
 <p class="rule">{{ nvd.problem }}</p>
@@ -98,7 +101,7 @@
 {% if nvd.consent_current %}
 <p class="note">Confirmed by {{ nvd.consent.by }} at <span class="nowrap">{{ nvd.consent.at|t }}</span>.</p>
 {% else %}
-{% if nvd.consent %}<p class="rule">The statement changed since the last confirmation ({{ nvd.consent.by }}, <span class="nowrap">{{ nvd.consent.at|t }}</span>): whether a key is used, the proxy, or the refresh interval. Confirm again before any request is made.</p>{% endif %}
+{% if nvd.consent %}<p class="rule">The statement changed since the last confirmation ({{ nvd.consent.by }}, <span class="nowrap">{{ nvd.consent.at|t }}</span>): what is sent and where it comes from, whether a key is used, the proxy, or the refresh interval. Confirm again before any request is made.</p>{% endif %}
 <form method="post" action="/settings/nvd/consent">
   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="statement_sha256" value="{{ nvd.statement_sha256 }}">
   <label class="check"><input type="checkbox" name="confirm" value="yes" required> I have read the statement above and agree that this is sent to NVD.</label>

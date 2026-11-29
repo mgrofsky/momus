@@ -13,11 +13,11 @@ import re
 import unicodedata
 
 from ..watches import CVE_RE
+from . import products
 
-# Momus product -> (NVD vendor, NVD product). nginx is f5:nginx at NVD (nginx:nginx returns nothing).
-CPE_PRODUCTS = {"php": ("php", "php"), "nginx": ("f5", "nginx"), "apache-httpd": ("apache", "http_server"),
-                "openssl": ("openssl", "openssl")}
-_BY_CPE = {v: k for k, v in CPE_PRODUCTS.items()}
+# Momus product -> its NVD (vendor, product) pairs, one or two, from the product map (app/nvd/products.py)
+CPE_PRODUCTS = products.PAIRS
+_BY_CPE = products.BY_PAIR
 
 # a version Momus may send: digits and dots only, at most four numeric parts, at most 20 characters. No trailing
 # letter: version watch never reads one (it reads OpenSSL 1.1.1t as 1.1.1), and OpenSSL below 3.0 is not looked up.
@@ -39,7 +39,7 @@ METRICS = (("cvssMetricV40", "4.0"), ("cvssMetricV31", "3.1"), ("cvssMetricV30",
 DESC_CAP = 1000
 KEV_NAME_CAP = 200
 KEV_ACTION_CAP = 500
-MAX_ENTRIES_PER_CVE = 50          # mapped-product match entries kept per CVE
+MAX_ENTRIES_PER_CVE = 50          # mapped-product match entries kept per CVE (the looked-up product's first)
 MAX_VULNS_PER_PAGE = 2000         # NVD's largest page; more in one answer is not read
 MAX_DESCRIPTIONS = 50
 MAX_METRICS = 20
@@ -123,13 +123,17 @@ def valid_version(v):
 
 def parse_cpe(criteria):
     """(part, vendor, product, version, update) from a cpe:2.3 string with exactly 13 plain fields, or None (an
-    escaped character, a quoted field, a missing or extra field)."""
-    if not isinstance(criteria, str) or len(criteria) > 600 or "\\" in criteria or "?" in criteria:
+    escaped character, a quoted field, a missing or extra field). The one escape read is the one a mapped pair's own
+    product field holds (joomla\\!), and only in that field of that pair."""
+    if not isinstance(criteria, str) or len(criteria) > 600 or "?" in criteria:
         return None
     parts = criteria.split(":")
     if len(parts) != 13 or parts[0] != "cpe" or parts[1] != "2.3" or parts[2] not in ("a", "o", "h"):
         return None
-    if not all(_CPE_FIELD.fullmatch(p) for p in parts[3:]):
+    escaped = parts[2] == "a" and (parts[3], parts[4]) in products.ESCAPED_PAIRS
+    if "\\" in criteria and not (escaped and criteria.count("\\") == parts[4].count("\\")):
+        return None
+    if not all(_CPE_FIELD.fullmatch(p) for i, p in enumerate(parts[3:], 3) if not (escaped and i == 4)):
         return None
     return parts[2], parts[3], parts[4], parts[5], parts[6]
 
@@ -138,7 +142,7 @@ def _names_product(criteria):
     """The mapped (vendor, product) a malformed criteria string still names (":vendor:product:"), or None."""
     if not isinstance(criteria, str):
         return None
-    for pair in CPE_PRODUCTS.values():
+    for pair in _BY_CPE:
         if f":{pair[0]}:{pair[1]}:" in criteria[:600]:
             return pair
     return None
@@ -206,8 +210,9 @@ def _severity(metrics):
     return None, None, None
 
 
-def clean_cve(cve):
-    """One vulnerabilities[].cve object -> the checked record, or None (skipped and counted by the caller)."""
+def clean_cve(cve, product=None):
+    """One vulnerabilities[].cve object -> the checked record, or None (skipped and counted by the caller). product: the
+    product id the lookup asked about; its entries are kept before other mapped products' entries."""
     if not isinstance(cve, dict):
         return None
     cid = cve.get("id")
@@ -229,7 +234,7 @@ def clean_cve(cve):
     kev_due = _pat(cve.get("cisaActionDue"), DATE_RE)
     kev_name, _ = text(cve.get("cisaVulnerabilityName"), KEV_NAME_CAP)
     kev_action, _ = text(cve.get("cisaRequiredAction"), KEV_ACTION_CAP)
-    entries, seen = [], 0
+    entries, keys, seen = [], set(), 0
     for cfg in _list(cve.get("configurations"), MAX_CONFIGS):
         for node in _list(_dict(cfg).get("nodes"), MAX_NODES):
             for m in _list(_dict(node).get("cpeMatch"), MAX_MATCHES):
@@ -237,15 +242,19 @@ def clean_cve(cve):
                 if seen > MAX_MATCHES:
                     break
                 e = clean_entry(m)
-                if e is not None and len(entries) < MAX_ENTRIES_PER_CVE and e not in entries:
+                k = tuple(sorted(e.items())) if e is not None else None
+                if k is not None and k not in keys:
+                    keys.add(k)
                     entries.append(e)
+    entries.sort(key=lambda e: 0 if product and e.get("p") == product else 1)        # stable: NVD's order otherwise
+    entries = entries[:MAX_ENTRIES_PER_CVE]
     return {"id": cid, "published": published, "last_modified": modified, "vuln_status": status,
             "description": desc, "description_shortened": short, "severity": sev, "score": score, "cvss_version": cvss,
             "kev_added": kev_added, "kev_due": kev_due if kev_added else None, "kev_name": kev_name if kev_added else None,
             "kev_action": kev_action if kev_added else None, "entries": entries}
 
 
-def clean_page(doc):
+def clean_page(doc, product=None):
     """One answer page -> {"total", "start", "per_page", "cves": [records], "skipped": n, "over": n}. BadShape when
     the envelope is not an NVD CVE API answer."""
     if not isinstance(doc, dict):
@@ -259,7 +268,7 @@ def clean_page(doc):
         raise BadShape("envelope")
     cves, skipped = [], 0
     for v in vulns[:MAX_VULNS_PER_PAGE]:
-        r = clean_cve(_dict(v).get("cve"))
+        r = clean_cve(_dict(v).get("cve"), product)
         if r is None:
             skipped += 1
         else:

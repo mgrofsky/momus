@@ -143,6 +143,9 @@ def asset(c, host, cert_page=1, tls_page=1):
     d = queries.asset(c.snap, host, cert_page, tls_page, readable=True)
     for r in (d or {}).get("findings") or []:
         readable(r)
+    if d:
+        from .nvd import views as nvd_views          # each component's vulnerability lookup state, in words
+        nvd_views.component_lookups(c.settings, c.db, d["components"])
     return d
 
 

@@ -1,8 +1,8 @@
 """The admin's confirmation of what vulnerability lookups send to NVD, copied from the analyst's design
 (app/analyst/consent.py). No request is made until a signed-in person has confirmed the plain statement below on the
 Settings page. The confirmation stores the SHA-256 of the statement's exact text and counts only while that equals
-the hash of the statement as it reads now: a change to what it says (whether a key is used, the proxy, the refresh
-interval) asks again. Each confirmation (nvd-consent) and each withdrawal (nvd-withdraw) is one audit entry."""
+the hash of the statement as it reads now: a change to what it says (what is sent and where it comes from, whether a
+key is used, the proxy, the refresh interval) asks again. Each confirmation (nvd-consent) and each withdrawal (nvd-withdraw) is one audit entry."""
 import hashlib
 import json
 
@@ -20,16 +20,18 @@ def statement(settings):
     key = ("Your NVD API key is sent with each request, only as its credential (the apiKey header)." if s.nvd_key
            else "No API key is used.")
     return ("Vulnerability lookups send requests to the National Vulnerability Database (NVD) API at "
-            f"services.nvd.nist.gov, operated by NIST{via}. A request holds only a product name and a version number "
-            "(for example php 8.1.10), or CVE ids listed in your watch definitions. The version is the one value that "
-            "comes from a scanned site: the version the newest version-watch result read from a host's response "
-            "headers. It is sent only when it is digits and dots in a strict form, and never when it reads as a full "
-            "four-part IPv4 address, so a scanned site chooses the digits NVD sees, and nothing else. No host name, "
-            "domain, or other text read from a target is sent. "
-            f"{key} NVD learns that an install at this address runs, or is interested in, those product versions. "
+            f"services.nvd.nist.gov, operated by NIST{via}. A request holds only a product name from a fixed list and a "
+            "version number (for example php 8.1.10), or CVE ids listed in your watch definitions. The versions come from "
+            "two places: the newest version-watch results (the version a host's response headers name), and the "
+            "software versions the scan last detected on each of your hosts, for each product in the fixed list. The "
+            "version is the one value that comes from a scanned site. It is sent only when it is digits and dots in a "
+            "strict form, and never when it reads as a full four-part IPv4 address, so a scanned site chooses the digits NVD "
+            "sees, and nothing else. No host name, domain, address, or other text read from a target is sent. "
+            f"{key} NVD learns that an install at this address runs, or is interested in, those product versions: that "
+            "is your detected software stack, version by version. "
             f"Each answer is kept and asked again after {s.nvd_refresh_hours} hours, within NVD's rate limits. Nothing "
-            "is sent until you confirm, and you are asked again whenever this statement changes: whether a key is used, "
-            "the proxy, or the refresh interval.")
+            "is sent until you confirm, and you are asked again whenever this statement changes: what is sent and where "
+            "it comes from, whether a key is used, the proxy, or the refresh interval.")
 
 
 def statement_sha(settings):

@@ -74,7 +74,7 @@ def test_any_other_destination_is_refused_and_nothing_is_sent(url):
 
 def test_the_query_builders_take_no_free_text_parameter():
     import inspect
-    assert list(inspect.signature(C.version_query).parameters) == ["product", "version", "start"]
+    assert list(inspect.signature(C.version_query).parameters) == ["product", "version", "start", "pair"]   # pair: a whole number
     assert list(inspect.signature(C.cve_query).parameters) == ["cve_ids", "start"]
 
 

@@ -17,7 +17,8 @@ KEY = Path(..., pattern=r"^[0-9a-f]{8,64}$")
 HOST = Path(..., pattern=r"^[a-z0-9_.-]{1,253}$")
 RUN = Path(..., pattern=r"^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$")
 WATCH = Path(..., pattern=r"^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$")
-NVD_VERSION = Path(..., pattern=r"^[0-9][0-9.]{0,18}[0-9a-z]$")     # then app/nvd/parse.VERSION_RE (fullmatch)
+NVD_VERSION = Path(..., pattern=r"^[0-9.]{1,20}$")                # then app/nvd/parse.valid_version decides
+NVD_PRODUCT = Path(..., pattern=r"^[a-z0-9-]{1,32}$")             # then app/nvd/products.is_product
 
 
 def _html(c: Ctx, name, nav=None, **kw):
@@ -355,11 +356,24 @@ def register(app):
         if v is None:
             raise HTTPException(404, "No host in this watch's result reports that version.")
         from .nvd import store as nvd_store
-        kept, _ = nvd_store.limited(nvd_store.wanted(c.settings, c.db))
+        kept = nvd_store.kept_now(c.settings, c.db)
         info = nvd_views.version_info(c.settings, c.db, d["nvd"]["product"], version, d["nvd"]["state"] in ("on", "failed"),
                                       kept=kept)
         hosts = [h for h in d["result"]["hosts"] if h.get("version") == version]
         return render(c, "version_watch_nvd.html", nav="version-watch", d=d, v=info, hosts=hosts)
+
+    @app.get("/lookups/{product}/{version}", response_class=HTMLResponse, include_in_schema=False)
+    def lookup_version(product: str = NVD_PRODUCT, version: str = NVD_VERSION, c: Ctx = Depends(get_ctx)):
+        """One mapped product version's candidate CVEs from the lookup cache (read-only), for the asset page."""
+        from .nvd import consent as nvd_consent, parse as nvd_parse, products as nvd_products, store as nvd_store, views as nvd_views
+        if not nvd_products.is_product(product) or not nvd_parse.valid_version(version) or nvd_store.gate(c.settings, c.db) == "off":
+            raise HTTPException(404, "No lookup data for that product version.")
+        g = nvd_store.global_state(c.settings, c.db)
+        info = nvd_views.version_info(c.settings, c.db, product, version, g["state"] in ("on", "failed"),
+                                      kept=nvd_store.kept_now(c.settings, c.db))
+        return render(c, "nvd_version.html", nav="assets", v=info, pname=nvd_products.NAMES[product],
+                      hosts=[{"name": h, "link": published.is_hostname(h)} for h in nvd_views.hosts_running(c.settings, product, version)],
+                      notice=nvd_consent.NOTICE)
 
     @app.post("/version-watch/{watch_id}/nvd-refresh", include_in_schema=False)
     def version_watch_nvd_refresh(watch_id: str = WATCH, c: Ctx = Depends(get_ctx)):

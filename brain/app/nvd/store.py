@@ -1,8 +1,17 @@
 """The lookup cache, the gate, and the scheduler's step.
 
 What is looked up: every distinct (product, version) in the newest published result of each version watch, where the
-scanner reported a version that passes parse.VERSION_RE (the product is the one the result names); and the CVE ids
-listed in each watch definition (for floor suggestions). Nothing else.
+scanner reported a version that passes parse.VERSION_RE (the product is the one the result names); every distinct
+(product, version) among the components the newest verified snapshot records for each host's newest run, where the
+component's name is exactly one in the product map (app/nvd/products.py) and its version, used exactly as stored,
+passes the same strict form; and the CVE ids listed in each watch definition (for floor suggestions). Nothing else.
+One lookup per (product, version), however many hosts run it and whichever source wants it; a product with two NVD
+pairs makes one request per pair within that lookup.
+
+What one scanned host can add: a host that reports more than MAX_HOST_VERSIONS (3) distinct versions of one product
+adds none of them, and a host adds at most MAX_HOST_PAIRS (12) pairs (by product id, then version). Within the cap of
+MAX_LOOKUPS (500) the version-watch versions come first, then the watch definitions' CVE ids, then component pairs by
+the number of hosts that add them, then product id and version.
 
 The gate (gate()) is the only way to a client: lookups on (MOMUS_NVD_LOOKUPS=1), the proxy setting valid, and the
 confirmation current for the statement as it reads now. open_client() calls it before it builds the HTTP client.
@@ -12,12 +21,13 @@ during the HTTP call: the limiter slot is claimed in one short transaction befor
 stored in another afterwards. Any failure is caught and recorded with a fixed reason; nothing raises out of step()."""
 import datetime as dt
 import json
+import sqlite3
 import threading
 import time
 
-from .. import audit, db as dbm, published, watches as watchesm
+from .. import audit, db as dbm, published, snapshot, watches as watchesm
 from ..db import iso
-from . import client as clientm, consent, limiter, parse
+from . import client as clientm, consent, limiter, parse, products
 
 MAX_LOOKUPS = 500
 MAX_CVES = 20000
@@ -95,17 +105,98 @@ def claim(db, keyed, clock, settings=None):
 
 
 # ---------------------------------------------------------------- what is looked up
-def wanted(settings, db):
-    """{(kind, product, ref)} for the current watches and their newest published results."""
-    out = set()
+MAX_SNAPSHOT_ROWS = 200000        # rows read from the snapshot per query when building what is wanted
+MAX_HOST_VERSIONS = 3             # a host reporting more distinct versions of one product adds none of them
+MAX_HOST_PAIRS = 12               # pairs one host adds at most (by product id, then version)
+HOST_VERSIONS, HOST_CAP = "host-versions", "host-cap"
+
+
+def host_pairs(pairs):
+    """One host's strict (product, version) pairs -> (the pairs it adds, {pair: why not}) under the per-host limits."""
+    by_product = {}
+    for pid, version in pairs:
+        by_product.setdefault(pid, set()).add(version)
+    why, ok = {}, []
+    for pid, versions in by_product.items():
+        if len(versions) > MAX_HOST_VERSIONS:
+            why.update({(pid, v): HOST_VERSIONS for v in versions})
+        else:
+            ok += [(pid, v) for v in versions]
+    ok.sort(key=lambda pv: (pv[0], parse.version_key(pv[1]) or ((0,), ""), pv[1]))
+    why.update({pv: HOST_CAP for pv in ok[MAX_HOST_PAIRS:]})
+    return set(ok[:MAX_HOST_PAIRS]), why
+
+
+def component_hosts(settings):
+    """{(VERSION, product, version): {host names}} from the newest verified snapshot: for each host, the components of
+    its newest run whose name is exactly a mapped component name and whose version passes the strict form as stored
+    (and is not skipped), within the per-host limits (host_pairs). {} when there is no verified snapshot or it cannot
+    be read in time."""
+    st = snapshot.current(settings.published_dir, settings.snapshot_cache, settings.snapshot_max_mb * snapshot.MIB)
+    if not st.ok:
+        return {}
+    per_host = {}
+    try:
+        c = snapshot.connect(st, settings.snapshot_query_seconds)
+    except (sqlite3.Error, OSError):
+        return {}
+    try:
+        newest = {}
+        for r in c.execute("SELECT a.hostname AS h, a.run_id AS run, r.seq AS seq FROM asset_observations a "
+                           "JOIN runs r ON r.run_id=a.run_id LIMIT ?", (MAX_SNAPSHOT_ROWS,)):
+            seq = r["seq"] if isinstance(r["seq"], int) and not isinstance(r["seq"], bool) else -1
+            if isinstance(r["h"], str) and isinstance(r["run"], str) and (r["h"] not in newest or seq > newest[r["h"]][0]):
+                newest[r["h"]] = (seq, r["run"])
+        names = sorted(products.BY_COMPONENT)
+        marks = ",".join("?" * len(names))
+        for r in c.execute(f"SELECT run_id, hostname, name, version FROM asset_components WHERE name IN ({marks}) LIMIT ?",  # nosec B608 -- marks is only "?" placeholders; every value is a bound parameter
+                           (*names, MAX_SNAPSHOT_ROWS)):
+            h, name, version = r["hostname"], r["name"], r["version"]
+            pid = products.product_of(name)                 # exact equality on a str, checked again here
+            if pid is None or not isinstance(h, str) or newest.get(h, (None, None))[1] != r["run_id"]:
+                continue
+            if not parse.valid_version(version) or skipped_version(pid, version):
+                continue
+            per_host.setdefault(h, set()).add((pid, version))
+    except (snapshot.Timeout, sqlite3.Error):
+        return {}
+    finally:
+        c.close()
+    out = {}
+    for h, pairs in per_host.items():
+        for pid, version in host_pairs(pairs)[0]:
+            out.setdefault((VERSION, pid, version), set()).add(h)
+    return out
+
+
+class Wanted(dict):
+    """{(kind, product, ref): number of hosts}, with .watch: the version keys a version-watch result wants."""
+    watch = frozenset()
+
+
+def wanted_hosts(settings, db):
+    """{(kind, product, ref): number of hosts} for the current watches, their newest published results, and the newest
+    snapshot's components. A version seen by both sources is one entry; its hosts are counted once."""
+    hosts, watch = {}, set()
     for w in watchesm.all_watches(db):
         for c in w["cves"]:
             if isinstance(c, str) and watchesm.CVE_RE.fullmatch(c):
-                out.add((CVE, "", c))
+                hosts.setdefault((CVE, "", c), set())
         res = published.watch_result(settings.published_dir, w["id"])["result"]
         if res:
-            out |= result_versions(res)
+            for k, hs in result_version_hosts(res).items():
+                hosts.setdefault(k, set()).update(hs)
+                watch.add(k)
+    for k, hs in component_hosts(settings).items():
+        hosts.setdefault(k, set()).update(hs)
+    out = Wanted({k: len(v) for k, v in hosts.items()})
+    out.watch = frozenset(watch)
     return out
+
+
+def wanted(settings, db):
+    """{(kind, product, ref)}: every lookup wanted now (see wanted_hosts)."""
+    return set(wanted_hosts(settings, db))
 
 
 OPENSSL_MIN_MAJOR = watchesm.MIN_FLOOR_MAJOR["openssl"]      # 3: version watch reads OpenSSL 1.1.1t as 1.1.1
@@ -120,23 +211,50 @@ def skipped_version(product, version):
     return None
 
 
-def result_versions(res):
+def result_version_hosts(res):
+    """{(VERSION, product, version): {host names}} from one version-watch result."""
     product = (res.get("watch") or {}).get("product")
     if product not in parse.CPE_PRODUCTS:
-        return set()
-    return {(VERSION, product, h["version"]) for h in res.get("hosts") or []
-            if parse.valid_version(h.get("version")) and not skipped_version(product, h["version"])}
+        return {}
+    out = {}
+    for h in res.get("hosts") or []:
+        if parse.valid_version(h.get("version")) and not skipped_version(product, h["version"]):
+            out.setdefault((VERSION, product, h["version"]), set()).add(h.get("hostname"))
+    return out
 
 
-def _rank(k):
-    return (0 if k[0] == VERSION else 1, k[1], parse.version_key(k[2]) if k[0] == VERSION else ((0,), ""), k[2])
+def result_versions(res):
+    return set(result_version_hosts(res))
+
+
+def group(k, watch):
+    """0: a version a version-watch result wants; 1: a CVE id from a watch definition; 2: a component pair."""
+    return 1 if k[0] == CVE else (0 if k in watch else 2)
+
+
+def _rank(k, counts, watch):
+    return (group(k, watch), -counts.get(k, 0), k[1], parse.version_key(k[2]) if k[0] == VERSION else ((0,), ""), k[2])
+
+
+def ranked(want):
+    """The wanted lookups in their fixed order: the version-watch versions, then the watch definitions' CVE ids (both
+    the operator's own), then component pairs by the number of hosts that add them, ties by product id and version.
+    `want` is wanted_hosts(); a plain set counts every version as a watch version and every host count as 0."""
+    counts = want if isinstance(want, dict) else {}
+    watch = want.watch if isinstance(want, Wanted) else {k for k in want if k[0] == VERSION}
+    return sorted(want, key=lambda k: _rank(k, counts, watch))
 
 
 def limited(want):
-    """(the stable first MAX_LOOKUPS wanted lookups, how many more are wanted): versions first, then CVE ids, each in
-    a fixed order, so the same ones are looked up every time and nothing churns."""
-    ordered = sorted(want, key=_rank)
+    """(the stable first MAX_LOOKUPS wanted lookups, how many more are wanted), in ranked() order, so the same ones are
+    looked up every time and nothing churns."""
+    ordered = ranked(want)
     return set(ordered[:MAX_LOOKUPS]), max(len(ordered) - MAX_LOOKUPS, 0)
+
+
+def kept_now(settings, db):
+    """limited(wanted_hosts(...))[0]: the lookups within the cap now."""
+    return limited(wanted_hosts(settings, db))[0]
 
 
 def watch_wanted(settings, db, wid):
@@ -157,6 +275,8 @@ def queue_watch(settings, db, wid):
 
     def go():
         for kind, product, ref in sorted(items):
+            if not ((kind == CVE and product == "") or (kind == VERSION and products.is_product(product))):
+                continue
             db.execute("INSERT INTO nvd_queue(kind, product, ref, wanted_at) VALUES(?,?,?,?) "
                        "ON CONFLICT(kind, product, ref) DO UPDATE SET wanted_at=excluded.wanted_at", (kind, product, ref, t))
         return len(items)
@@ -171,9 +291,12 @@ def next_due(settings, db, now):
     """The next lookup to make: ("version", product, version) or ("cve", [ids]); None when nothing is due. Asked for
     ("Look up now") first, then never asked, versions before CVE ids, then the oldest answer older than the refresh
     interval."""
-    want, _ = limited(wanted(settings, db))
+    wh = wanted_hosts(settings, db)
+    order_all = ranked(wh)
+    want = set(order_all[:MAX_LOOKUPS])
     if not want:
         return None
+    pos = {k: i for i, k in enumerate(order_all)}
     have = rows(db)
     queued = {(r["kind"], r["product"], r["ref"]) for r in db.execute("SELECT kind, product, ref FROM nvd_queue")} & want
     stale_before = iso(now - dt.timedelta(hours=settings.nvd_refresh_hours))
@@ -185,7 +308,7 @@ def next_due(settings, db, now):
 
     def order(k):
         r = have.get(k)
-        return (0 if k in queued else 1, 0 if r is None else 1, 0 if k[0] == VERSION else 1, r["fetched_at"] if r else "", k)
+        return (0 if k in queued else 1, 0 if r is None else 1, group(k, wh.watch), r["fetched_at"] if r else "", pos[k])
 
     due_items = sorted((k for k in want if due(k)), key=order)
     if not due_items:
@@ -203,41 +326,51 @@ MAX_TOTAL = 1_000_000            # a totalResults above this is not believed (NV
 
 def fetch_all(db, http, target, key, keyed, clock, sleep, settings=None):
     """Every page of one lookup -> {"cves", "total", "skipped", "incomplete"}; client.Failed on a failed request,
-    NotAllowed when the gate closes between two requests."""
-    cves, skipped, start, total, incomplete = {}, 0, 0, 0, False
-    for page in range(MAX_PAGES + 1):
-        if page == MAX_PAGES:
-            incomplete = True
-            break
-        url = (clientm.version_query(target[1], target[2], start) if target[0] == VERSION else clientm.cve_query(target[1], start))
-        waited = 0.0
-        while True:
-            w = claim(db, keyed, clock, settings)
-            if w <= 0:
+    NotAllowed when the gate closes between two requests. A product with two NVD pairs is asked once per pair, each
+    with its own pages (at most MAX_PAGES each); a failure of either fails the lookup, and total counts each CVE once
+    (the distinct CVEs stored plus those that failed validation); with one pair it is what NVD reported."""
+    cves, skipped, total, incomplete, first = {}, 0, 0, False, True
+    pairs = len(products.PAIRS.get(target[1], ((),))) if target[0] == VERSION else 1
+    for pair in range(pairs):
+        start, pair_total = 0, 0
+        for page in range(MAX_PAGES + 1):
+            if page == MAX_PAGES:
+                incomplete = True
                 break
-            if page == 0 or waited + w > PAGE_WAIT_MAX:
-                raise clientm.Failed("rate-wait")
-            sleep(w)
-            waited += w
-        doc = clientm.fetch(http, url, key)
-        try:
-            p = parse.clean_page(doc)
-        except parse.BadShape:
-            raise clientm.Failed("bad-shape", 200) from None
-        # the paging numbers are checked before the next page is computed: start index as asked, page size 0 to
-        # 2,000 (0 only for an empty answer), total 0 to MAX_TOTAL
-        if (p["start"] != start or not 0 <= p["per_page"] <= parse.MAX_VULNS_PER_PAGE or not 0 <= p["total"] <= MAX_TOTAL
-                or (p["per_page"] == 0 and p["total"] > start)):
-            raise clientm.Failed("bad-paging", 200)
-        total = p["total"]
-        skipped += p["skipped"]
-        incomplete = incomplete or p["over"] > 0
-        for c in p["cves"]:
-            cves[c["id"]] = c
-        start += p["per_page"]
-        if p["per_page"] == 0 or start >= total:
-            break
-    return {"cves": list(cves.values()), "total": total, "skipped": skipped, "incomplete": incomplete}
+            url = (clientm.version_query(target[1], target[2], start, pair) if target[0] == VERSION
+                   else clientm.cve_query(target[1], start))
+            waited = 0.0
+            while True:
+                w = claim(db, keyed, clock, settings)
+                if w <= 0:
+                    break
+                if first or waited + w > PAGE_WAIT_MAX:
+                    raise clientm.Failed("rate-wait")
+                sleep(w)
+                waited += w
+            first = False
+            doc = clientm.fetch(http, url, key)
+            try:
+                p = parse.clean_page(doc, target[1] if target[0] == VERSION else None)
+            except parse.BadShape:
+                raise clientm.Failed("bad-shape", 200) from None
+            # the paging numbers are checked before the next page is computed: start index as asked, page size 0 to
+            # 2,000 (0 only for an empty answer), total 0 to MAX_TOTAL
+            if (p["start"] != start or not 0 <= p["per_page"] <= parse.MAX_VULNS_PER_PAGE or not 0 <= p["total"] <= MAX_TOTAL
+                    or (p["per_page"] == 0 and p["total"] > start)):
+                raise clientm.Failed("bad-paging", 200)
+            pair_total = p["total"]
+            skipped += p["skipped"]
+            incomplete = incomplete or p["over"] > 0
+            for c in p["cves"]:
+                cves[c["id"]] = c
+            start += p["per_page"]
+            if p["per_page"] == 0 or start >= pair_total:
+                break
+        total += pair_total
+    if pairs > 1:
+        total = len(cves) + skipped
+    return {"cves": list(cves.values()), "total": min(total, MAX_TOTAL), "skipped": skipped, "incomplete": incomplete}
 
 
 def _put_cve(db, c, t):
@@ -254,7 +387,10 @@ def _put_cve(db, c, t):
 
 
 def _put_lookup(db, kind, product, ref, state, reason, t, answer=None):
-    """Upsert one lookup row; with an answer, replace its CVE links. Returns the row id."""
+    """Upsert one lookup row; with an answer, replace its CVE links. Returns the row id. The product is checked
+    against the product map here (the table's CHECK holds only its form)."""
+    if not ((kind == CVE and product == "") or (kind == VERSION and products.is_product(product))):
+        raise ValueError("not a product in the product map")
     db.execute("INSERT INTO nvd_lookups(kind, product, ref, state, reason, fetched_at, answered_at, total, stored, skipped) "
                "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(kind, product, ref) DO UPDATE SET state=excluded.state, reason=excluded.reason, "
                "fetched_at=excluded.fetched_at, answered_at=COALESCE(excluded.answered_at, nvd_lookups.answered_at), "
@@ -370,7 +506,7 @@ def step(settings, now=None, clock=time.time, sleep=time.sleep, transport=None):
                     http.close()
                 except Exception:  # nosec B110 -- best-effort close of the HTTP client after the tick; failures are recorded by the lookup itself
                     pass
-        store_answer(db, target, res, t, keep=limited(wanted(settings, db))[0])
+        store_answer(db, target, res, t, keep=kept_now(settings, db))
         _after(db, True, clock)
         return "incomplete" if res["incomplete"] else "answered"
     finally:
