@@ -58,6 +58,16 @@ def test_the_proxy_setting_is_validated_and_an_invalid_value_stops_the_analyst()
 
 # ---------------------------------------------------------------- the statements of anthropic, openai, gemini and bedrock
 GOLDEN = {   # SHA-256 of each statement for _golden_settings(); "all" = metadata-only, automatic brief, proxy
+    ("anthropic", "plain"): "cf2de664cef7a30a79567659d1a3b2e137e13d4499682666483fd86c2bbe0e6b",
+    ("anthropic", "all"): "47854fc66093f989e4129eb53db7f53d6cd5257131a0d192bd4542c72890349c",
+    ("openai", "plain"): "002edc0cdaa21228b4f9542a8f7b28b2d691b296810a451e05e396eb71ad4fe0",
+    ("openai", "all"): "d775d5b68a3b74ee9e8b087606e96aa12569c1868fc8fb28deda877103434f6b",
+    ("gemini", "plain"): "c79190fa2d7998185bac6a6b45f70867892a6d27b32f114471c8cfd0ed402a45",
+    ("gemini", "all"): "02a1d13318d38d69a329108f97633b343e292cb208836189d3b48dceff77ae90",
+    ("bedrock", "plain"): "d1f68320291ea6abea8eb9f90bb5bc335d83dd85a0597d638a073a7c2fe88453",
+    ("bedrock", "all"): "cf44b61778b9bd71973e17810a046517db06554a039f6d4064002a1ede332c5e",
+}
+BEFORE_STACK_TOOLS = {   # the same statements before they named what the stack tools send
     ("anthropic", "plain"): "d0c74cb525ab7e65a10035b973d6400f9243c2596a25f1f1454ace201fea7d42",
     ("anthropic", "all"): "f9e629ecf0cd3425f0bad31f76895cdcbc30203483188b35b6d6c021af9c26c1",
     ("openai", "plain"): "7e3068c146edeef0852bfb105d2109a75003842198ce4f65207c930689d4dfc9",
@@ -131,3 +141,22 @@ def test_a_change_of_vertex_project_or_region_asks_again(tmp_path, capsys):
     for change in (dict(analyst_project="other-project"), dict(analyst_region="us-central1"), dict(analyst_region="global"),
                    dict(analyst_model="gemini-other")):
         assert not consent.current(db, dataclasses.replace(VERTEX, **change)), change
+
+
+def test_a_confirmation_of_a_statement_from_before_the_stack_tools_no_longer_counts(tmp_path, capsys):
+    import json
+    s = lab_settings(tmp_path)
+    from app.web import create_app
+    create_app(s, start_background=False)
+    db = app_db(s)
+    for (provider, variant), sha in BEFORE_STACK_TOOLS.items():
+        ps = _golden_settings(provider, variant)
+        assert consent.statement_sha(ps) != sha
+        assert consent.statement_sha(ps) == GOLDEN[(provider, variant)]
+        old = {**consent.basis(ps), "statement_sha256": sha}
+        db.execute("INSERT INTO settings(key, value, updated_by, updated_at) VALUES('analyst_consent', ?, 'admin', '2030-01-01T00:00:00Z') "
+                   "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(old, sort_keys=True),))
+        assert not consent.current(db, ps), (provider, variant)
+        new = {**consent.basis(ps), "statement_sha256": GOLDEN[(provider, variant)]}
+        db.execute("UPDATE settings SET value=? WHERE key='analyst_consent'", (json.dumps(new, sort_keys=True),))
+        assert consent.current(db, ps), (provider, variant)

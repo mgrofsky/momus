@@ -9,6 +9,7 @@ import re
 import fixtures
 from analyst_helpers import KEYS, edit_snapshot, final, mock, run, tool
 from app import published, queries, snapshot
+from app.nvd import products
 from app.analyst import tools as toolsm
 from test_analyst_proposals import admin, app, settings  # noqa: F401  (fixtures)
 
@@ -32,13 +33,21 @@ for v in (queries.BANDS, queries.STATES, queries.SOURCES, queries.SORTS, toolsm.
            "inventory", "full", "recheck", "tcp", "udp", "open", "A", "AAAA", "CNAME", "MX", "NS", "TXT", "CAA", "SOA", "PTR", "SRV",
            "too large; ask for fewer rows", "unrecognized reason")):
     VOCAB.update(x for x in v if isinstance(x, str))
+# the stack tools' fixed words (statuses, lookup states, severities, check words, reason codes, the product map): they
+# count only when walking candidate_cves and stack_summary, never the other tools
+STACK_VOCAB = set(VOCAB)
+for v in (toolsm.CAND_STATUS, toolsm.LOOKUPS, toolsm.LOOKUP_STATES, toolsm.SEVERITY_ORDER, toolsm.TEMPLATE_STATES,
+          toolsm.CHECK_STATES, toolsm.REASON_CODES, ("new", "seen", "possible", "list", "nvd", "low", "normal", "high", "critical"),
+          tuple(products.NAMES), tuple(products.NAMES.values())):
+    STACK_VOCAB.update(x for x in v if isinstance(x, str))
+STACK_TOOLS = ("candidate_cves", "stack_summary")
 PATTERNS = [toolsm.FINDING_KEY_RE, published.HOSTNAME_RE, published.ID_RE, toolsm.CHECK_ID_RE, toolsm.CVE_RE, toolsm.VERSION_RE,
             toolsm.DATE_RE, toolsm.SECRET_TYPE_RE, toolsm.CATEGORY_RE, published.VW_WATCH_ID_RE,
             published.VW_READ_FROM_RE] + list(toolsm.VW_REASON_RES)        # version-watch read_from and reason: fixed shapes
 
 
-def strict(v):
-    if v in VOCAB or any(p.fullmatch(v) for p in PATTERNS):
+def strict(v, vocab=None):
+    if v in (VOCAB if vocab is None else vocab) or any(p.fullmatch(v) for p in PATTERNS):
         return True
     try:
         ipaddress.ip_network(v, strict=False)
@@ -62,7 +71,7 @@ def strings(v, path="data"):
 def test_every_string_in_every_data_part_is_a_strict_value(settings, app, admin):
     fixtures.build_published(settings.published_dir, hostile=True)          # the hostile fixture: text everywhere
     st = snapshot.current(settings.published_dir, settings.snapshot_cache)
-    ctx = toolsm.Ctx(st, toolsm.app_db_readonly(settings.db_path), settings.published_dir, False)
+    ctx = toolsm.Ctx(st, toolsm.app_db_readonly(settings.db_path), settings.published_dir, False, settings=settings, requester="admin")
     c = ctx.snap()
     known = queries.known_ids(c)
     c.close()
@@ -71,6 +80,7 @@ def test_every_string_in_every_data_part_is_a_strict_value(settings, app, admin)
              ("version_watch_status", {}), ("version_watch_status", {"watch_id": "php-cgi"})]
     calls += [("get_finding", {"finding_key": k}) for k in sorted(known["finding"])]
     calls += [("get_asset", {"hostname": h}) for h in sorted(known["host"])]
+    calls += [("candidate_cves", {"hostname": h}) for h in sorted(known["host"])] + [("stack_summary", {})]
     calls += [("run_summary", {"run_id": r}) for r in sorted(known["run"])]
     runs = sorted(known["run"])
     calls += [("diff_runs", {"run_a": runs[0], "run_b": runs[-1]})]
@@ -80,7 +90,7 @@ def test_every_string_in_every_data_part_is_a_strict_value(settings, app, admin)
         res = toolsm.call(ctx, name, args)
         for path, v in strings(res["data"]):
             seen += 1
-            if not strict(v):
+            if not strict(v, STACK_VOCAB if name in STACK_TOOLS else VOCAB):
                 bad.append((name, path, v[:80]))
     assert seen > 200
     assert bad == []

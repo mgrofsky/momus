@@ -20,13 +20,15 @@ Rules:
 5. Refer to findings, hosts and runs only by identifiers that a tool returned. Never invent one.
 6. Do not state counts as facts. The application computes and shows every count itself; describe changes in words.
 7. Write plain text only: no markdown, no links, no HTML, no images.
-8. Every answer is exactly one JSON object as the schema describes: either one tool call, or your final answer."""
+8. Every answer is exactly one JSON object as the schema describes: either one tool call, or your final answer.
+9. A candidate CVE (from candidate_cves or stack_summary) is a version match: the version the scan read is in a range a CVE record lists. It is not a finding and may not be present. Use stack_summary to see which detected software has known exploited or severe candidates, and candidate_cves for one host's list. Call a candidate possible, and propose nothing about it."""
 
 BRIEF_TASK = """Write the run brief for the latest scan snapshot.
 - top: the three items that most need attention, each with a short title, the reason, and references to the findings, hosts or runs it is about.
 - change_commentary: what changed since the previous run, in words (no counts).
 - remediation: fixes grouped by their common cause, each with references.
 - proposals: marks or notes you are confident about (it is fine to have none).
+Read stack_summary once; when a host you name in top runs software with known exploited candidate CVEs, read its candidate_cves and mention them as possible, not as findings.
 The latest scored run is {run_id}; the run before it is {previous_run_id}. Use the tools to read what you need, then give the final answer."""
 
 CHAT_TASK = """A person using the application asked the question below. Answer it using the tools. Give references to the findings, hosts or runs your answer relies on. You may add proposals if the evidence clearly supports them.

@@ -16,11 +16,14 @@ The registry (TOOLS) is the complete list; test_analyst_tools enumerates it."""
 import json
 import re
 import sqlite3
+import types
 import urllib.parse
 
-from .. import marks as marksm, published, queries, snapshot, watches as watchesm
+from .. import candidates as candidatesm, checks as checksm, importance as importancem, marks as marksm, published, queries, \
+    reasons as reasonsm, snapshot, watches as watchesm
 from ..llm import redaction
 from ..llm.schema import validate
+from ..nvd import parse as nvdparse, products as productsm, store as nvdstore
 
 FINDING_KEY_RE = re.compile(r"[0-9a-f]{8,64}")
 CHECK_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,99}")
@@ -63,11 +66,13 @@ class SnapshotGone(Exception):
 class Ctx:
     """What a tool may read. Built by the loop: the verified snapshot State the run pinned at its start, a read-only
     connection to the app database, the published folder (read through published.py's bounded readers), and the
-    metadata-only switch."""
+    metadata-only switch. settings: the brain's settings, which the stack tools read (the lookups setting, and the
+    snapshot reader the candidate CVEs use); requester: who started the run (a review state is that person's)."""
 
-    def __init__(self, snap_state, app_db, published_dir, metadata_only, query_seconds=10):
+    def __init__(self, snap_state, app_db, published_dir, metadata_only, query_seconds=10, settings=None, requester=None):
         self.snap_state, self.app_db, self.published_dir = snap_state, app_db, published_dir
         self.metadata_only, self.query_seconds = metadata_only, query_seconds
+        self.settings, self.requester = settings, requester
 
     def snap(self):
         try:
@@ -386,6 +391,200 @@ def t_accepted_notes(ctx, a):
     return {"notes": out}, untrusted
 
 
+# ---------------------------------------------------------------- the stack tools: candidate CVEs and the detected stack
+# Both read only the run's pinned snapshot (through the connection each call opens, under its query deadline) and the
+# app database: the candidates are computed for that snapshot (candidates.pinned, which never resolves the current
+# snapshot, so nothing is verified, copied, or pruned), and a call never starts a lookup. No text that came from NVD
+# (descriptions, reference titles and URLs, the CISA name and action, the record's status) is read into a result: only
+# CVE ids, numbers, dates, the product map's ids and names, the strict versions, and the fixed words below.
+CAND_STATUS = ("listed", "lookups-off", "not-considered", "no-finished-lookup", "none-matched")
+LOOKUPS = ("on", "off", "proxy-invalid", "unconfirmed")
+LOOKUP_STATES = ("answered", "incomplete", "failed", "waiting", "not-considered", "not-in-map", "no-version", "version-form",
+                 "openssl-1", "off", "proxy-invalid", "unconfirmed")
+SEVERITY_ORDER = ("NONE", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+TEMPLATE_STATES = tuple(checksm.CHECK_WORDS)
+CHECK_STATES = ("confirmed", "open-finding", "not-observed", "not-completed")
+REASON_CODES = frozenset(reasonsm.CODES) | frozenset(reasonsm.CANDIDATE_CODES)
+CAND_DEFAULT = 20
+STACK_ROWS_READ = 200000
+
+
+def _settings(ctx):
+    if ctx.settings is None:
+        raise ToolError("This tool is not available here.")
+    return ctx.settings
+
+
+def _pinned(ctx, c):
+    """The candidates of the run's pinned snapshot, and the lookups the planner keeps for it (store.limited over the
+    watches' versions and CVE ids and this snapshot's components): the same rule the lookups follow."""
+    got = candidatesm.pinned(ctx.settings, ctx.app_db, ctx.snap_state, c)
+    kept = nvdstore.limited(nvdstore.wanted_hosts(ctx.settings, ctx.app_db, components=got["components"]))[0]
+    return got, kept
+
+
+def _lookups(ctx):
+    return nvdstore.gate(ctx.settings, ctx.app_db) or "on"
+
+
+def _codes(rs, part):
+    return [r["code"] for r in rs if r.get("part") == part and r.get("code") in REASON_CODES]
+
+
+def _review(ctx, rows):
+    """{(CVE, product, version): "new" | "seen"} for the person who started the run; {} for a run nobody asked for
+    (the loop passes a requester only for a run a person started)."""
+    r = ctx.app_db.execute("SELECT id FROM users WHERE username=?", (ctx.requester,)).fetchone() \
+        if isinstance(ctx.requester, str) else None
+    if not r:
+        return {}
+    new = candidatesm.new_triples(ctx.app_db, r[0], rows)
+    return {(x["id"], x["product"], x["version"]): "new" if (x["id"], x["product"], x["version"]) in new else "seen" for x in rows}
+
+
+def _checked(v):
+    if not isinstance(v, dict) or v.get("state") not in CHECK_STATES:
+        return None
+    return {"state": v["state"], "date": pat(v.get("date"), DATE_RE), "finding_key": key(v.get("finding"))}
+
+
+def _candidate(r, review):
+    pid = r.get("product") if productsm.is_product(r.get("product")) else None
+    return {"cve": pat(r.get("id"), CVE_RE), "product": pid, "version": pat(r.get("version"), VERSION_RE),
+            "likelihood": num(r.get("likelihood")), "likelihood_reasons": _codes(r.get("reasons") or [], "likelihood"),
+            "impact": num(r.get("impact")), "impact_reasons": _codes(r.get("reasons") or [], "impact"),
+            "importance": vocab(r.get("importance"), importancem.VALUES),
+            "known_exploited": bool(r.get("known_exploited")), "kev_added": pat(r.get("kev_added"), DATE_RE),
+            "epss": num(r.get("epss")), "cvss": num(r.get("score")), "severity": vocab(r.get("severity"), nvdparse.SEVERITIES),
+            "published": pat(r.get("published"), DATE_RE), "review": review.get((r.get("id"), r.get("product"), r.get("version"))),
+            "template": vocab((r.get("check") or {}).get("code"), TEMPLATE_STATES), "check": _checked(r.get("checked"))}
+
+
+def _host_pairs(comps):
+    """The host's mapped (product, version) pairs a lookup could send, and those the per-host limits let it add."""
+    pairs = set()
+    for cpt in comps or ():
+        pid, version = productsm.product_of(cpt.get("name")), cpt.get("version")
+        if pid and nvdparse.valid_version(version) and not nvdstore.skipped_version(pid, version):
+            pairs.update(((pid, version),))
+    return pairs, nvdstore.host_pairs(pairs)[0]
+
+
+def t_candidate_cves(ctx, a):
+    s = _settings(ctx)
+    h, lim, off = a["hostname"], a.get("limit", CAND_DEFAULT), a.get("offset", 0)
+
+    def go(c):
+        d = queries.asset(c, h)
+        if not d:
+            raise ToolError("No host with that name in the snapshot.")
+        got, kept = _pinned(ctx, c)
+        mine, _ = candidatesm.host_rows(s, ctx.app_db, h, got=got)
+        sel = mine[off:off + lim]
+        checksm.annotate(types.SimpleNamespace(db=ctx.app_db, snap=c, settings=s), sel, host=h)
+        lookups = _lookups(ctx)
+        valid, allowed = _host_pairs(d.get("components"))
+        considered = [p for p in allowed if (nvdstore.VERSION, *p) in kept]
+        finished = any((nvdstore.lookup(ctx.app_db, nvdstore.VERSION, *p) or {}).get("answered_at") for p in considered)
+        if mine:
+            status = "listed"
+        elif finished:
+            status = "none-matched"
+        elif lookups == "off":
+            status = "lookups-off"
+        elif valid and not considered:
+            status = "not-considered"
+        else:
+            status = "no-finished-lookup"
+        feeds = got["feeds"]
+        review = _review(ctx, mine)
+        return {"hostname": h, "importance": importancem.get(ctx.app_db, h), "lookups": lookups, "confidence": "possible",
+                "cap": MAX_ROWS, "status": status, "known_exploited_source": "list" if feeds.get("loaded") else "nvd",
+                "epss_date": pat(feeds.get("epss_date"), DATE_RE), "computation_capped": bool(got["truncated"]),
+                "total": len(mine), "offset": off, "more": len(mine) > off + len(sel),
+                "candidates": [_candidate(r, review) for r in sel]}
+    return _snap_call(ctx, go), {}
+
+
+def _lookup_state(states, gate, kept, name, version):
+    pid = productsm.product_of(name)
+    if pid is None:
+        return "not-in-map"
+    if not isinstance(version, str) or not version:
+        return "no-version"
+    if not nvdparse.valid_version(version):
+        return "version-form"
+    if nvdstore.skipped_version(pid, version):
+        return "openssl-1"
+    st = states.get((pid, version))
+    if st in ("answered", "incomplete", "failed"):
+        return st
+    if gate:
+        return gate
+    return "waiting" if (nvdstore.VERSION, pid, version) in kept else "not-considered"
+
+
+def _sev_rank(v):
+    return SEVERITY_ORDER.index(v) + 1 if v in SEVERITY_ORDER else 0
+
+
+def t_stack_summary(ctx, a):
+    s = _settings(ctx)
+    lim = a.get("limit", MAX_ROWS)
+
+    def go(c):
+        rows = queries.stack_components(c, STACK_ROWS_READ + 1)
+        got, kept = _pinned(ctx, c)
+        return rows, got, kept
+    rows, got, kept = _snap_call(ctx, go)
+    rows_capped = len(rows) > STACK_ROWS_READ
+    groups, hosts = {}, set()
+    for r in rows[:STACK_ROWS_READ]:
+        name, version = r.get("name"), r.get("version")
+        if not isinstance(name, str) or not name or not isinstance(r.get("hostname"), str):
+            continue
+        hosts.update((r["hostname"],))
+        g = groups.setdefault((name, version if isinstance(version, str) else None),
+                              {"hosts": set(), "category": pat(r.get("category"), CATEGORY_RE), "eol": None, "eol_date": None})
+        g["hosts"].update((r["hostname"],))
+        e = num(r.get("eol"))
+        if e is not None and (g["eol"] is None or e > g["eol"]):
+            g["eol"] = e
+        g["eol_date"] = g["eol_date"] or pat(r.get("eol_date"), DATE_RE)
+    per = {}
+    for r in got["rows"]:
+        p = per.setdefault((r["product"], r["version"]), {"n": 0, "kev": 0, "sev": None})
+        p["n"] += 1
+        p["kev"] += 1 if r["known_exploited"] else 0
+        if _sev_rank(r.get("severity")) > _sev_rank(p["sev"]):
+            p["sev"] = r["severity"]
+    gate = nvdstore.gate(s, ctx.app_db)
+    states = {(r[0], r[1]): r[2] for r in ctx.app_db.execute("SELECT product, ref, state FROM nvd_lookups WHERE kind=?",
+                                                                  (nvdstore.VERSION,))}
+    out = []
+    for (name, version), g in groups.items():
+        pid = productsm.product_of(name)
+        p = per.get((pid, version), {"n": 0, "kev": 0, "sev": None}) if pid else None
+        out.append({"product": pid, "product_name": productsm.NAMES.get(pid) if pid else None, "version": pat(version, VERSION_RE),
+                    "category": g["category"], "hosts": len(g["hosts"]), "lookup": _lookup_state(states, gate, kept, name, version),
+                    "candidates": p["n"] if p else None, "known_exploited": p["kev"] if p else None,
+                    "highest_severity": p["sev"] if p else None, "eol": g["eol"], "eol_date": g["eol_date"], "_name": name})
+    out.sort(key=lambda x: (-(x["known_exploited"] or 0), -_sev_rank(x["highest_severity"]), -(x["candidates"] or 0),
+                            -(x["eol"] or 0), -x["hosts"], (x["product_name"] or x["_name"]).lower(), x["_name"], x["version"] or ""))
+    shown, cut = out[:lim], out[lim:]
+    untrusted = {}
+    for i, x in enumerate(shown):
+        name = x.pop("_name")
+        x["index"] = i
+        if x["product"] is None:
+            put(untrusted, f"stack#{i}", "name", name, 100)
+    return {"lookups": _lookups(ctx), "cap": MAX_ROWS, "rows_capped": rows_capped, "computation_capped": bool(got["truncated"]),
+            "components_total": len(out), "hosts_total": len(hosts), "components": shown,
+            "left_out": {"components": len(cut), "host_detections": sum(x["hosts"] for x in cut),
+                         "candidates": sum(x["candidates"] or 0 for x in cut),
+                         "known_exploited": sum(x["known_exploited"] or 0 for x in cut)}}, untrusted
+
+
 # ---------------------------------------------------------------- argument schemas (validated by llm.schema.validate)
 def _obj(props, required=()):
     return {"type": "object", "properties": props, "required": list(required), "additionalProperties": False}
@@ -422,6 +621,13 @@ TOOLS = {
     "existing_marks": (t_existing_marks, "Marks people have put on findings, and whether each is stale. The reason is "
                        "included only for marks a person wrote by hand.", _obj({})),
     "accepted_notes": (t_accepted_notes, "Notes a person has accepted.", _obj({})),
+    "candidate_cves": (t_candidate_cves, "One host's candidate CVEs (version matches, never findings), in the asset page's order: "
+                       "likelihood, impact, known exploited, EPSS, CVSS, whether the pinned set has a check, and the latest check.",
+                       _obj({"hostname": S_HOST, "limit": _int(1, MAX_ROWS), "offset": _int(0, 10000)}, ["hostname"])),
+    "stack_summary": (t_stack_summary, "The detected software across the snapshot: per product and version, the hosts it runs on "
+                      "(a count), its lookup state, candidate CVE counts, and end of life; no host names. Most known exploited first, then "
+                      "highest severity, most candidates, end of life, most hosts.",
+                      _obj({"limit": _int(1, MAX_ROWS)})),
 }
 
 # What each tool's untrusted part may hold (for the documentation and the registry test)
@@ -435,6 +641,7 @@ UNTRUSTED_FIELDS = {
     "list_components": ("component name",), "expiring_certificates": ("issuer", "subject"),
     "domain_posture": ("spf_policy", "dmarc_policy", "dmarc_sp", "mx_provider", "ns_provider", "mx", "nameservers", "caa_issuers"),
     "version_watch_status": ("hosts[].server",), "existing_marks": ("mark_reason (manual marks only)",), "accepted_notes": ("body",),
+    "candidate_cves": (), "stack_summary": ("name of a component the product map does not hold",),
 }
 
 

@@ -14,11 +14,13 @@ from app.analyst import tools as toolsm
 from app.web import create_app
 
 EXPECTED = {"list_runs", "run_summary", "search_findings", "get_finding", "get_asset", "list_components", "expiring_certificates",
-            "domain_posture", "diff_runs", "version_watch_status", "hosts_held_back", "existing_marks", "accepted_notes"}
+            "domain_posture", "diff_runs", "version_watch_status", "hosts_held_back", "existing_marks", "accepted_notes", "candidate_cves",
+            "stack_summary"}
 SAMPLE_ARGS = {"list_runs": {}, "run_summary": {"run_id": "full-2"}, "search_findings": {"state": "open"},
                "get_finding": {"finding_key": KEYS["env"]}, "get_asset": {"hostname": "target.demo.test"}, "list_components": {},
                "expiring_certificates": {"days": 365}, "domain_posture": {}, "diff_runs": {"run_a": "full-1", "run_b": "full-2"},
-               "version_watch_status": {"watch_id": fixtures.WATCH_ID}, "hosts_held_back": {}, "existing_marks": {}, "accepted_notes": {}}
+               "version_watch_status": {"watch_id": fixtures.WATCH_ID}, "hosts_held_back": {}, "existing_marks": {}, "accepted_notes": {},
+               "candidate_cves": {"hostname": "target.demo.test"}, "stack_summary": {}}
 
 
 @pytest.fixture
@@ -39,7 +41,7 @@ def ctx(tmp_path, capsys):
     w.close()
     st = snapshot.current(s.published_dir, s.snapshot_cache)
     assert st.ok
-    return toolsm.Ctx(st, toolsm.app_db_readonly(s.db_path), s.published_dir, False), s
+    return toolsm.Ctx(st, toolsm.app_db_readonly(s.db_path), s.published_dir, False, settings=s, requester="admin"), s
 
 
 def test_the_registry_is_exactly_the_read_only_tool_list():

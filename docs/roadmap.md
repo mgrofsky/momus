@@ -6,22 +6,7 @@ The one rule does not change: only the scanner sends packets to targets, and the
 
 ## Summary
 
-| # | Item | What changes for a user | Depends on |
-|---|---|---|---|
-| 6 | [Stack-aware CVE focus and exploitability](#6-stack-aware-cve-focus-and-exploitability) | Each asset lists the CVEs that affect the software the scan detected on it, a person can start a targeted check for one, and every finding says how likely and how serious it is, with the reasons | 4 |
-
-## 6. Stack-aware CVE focus and exploitability
-
-**Plan.**
-
-- **Lookups that follow the detected stack, candidate CVEs, targeted checks, the stack pass, likelihood and impact in words, and asset importance.** Done: see the [changelog](../CHANGELOG.md).
-- **Analyst.** Two read-only tools: the candidate CVEs of a host, and a summary of the detected stack.
-
-**Constraints kept.** Only the scanner sends packets to targets. Detection templates only: no exploit is ever run. The brain reads only files the scanner publishes and gains no outbound destination. Every tool and template set is pinned. Excluded tags are honored. Lookups are off by default.
-
-**Done means.**
-
-- The analyst reads a host's candidate CVEs and a summary of its detected stack through two read-only tools (the rest is in the changelog).
+Every item planned so far has shipped (below). A new item is settled in an issue before work starts (see "Contributing" below).
 
 ## Shipped
 
@@ -30,6 +15,7 @@ The one rule does not change: only the scanner sends packets to targets, and the
 3. **Live run view.** Shipped: see the [changelog](../CHANGELOG.md).
 4. **Vulnerability lookups for version watch.** Shipped: see the [changelog](../CHANGELOG.md).
 5. **Test and security tooling.** Shipped: see the [changelog](../CHANGELOG.md).
+6. **Stack-aware CVE focus and exploitability.** Shipped: see the [changelog](../CHANGELOG.md).
 
 ## Decisions open
 

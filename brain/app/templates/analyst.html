@@ -12,13 +12,13 @@
 <p>No model provider is configured, so the analyst is off and sends nothing. Everything else in Momus works without it.</p>
 <h3>What it does</h3>
 <ul>
-<li>It reads the scan results of the latest verified snapshot through a fixed set of read-only tools.</li>
+<li>It reads the scan results of the latest verified snapshot, and the candidate CVEs from vulnerability lookups' stored answers, through a fixed set of read-only tools.</li>
 <li>It writes a brief (the top three items, commentary on what changed, remediation grouped by cause) and answers questions typed here.</li>
 <li>It may propose marks and notes. A person accepts or rejects each one on its own page; until then nothing changes.</li>
 <li>It never queues a scan and never changes the scope, a score, a verdict or a status.</li>
 </ul>
 <h3>What it sends, and to whom</h3>
-<p>Only to the one provider you configure, and only after an admin confirms the statement on the Settings page: fixed instructions, the task, and the tool results (identifiers, severities, scores, versions, counts, the IP addresses of your hosts, and, unless metadata-only mode is on, text taken from the scanned sites after redaction). The details are in <a href="/docs/analyst#what-the-provider-receives">what the provider receives</a>.</p>
+<p>Only to the one provider you configure, and only after an admin confirms the statement on the Settings page: fixed instructions, the task, and the tool results (identifiers, severities, scores, versions, counts, the IP addresses of your hosts, each host's candidate CVE ids with their scores and a summary of the detected stack, and, unless metadata-only mode is on, text taken from the scanned sites after redaction). The details are in <a href="/docs/analyst#what-the-provider-receives">what the provider receives</a>.</p>
 <h3>Set-up</h3>
 <ol>
 <li>Choose a provider below and put its settings in <code>.env</code>. Put the credential in a file under <code>secrets/</code> beside <code>compose.yaml</code>, given to the brain as a Docker secret (the commented <code>secrets:</code> lines in <code>compose.yaml</code>).</li>
