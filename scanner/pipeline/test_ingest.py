@@ -423,3 +423,179 @@ class TestFixedEndToEnd(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTargetedCheck(unittest.TestCase):
+    """A cve-check run marks fixed, reopened or absent only a finding of the same (host, template) it re-ran; every
+    other finding stays as it was and is carried into the run as persistent."""
+    HOSTS = TestFixedEndToEnd.HOSTS
+    setUp, tearDown = TestFixedEndToEnd.setUp, TestFixedEndToEnd.tearDown
+    make_run, ingest, status = TestFixedEndToEnd.make_run, TestFixedEndToEnd.ingest, TestFixedEndToEnd.status
+    FINDINGS = [("a.example.test", "cve-2099-0001-check", ("cve",)),
+                ("a.example.test", "exposed-panel", ("exposure", "panel")),
+                ("b.example.test", "cve-2099-0001-check", ("cve",))]
+
+    def make_check(self, run_id, matches, hosts=("a.example.test",), templates=("cve-2099-0001-check",), coverage=None,
+                   failed=False):
+        d = os.path.join(self.root, "runs", run_id)
+        os.makedirs(d)
+        with open(os.path.join(d, "apexes.txt"), "w") as f:
+            f.write("example.test\n")
+        with open(os.path.join(d, "assets.jsonl"), "w") as f:     # what the check's hold-back wrote: not an observation
+            for h in hosts:
+                f.write(json.dumps({"hostname": h, "ips": ["8.8.8.8"], "class": "owned", "cnames": []}) + "\n")
+        with open(os.path.join(d, "nuclei_cve.jsonl"), "w") as f:
+            for h, tid in matches:
+                f.write(json.dumps(rec(tid, h, "high", tags=("cve",), matched=f"https://{h}/", cves=["CVE-2099-0001"])) + "\n")
+        with open(os.path.join(d, "cve_plan.json"), "w") as f:
+            json.dump({"base_run": None, "cves": [{"id": "CVE-2099-0001", "templates": list(templates), "skipped": None}],
+                       "hosts": [{"host": h, "urls": 1} for h in hosts], "template_ids": list(templates)}, f)
+        cov = coverage if coverage is not None else list(hosts)
+        os.makedirs(os.path.join(d, "coverage"))
+        with open(os.path.join(d, "coverage", "nuclei.txt"), "w") as f:
+            f.write("".join(h + "\n" for h in cov))
+        m = {"run_id": run_id, "inventory_only": False, "cve_check": True, "nuclei_passes": "cve", "check_profile": "safe",
+             "started": run_id + "T00:00:00Z", "finished": run_id + "T01:00:00Z", "coverage": {"nuclei": len(cov)},
+             "nuclei_failed_passes": ["cve"] if failed else [],
+             "phases": [{"phase": n, "rc": 0, "start": "s", "end": "e"} for n in (0, 8)]}
+        with open(os.path.join(d, "manifest.json"), "w") as f:
+            json.dump(m, f)
+
+    def rows(self, sql, *args):
+        import sqlite3
+        db = sqlite3.connect(os.path.join(self.root, "data", "scan.sqlite"))
+        try:
+            return db.execute(sql, args).fetchall()
+        finally:
+            db.close()
+
+    def base(self):
+        self.make_run("2030-01-01", self.FINDINGS, coverage={"nuclei": self.HOSTS})
+        self.ingest("2030-01-01")
+
+    def test_a_targeted_check_never_marks_another_finding_fixed(self):
+        self.base()
+        self.make_check("2030-01-02", [])            # re-ran cve-2099-0001-check on a only; nothing matched
+        self.ingest("2030-01-02")
+        self.assertEqual(self.status(), {"a.example.test cve-2099-0001-check": "fixed",
+                                         "a.example.test exposed-panel": "open",          # same host, other template
+                                         "b.example.test cve-2099-0001-check": "open"})   # same template, other host
+        kind, snap = self.rows("SELECT kind, snapshot FROM runs WHERE run_id='2030-01-02'")[0]
+        self.assertEqual((kind, snap), ("cve-check", 1))
+        # the run holds the whole estate: every open finding carried as persistent, every asset carried
+        carried = dict(self.rows("SELECT f.hostname || ' ' || f.check_id, o.state FROM finding_observations o "
+                                 "JOIN findings f USING(finding_key) WHERE o.run_id='2030-01-02'"))
+        self.assertEqual(carried, {"a.example.test exposed-panel": "persistent", "b.example.test cve-2099-0001-check": "persistent"})
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM asset_observations WHERE run_id='2030-01-02'")[0][0], 2)
+
+    def test_a_match_is_a_finding_and_reopens_only_its_own_key(self):
+        self.base()
+        self.make_check("2030-01-02", [])
+        self.ingest("2030-01-02")
+        self.make_check("2030-01-03", [("a.example.test", "cve-2099-0001-check")])
+        self.ingest("2030-01-03")
+        self.assertEqual(self.status()["a.example.test cve-2099-0001-check"], "open")
+        state, conf = self.rows("SELECT o.state, o.confidence FROM finding_observations o JOIN findings f USING(finding_key) "
+                                "WHERE o.run_id='2030-01-03' AND f.hostname='a.example.test' AND f.check_id='cve-2099-0001-check'")[0]
+        self.assertEqual(state, "reopened")
+        self.assertIn(conf, ("confirmed", "likely"))
+
+    def test_an_untested_host_or_a_failed_pass_fixes_nothing(self):
+        self.base()
+        self.make_check("2030-01-02", [], coverage=[])          # the gate handed the host to nothing
+        self.ingest("2030-01-02")
+        self.make_check("2030-01-03", [], failed=True)          # the pass exited with an error
+        self.ingest("2030-01-03")
+        self.assertEqual(set(self.status().values()), {"open"})
+
+    def test_components_are_never_marked_gone_by_a_targeted_check(self):
+        self.base()
+        before = self.rows("SELECT status, COUNT(*) FROM components GROUP BY status")
+        self.make_check("2030-01-02", [])
+        self.ingest("2030-01-02")
+        self.assertEqual(self.rows("SELECT status, COUNT(*) FROM components GROUP BY status"), before)
+
+    def test_a_full_run_does_not_fix_what_only_a_targeted_check_observed(self):
+        self.make_run("2030-01-01", [], coverage={"nuclei": self.HOSTS})
+        self.ingest("2030-01-01")
+        self.make_check("2030-01-02", [("a.example.test", "cve-2099-0001-check")])
+        self.ingest("2030-01-02")
+        # the next full run picks its templates itself and did not run this one: the finding stays open and visible
+        self.make_run("2030-02-01", [], coverage={"nuclei": self.HOSTS})
+        self.ingest("2030-02-01")
+        self.assertEqual(self.status(), {"a.example.test cve-2099-0001-check": "open"})
+        self.assertEqual(self.rows("SELECT o.state FROM finding_observations o WHERE o.run_id='2030-02-01'"), [("persistent",)])
+        # once a full run observes it, it is an ordinary finding again and the next full run may fix it
+        self.make_run("2030-03-01", [("a.example.test", "cve-2099-0001-check", ("cve",))], coverage={"nuclei": self.HOSTS})
+        self.ingest("2030-03-01")
+        self.make_run("2030-04-01", [], coverage={"nuclei": self.HOSTS})
+        self.ingest("2030-04-01")
+        self.assertEqual(self.status(), {"a.example.test cve-2099-0001-check": "fixed"})
+
+
+class TestTargetedOnlyFindings(unittest.TestCase):
+    """A full run or a recheck handles a finding a targeted check observed like any other nuclei finding, except a
+    finding no full run or recheck ever observed, on a host the run covered: that one is carried forward."""
+    HOSTS = TestFixedEndToEnd.HOSTS
+    setUp, tearDown = TestFixedEndToEnd.setUp, TestFixedEndToEnd.tearDown
+    make_run, ingest, status = TestFixedEndToEnd.make_run, TestFixedEndToEnd.ingest, TestFixedEndToEnd.status
+    make_check, rows = TestTargetedCheck.make_check, TestTargetedCheck.rows
+    def test_first_seen_by_a_full_run_reconfirmed_by_a_check_then_a_clean_full_run_fixes_it(self):
+        self.make_run("2030-01-01", [("a.example.test", "cve-2099-0001-check", ("cve",))], coverage={"nuclei": self.HOSTS})
+        self.ingest("2030-01-01")
+        self.make_check("2030-01-02", [("a.example.test", "cve-2099-0001-check")])
+        self.ingest("2030-01-02")
+        self.make_run("2030-02-01", [], coverage={"nuclei": self.HOSTS})
+        self.ingest("2030-02-01")
+        self.assertEqual(self.status(), {"a.example.test cve-2099-0001-check": "fixed"})
+
+    def test_three_clean_full_runs_after_a_reconfirmation(self):
+        self.make_run("2030-01-01", [("a.example.test", "cve-2099-0001-check", ("cve",))], coverage={"nuclei": self.HOSTS})
+        self.ingest("2030-01-01")
+        self.make_check("2030-01-02", [("a.example.test", "cve-2099-0001-check")])
+        self.ingest("2030-01-02")
+        for r in ("2030-02-01", "2030-03-01", "2030-04-01"):
+            self.make_run(r, [], coverage={"nuclei": self.HOSTS})
+            self.ingest(r)
+        self.assertEqual(self.status(), {"a.example.test cve-2099-0001-check": "fixed"})
+        self.assertEqual(self.rows("SELECT fixed_run FROM findings"), [("2030-02-01",)])
+
+    def test_a_host_that_is_gone_is_not_carried(self):
+        self.make_run("2030-01-01", [], coverage={"nuclei": self.HOSTS})
+        self.ingest("2030-01-01")
+        self.make_check("2030-01-02", [("a.example.test", "cve-2099-0001-check")])
+        self.ingest("2030-01-02")
+        self.HOSTS = ("b.example.test",)              # a was decommissioned: the full run sees b only
+        self.make_run("2030-02-01", [], coverage={"nuclei": ["b.example.test"]})
+        self.ingest("2030-02-01")
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM finding_observations WHERE run_id='2030-02-01'"), [(0,)])
+        self.assertEqual(self.status(), {"a.example.test cve-2099-0001-check": "open"})    # as any finding of an untested host
+
+    def test_a_targeted_only_finding_closes_by_a_check_that_does_not_match(self):
+        self.make_run("2030-01-01", [], coverage={"nuclei": self.HOSTS})
+        self.ingest("2030-01-01")
+        self.make_check("2030-01-02", [("a.example.test", "cve-2099-0001-check")])
+        self.ingest("2030-01-02")
+        self.make_run("2030-02-01", [], coverage={"nuclei": self.HOSTS})      # covered: carried, not fixed
+        self.ingest("2030-02-01")
+        self.assertEqual(self.status(), {"a.example.test cve-2099-0001-check": "open"})
+        self.make_check("2030-02-02", [])
+        self.ingest("2030-02-02")
+        self.assertEqual(self.status(), {"a.example.test cve-2099-0001-check": "fixed"})
+
+
+class TestLabTemplateRead(unittest.TestCase):
+    """A template file is read from the run's templates folder, and from the lab's only for a lab run in lab mode."""
+    def test_roots(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        lab, run_set = os.path.join(d, "lab"), os.path.join(d, "set")
+        for root in (lab, run_set):
+            os.makedirs(os.path.join(root, "http"))
+            with open(os.path.join(root, "http", "t.yaml"), "w") as f:
+                f.write("id: t\ninfo:\n  severity: high\nhttp:\n  - method: GET\n")
+        rec = {"template-path": os.path.join(lab, "http", "t.yaml")}
+        self.assertEqual(I.nuclei_basis(rec, [], ["CVE-2099-0001"], run_set, {}), "template_unread")       # outside the run's set
+        self.assertEqual(I.nuclei_basis(rec, [], ["CVE-2099-0001"], (run_set, lab), {}), "template")       # lab folder allowed
+        self.assertEqual(I.nuclei_basis({"template-path": os.path.join(d, "x.yaml")}, [], [], (run_set, lab), {}), "template_unread")
+        shutil.rmtree(d)

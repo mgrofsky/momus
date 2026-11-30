@@ -115,7 +115,7 @@ def test_every_job_type_validates_with_the_scanner(admin, settings):
             assert out["options"]["watches"] == [{"id": "php-cgi", "name": "PHP CGI argument injection", "product": "php",
                                                   "cves": ["CVE-2099-0003", "CVE-2099-0004"], "floors": {"8.1": 29, "8.2": 20, "8.3": 8},
                                                   "hosts": ["shop.example.test", "www.example.test"]}]
-    assert seen == set(jobs.TYPES)
+    assert seen == set(jobs.TYPES) - {"cve-check"}       # a cve-check starts from a candidate: test_checks.py validates it
     assert not [f for f in os.listdir(settings.jobs_dir) if f.startswith(".")]   # no temporary file left
 
 

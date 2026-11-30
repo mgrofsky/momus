@@ -24,6 +24,8 @@
   <dt>Queued by</dt><dd>{{ j.created_by or "-" }}{% if j.trigger and j.trigger != "user" %} ({{ j.trigger }}){% endif %}</dd>
   <dt>Scan run</dt><dd>{% if j.run_id %}<code>{{ j.run_id }}</code>{% else %}-{% endif %}</dd>
   {% if j.domains %}<dt>Domains</dt><dd>{{ j.domains.scanned }} scanned, {{ j.domains.held_back }} held back (added after the approved inventory), {{ j.domains.pending }} pending (not verified)</dd>{% endif %}
+  {% if j.check %}<dt>Checked</dt><dd><ul class="plain">{% for cv in j.check.cves %}<li><code>{{ cv.id }}</code>: {{ cv.templates }} template{{ "" if cv.templates == 1 else "s" }} run; matched on {{ cv.matched|join(", ") if cv.matched else "no host" }}{% if cv.not_completed %}; not completed on {{ cv.not_completed|join(", ") }}{% endif %}{% if cv.skipped_words %} ({{ cv.skipped_words }}){% endif %}</li>{% endfor %}</ul></dd>
+  <dt>Hosts</dt><dd><ul class="plain">{% for h in j.check.hosts %}<li>{{ h.host }}: {{ h.outcome }}</li>{% endfor %}</ul></dd>{% endif %}
   <dt>Counts</dt><dd>{% for k, v in (j.counts or {}).items() %}{{ k|replace("_", " ") }} {{ v }}{% if not loop.last %}; {% endif %}{% else %}-{% endfor %}</dd>
   <dt>Exit codes</dt><dd>{% for k, v in (j.exit_codes or {}).items() %}{{ k }} <code>{{ v }}</code>{% if not loop.last %}; {% endif %}{% else %}-{% endfor %}</dd>
 </dl>

@@ -318,7 +318,7 @@
    "x": 40,
    "y": 1229,
    "width": 2600,
-   "height": 2593,
+   "height": 2743,
    "angle": 0,
    "strokeColor": "#1d4ed8",
    "backgroundColor": "#f5f9ff",
@@ -419,7 +419,7 @@
    "id": "z-net",
    "type": "rectangle",
    "x": 40,
-   "y": 3892,
+   "y": 4042,
    "width": 2600,
    "height": 230,
    "angle": 0,
@@ -448,7 +448,7 @@
    "id": "z-net-tab",
    "type": "rectangle",
    "x": 54,
-   "y": 3904,
+   "y": 4054,
    "width": 384.40000000000003,
    "height": 36,
    "angle": 0,
@@ -484,7 +484,7 @@
    "id": "z-net-tab-t",
    "type": "text",
    "x": 68,
-   "y": 3910.75,
+   "y": 4060.75,
    "width": 356.40000000000003,
    "height": 22.5,
    "angle": 0,
@@ -595,7 +595,7 @@
    "type": "text",
    "x": 40,
    "y": 160,
-   "width": 2536.7999999999997,
+   "width": 2654.4,
    "height": 17.5,
    "angle": 0,
    "strokeColor": "#475569",
@@ -616,13 +616,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "Shown: Momus working tree of 2026-11-28  |  scanner base kalilinux/kali-rolling@sha256:69a9a33d98a5  |  nuclei-templates 10.5.3  |  brain base python:3.13-slim@sha256:7249d5587b78  |  policy code: brain/app/jobs.py, scanner/runner.py, recon.sh, entrypoint.sh, pipeline/scope.py, approve.py, classify.py",
+   "text": "Shown: Momus working tree of 2026-11-29  |  scanner base kalilinux/kali-rolling@sha256:69a9a33d98a5  |  nuclei-templates 10.5.3  |  brain base python:3.13-slim@sha256:7249d5587b78  |  policy code: brain/app/jobs.py, scanner/runner.py, recon.sh, entrypoint.sh, pipeline/scope.py, approve.py, classify.py, cve_check.py",
    "fontSize": 14,
    "fontFamily": 8,
    "textAlign": "left",
    "verticalAlign": "top",
    "containerId": null,
-   "originalText": "Shown: Momus working tree of 2026-11-28  |  scanner base kalilinux/kali-rolling@sha256:69a9a33d98a5  |  nuclei-templates 10.5.3  |  brain base python:3.13-slim@sha256:7249d5587b78  |  policy code: brain/app/jobs.py, scanner/runner.py, recon.sh, entrypoint.sh, pipeline/scope.py, approve.py, classify.py",
+   "originalText": "Shown: Momus working tree of 2026-11-29  |  scanner base kalilinux/kali-rolling@sha256:69a9a33d98a5  |  nuclei-templates 10.5.3  |  brain base python:3.13-slim@sha256:7249d5587b78  |  policy code: brain/app/jobs.py, scanner/runner.py, recon.sh, entrypoint.sh, pipeline/scope.py, approve.py, classify.py, cve_check.py",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -980,9 +980,9 @@
    "id": "e1-t",
    "type": "text",
    "x": 1171.8,
-   "y": 615.75,
-   "width": 356.40000000000003,
-   "height": 157.5,
+   "y": 582.0,
+   "width": 356.4,
+   "height": 225.0,
    "angle": 0,
    "strokeColor": "#0f172a",
    "backgroundColor": "transparent",
@@ -1002,13 +1002,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "Brain checks: names, ranges and\nlist sizes when entered; before a\njob is written, every domain has\nthe exact ownership statement, a\nrecheck needs an approval, a lab\njob needs a lab target and range;\nat most 1 MiB; one job in flight",
+   "text": "Brain checks: names, ranges and\nlist sizes when entered; before a\njob is written, every domain has\nthe exact ownership statement, a\nrecheck needs an approval, a lab\njob needs a lab target and range;\nat most 1 MiB; one job in flight;\na cve-check: only CVE ids and\nhosts, every host in the newest\nsnapshot, every id in the index",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "e1",
-   "originalText": "Brain checks: names, ranges and\nlist sizes when entered; before a\njob is written, every domain has\nthe exact ownership statement, a\nrecheck needs an approval, a lab\njob needs a lab target and range;\nat most 1 MiB; one job in flight",
+   "originalText": "Brain checks: names, ranges and\nlist sizes when entered; before a\njob is written, every domain has\nthe exact ownership statement, a\nrecheck needs an approval, a lab\njob needs a lab target and range;\nat most 1 MiB; one job in flight;\na cve-check: only CVE ids and\nhosts, every host in the newest\nsnapshot, every id in the index",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -1406,9 +1406,9 @@
    "id": "pub",
    "type": "rectangle",
    "x": 2290,
-   "y": 1006,
+   "y": 996,
    "width": 300,
-   "height": 143,
+   "height": 153,
    "angle": 0,
    "strokeColor": "#4b5563",
    "backgroundColor": "#f3f4f6",
@@ -1446,6 +1446,10 @@
     {
      "type": "arrow",
      "id": "p-o5b"
+    },
+    {
+     "type": "arrow",
+     "id": "p-o6c"
     }
    ],
    "updated": 1,
@@ -1456,9 +1460,9 @@
    "id": "pub-t",
    "type": "text",
    "x": 2326.6,
-   "y": 1021.25,
-   "width": 226.8,
-   "height": 112.5,
+   "y": 1005.0,
+   "width": 226.79999999999998,
+   "height": 135.0,
    "angle": 0,
    "strokeColor": "#0f172a",
    "backgroundColor": "transparent",
@@ -1478,13 +1482,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "published/: scanner\nwrites, brain reads:\nstatus/<job id>.json,\nscope_status.json,\nheld_back.json",
+   "text": "published/: scanner\nwrites, brain reads:\nstatus/<job id>.json,\nscope_status.json,\nheld_back.json,\ntemplates/index.json",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "pub",
-   "originalText": "published/: scanner\nwrites, brain reads:\nstatus/<job id>.json,\nscope_status.json,\nheld_back.json",
+   "originalText": "published/: scanner\nwrites, brain reads:\nstatus/<job id>.json,\nscope_status.json,\nheld_back.json,\ntemplates/index.json",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -3172,7 +3176,7 @@
    "x": 1150,
    "y": 3221,
    "width": 400,
-   "height": 266,
+   "height": 416,
    "angle": 0,
    "strokeColor": "#15803d",
    "backgroundColor": "#dcfce7",
@@ -3218,6 +3222,10 @@
     {
      "type": "arrow",
      "id": "o-o6b"
+    },
+    {
+     "type": "arrow",
+     "id": "o-o6c"
     }
    ],
    "updated": 1,
@@ -3228,9 +3236,9 @@
    "id": "e9-t",
    "type": "text",
    "x": 1171.8,
-   "y": 3252.75,
-   "width": 356.40000000000003,
-   "height": 202.5,
+   "y": 3260.25,
+   "width": 356.4,
+   "height": 337.5,
    "angle": 0,
    "strokeColor": "#0f172a",
    "backgroundColor": "transparent",
@@ -3250,13 +3258,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "Per-tool limits by host class:\nnmap (IPv4) only for owned\nhosts, in an owned range or\napproved; cdn_fronted, unverified\nand third_party get web checks;\nthird_party: nuclei without CVE\nor exposure templates;\nactive tags only with the active\nprofile; excluded tags never",
+   "text": "Per-tool limits by host class:\nnmap (IPv4) only for owned\nhosts, in an owned range or\napproved; cdn_fronted, unverified\nand third_party get web checks;\nthird_party: nuclei without CVE\nor exposure templates;\nactive tags only with the active\nprofile; excluded tags never;\na cve-check: only owned,\ncdn_fronted and unverified hosts\nin the newest snapshot, every CVE\nid in the template index; then\nonly those indexed templates,\non the snapshot's URLs",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "e9",
-   "originalText": "Per-tool limits by host class:\nnmap (IPv4) only for owned\nhosts, in an owned range or\napproved; cdn_fronted, unverified\nand third_party get web checks;\nthird_party: nuclei without CVE\nor exposure templates;\nactive tags only with the active\nprofile; excluded tags never",
+   "originalText": "Per-tool limits by host class:\nnmap (IPv4) only for owned\nhosts, in an owned range or\napproved; cdn_fronted, unverified\nand third_party get web checks;\nthird_party: nuclei without CVE\nor exposure templates;\nactive tags only with the active\nprofile; excluded tags never;\na cve-check: only owned,\ncdn_fronted and unverified hosts\nin the newest snapshot, every CVE\nid in the template index; then\nonly those indexed templates,\non the snapshot's URLs",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -3409,10 +3417,368 @@
    "autoResize": true
   },
   {
+   "id": "o6c",
+   "type": "rectangle",
+   "x": 1740,
+   "y": 3539,
+   "width": 360,
+   "height": 98,
+   "angle": 0,
+   "strokeColor": "#4b5563",
+   "backgroundColor": "#f3f4f6",
+   "fillStyle": "solid",
+   "strokeWidth": 2,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": {
+    "type": 3
+   },
+   "seed": 143547373,
+   "version": 1,
+   "versionNonce": 238608855,
+   "isDeleted": false,
+   "boundElements": [
+    {
+     "type": "text",
+     "id": "o6c-t"
+    },
+    {
+     "type": "arrow",
+     "id": "o-o6c"
+    },
+    {
+     "type": "arrow",
+     "id": "p-o6c"
+    }
+   ],
+   "updated": 1,
+   "link": null,
+   "locked": false
+  },
+  {
+   "id": "o6c-t",
+   "type": "text",
+   "x": 1758.0,
+   "y": 3554.25,
+   "width": 324.0,
+   "height": 67.5,
+   "angle": 0,
+   "strokeColor": "#0f172a",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 1,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": null,
+   "seed": 65887511,
+   "version": 1,
+   "versionNonce": 237771935,
+   "isDeleted": false,
+   "boundElements": null,
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "text": "Refused whole: rejected before\nany request; Runs page: state\nand the fixed reason",
+   "fontSize": 18,
+   "fontFamily": 8,
+   "textAlign": "center",
+   "verticalAlign": "middle",
+   "containerId": "o6c",
+   "originalText": "Refused whole: rejected before\nany request; Runs page: state\nand the fixed reason",
+   "lineHeight": 1.25,
+   "autoResize": true
+  },
+  {
+   "id": "o-o6c",
+   "type": "arrow",
+   "x": 1554,
+   "y": 3588.0,
+   "width": 182,
+   "height": 0.0,
+   "angle": 0,
+   "strokeColor": "#475569",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 2,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": null,
+   "seed": 252619554,
+   "version": 1,
+   "versionNonce": 185762714,
+   "isDeleted": false,
+   "boundElements": [
+    {
+     "type": "text",
+     "id": "o-o6c-t"
+    }
+   ],
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "points": [
+    [
+     0,
+     0.0
+    ],
+    [
+     182,
+     0.0
+    ]
+   ],
+   "lastCommittedPoint": null,
+   "startArrowhead": null,
+   "endArrowhead": "triangle",
+   "elbowed": false,
+   "startBinding": {
+    "elementId": "e9",
+    "focus": 0,
+    "gap": 4,
+    "fixedPoint": [
+     1.01,
+     0.8822115384615384
+    ]
+   },
+   "endBinding": {
+    "elementId": "o6c",
+    "focus": 0,
+    "gap": 4,
+    "fixedPoint": [
+     -0.011111111111111112,
+     0.5
+    ]
+   },
+   "fixedSegments": null,
+   "startIsSpecial": false,
+   "endIsSpecial": false
+  },
+  {
+   "id": "o-o6c-t",
+   "type": "text",
+   "x": 1590.4,
+   "y": 3570.5,
+   "width": 109.2,
+   "height": 35.0,
+   "angle": 0,
+   "strokeColor": "#475569",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 1,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": null,
+   "seed": 60466420,
+   "version": 1,
+   "versionNonce": 213859468,
+   "isDeleted": false,
+   "boundElements": null,
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "text": "a host or CVE\nid refused",
+   "fontSize": 14,
+   "fontFamily": 8,
+   "textAlign": "center",
+   "verticalAlign": "middle",
+   "containerId": "o-o6c",
+   "originalText": "a host or CVE\nid refused",
+   "lineHeight": 1.25,
+   "autoResize": true
+  },
+  {
+   "id": "p-o6c",
+   "type": "arrow",
+   "x": 2104,
+   "y": 3588.0,
+   "width": 466,
+   "height": 2435.0,
+   "angle": 0,
+   "strokeColor": "#475569",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 2,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": null,
+   "seed": 150620850,
+   "version": 1,
+   "versionNonce": 49231643,
+   "isDeleted": false,
+   "boundElements": [
+    {
+     "type": "text",
+     "id": "p-o6c-t"
+    }
+   ],
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "points": [
+    [
+     0,
+     0.0
+    ],
+    [
+     466,
+     0.0
+    ],
+    [
+     466,
+     -2435.0
+    ]
+   ],
+   "lastCommittedPoint": null,
+   "startArrowhead": null,
+   "endArrowhead": "triangle",
+   "elbowed": true,
+   "startBinding": {
+    "elementId": "o6c",
+    "focus": 0,
+    "gap": 4,
+    "fixedPoint": [
+     1.011111111111111,
+     0.5
+    ]
+   },
+   "endBinding": {
+    "elementId": "pub",
+    "focus": 0,
+    "gap": 4,
+    "fixedPoint": [
+     0.9333333333333333,
+     1.026143790849673
+    ]
+   },
+   "fixedSegments": [],
+   "startIsSpecial": false,
+   "endIsSpecial": false
+  },
+  {
+   "id": "p-o6c-t",
+   "type": "text",
+   "x": 2519.6,
+   "y": 3579.25,
+   "width": 100.8,
+   "height": 17.5,
+   "angle": 0,
+   "strokeColor": "#475569",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 1,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": null,
+   "seed": 80705660,
+   "version": 1,
+   "versionNonce": 157999092,
+   "isDeleted": false,
+   "boundElements": null,
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "text": "final status",
+   "fontSize": 14,
+   "fontFamily": 8,
+   "textAlign": "center",
+   "verticalAlign": "middle",
+   "containerId": "p-o6c",
+   "originalText": "final status",
+   "lineHeight": 1.25,
+   "autoResize": true
+  },
+  {
+   "id": "badge-11",
+   "type": "rectangle",
+   "x": 1562,
+   "y": 3540.0,
+   "width": 40,
+   "height": 28,
+   "angle": 0,
+   "strokeColor": "#0f172a",
+   "backgroundColor": "#0f172a",
+   "fillStyle": "solid",
+   "strokeWidth": 1,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": {
+    "type": 3
+   },
+   "seed": 23425555,
+   "version": 1,
+   "versionNonce": 33742510,
+   "isDeleted": false,
+   "boundElements": [
+    {
+     "type": "text",
+     "id": "badge-11-t"
+    }
+   ],
+   "updated": 1,
+   "link": null,
+   "locked": false
+  },
+  {
+   "id": "badge-11-t",
+   "type": "text",
+   "x": 1573.6,
+   "y": 3545.25,
+   "width": 16.8,
+   "height": 17.5,
+   "angle": 0,
+   "strokeColor": "#ffffff",
+   "backgroundColor": "transparent",
+   "fillStyle": "solid",
+   "strokeWidth": 1,
+   "strokeStyle": "solid",
+   "roughness": 2,
+   "opacity": 100,
+   "groupIds": [],
+   "frameId": null,
+   "roundness": null,
+   "seed": 26867100,
+   "version": 1,
+   "versionNonce": 77108592,
+   "isDeleted": false,
+   "boundElements": null,
+   "updated": 1,
+   "link": null,
+   "locked": false,
+   "text": "11",
+   "fontSize": 14,
+   "fontFamily": 8,
+   "textAlign": "center",
+   "verticalAlign": "middle",
+   "containerId": "badge-11",
+   "originalText": "11",
+   "lineHeight": 1.25,
+   "autoResize": true
+  },
+  {
    "id": "e10",
    "type": "rectangle",
    "x": 1150,
-   "y": 3587,
+   "y": 3737,
    "width": 400,
    "height": 165,
    "angle": 0,
@@ -3478,7 +3844,7 @@
    "id": "e10-t",
    "type": "text",
    "x": 1171.8,
-   "y": 3602.0,
+   "y": 3752.0,
    "width": 356.40000000000003,
    "height": 135.0,
    "angle": 0,
@@ -3514,7 +3880,7 @@
    "id": "o7",
    "type": "rectangle",
    "x": 1740,
-   "y": 3620.5,
+   "y": 3770.5,
    "width": 360,
    "height": 98,
    "angle": 0,
@@ -3552,7 +3918,7 @@
    "id": "o7-t",
    "type": "text",
    "x": 1779.6,
-   "y": 3635.75,
+   "y": 3785.75,
    "width": 280.8,
    "height": 67.5,
    "angle": 0,
@@ -3588,7 +3954,7 @@
    "id": "in-e10",
    "type": "rectangle",
    "x": 500,
-   "y": 3587,
+   "y": 3737,
    "width": 360,
    "height": 165,
    "angle": 0,
@@ -3630,7 +3996,7 @@
    "id": "in-e10-t",
    "type": "text",
    "x": 512.6,
-   "y": 3624.5,
+   "y": 3774.5,
    "width": 334.8,
    "height": 90.0,
    "angle": 0,
@@ -3976,7 +4342,7 @@
    "x": 70,
    "y": 3389.0,
    "width": 280,
-   "height": 363.0,
+   "height": 513.0,
    "angle": 0,
    "strokeColor": "#4b5563",
    "backgroundColor": "#f3f4f6",
@@ -4016,8 +4382,8 @@
    "id": "who-e9b-t",
    "type": "text",
    "x": 96.6,
-   "y": 3525.5,
-   "width": 226.8,
+   "y": 3600.5,
+   "width": 226.79999999999998,
    "height": 90.0,
    "angle": 0,
    "strokeColor": "#0f172a",
@@ -4138,7 +4504,7 @@
    "id": "ns",
    "type": "rectangle",
    "x": 500,
-   "y": 3962,
+   "y": 4112,
    "width": 360,
    "height": 120,
    "angle": 0,
@@ -4176,7 +4542,7 @@
    "id": "ns-t",
    "type": "text",
    "x": 550.4,
-   "y": 3977.0,
+   "y": 4127.0,
    "width": 259.20000000000005,
    "height": 90.0,
    "angle": 0,
@@ -4212,7 +4578,7 @@
    "id": "hosts",
    "type": "rectangle",
    "x": 1150,
-   "y": 3962,
+   "y": 4112,
    "width": 400,
    "height": 120,
    "angle": 0,
@@ -4254,7 +4620,7 @@
    "id": "hosts-t",
    "type": "text",
    "x": 1236.6,
-   "y": 3977.0,
+   "y": 4127.0,
    "width": 226.8,
    "height": 90.0,
    "angle": 0,
@@ -4290,7 +4656,7 @@
    "id": "pas",
    "type": "rectangle",
    "x": 1740,
-   "y": 3962,
+   "y": 4112,
    "width": 360,
    "height": 120,
    "angle": 0,
@@ -4328,7 +4694,7 @@
    "id": "pas-t",
    "type": "text",
    "x": 1779.6,
-   "y": 3988.25,
+   "y": 4138.25,
    "width": 280.8,
    "height": 67.5,
    "angle": 0,
@@ -5701,9 +6067,9 @@
    "id": "a-pub",
    "type": "arrow",
    "x": 2440.0,
-   "y": 1002,
+   "y": 992,
    "width": 0.0,
-   "height": 493,
+   "height": 483,
    "angle": 0,
    "strokeColor": "#475569",
    "backgroundColor": "transparent",
@@ -5735,7 +6101,7 @@
     ],
     [
      0.0,
-     -493
+     -483
     ]
    ],
    "lastCommittedPoint": null,
@@ -5748,7 +6114,7 @@
     "gap": 4,
     "fixedPoint": [
      0.5,
-     -0.027972027972027972
+     -0.026143790849673203
     ]
    },
    "endBinding": {
@@ -5768,8 +6134,8 @@
    "id": "a-pub-t",
    "type": "text",
    "x": 2389.6,
-   "y": 746.75,
-   "width": 100.80000000000001,
+   "y": 741.75,
+   "width": 100.8,
    "height": 17.5,
    "angle": 0,
    "strokeColor": "#475569",
@@ -6834,7 +7200,7 @@
    "id": "i-e10",
    "type": "arrow",
    "x": 864,
-   "y": 3669.5,
+   "y": 3819.5,
    "width": 282,
    "height": 0.0,
    "angle": 0,
@@ -6901,7 +7267,7 @@
    "id": "i-e10-t",
    "type": "text",
    "x": 984.0,
-   "y": 3660.75,
+   "y": 3810.75,
    "width": 42.0,
    "height": 17.5,
    "angle": 0,
@@ -7293,7 +7659,7 @@
     "gap": 4,
     "fixedPoint": [
      1.0142857142857142,
-     0.1349862258953168
+     0.09551656920077972
     ]
    },
    "endBinding": {
@@ -7349,7 +7715,7 @@
    "id": "w-e10",
    "type": "arrow",
    "x": 354,
-   "y": 3669.5,
+   "y": 3819.5,
    "width": 142,
    "height": 0.0,
    "angle": 0,
@@ -7396,7 +7762,7 @@
     "gap": 4,
     "fixedPoint": [
      1.0142857142857142,
-     0.7727272727272727
+     0.8391812865497076
     ]
    },
    "endBinding": {
@@ -7416,7 +7782,7 @@
    "id": "w-e10-t",
    "type": "text",
    "x": 404.0,
-   "y": 3660.75,
+   "y": 3810.75,
    "width": 42.0,
    "height": 17.5,
    "angle": 0,
@@ -7508,7 +7874,7 @@
     "gap": 4,
     "fixedPoint": [
      -0.01,
-     0.18421052631578946
+     0.11778846153846154
     ]
    },
    "fixedSegments": null,
@@ -7611,7 +7977,7 @@
     "gap": 4,
     "fixedPoint": [
      -0.01,
-     0.8157894736842105
+     0.5216346153846154
     ]
    },
    "fixedSegments": null,
@@ -8410,7 +8776,7 @@
     "gap": 4,
     "fixedPoint": [
      0.5,
-     -0.015037593984962405
+     -0.009615384615384616
     ]
    },
    "fixedSegments": null,
@@ -8457,7 +8823,7 @@
    "id": "c-e9",
    "type": "arrow",
    "x": 1350.0,
-   "y": 3491,
+   "y": 3641,
    "width": 0.0,
    "height": 92,
    "angle": 0,
@@ -8504,7 +8870,7 @@
     "gap": 4,
     "fixedPoint": [
      0.5,
-     1.0150375939849625
+     1.0096153846153846
     ]
    },
    "endBinding": {
@@ -8524,7 +8890,7 @@
    "id": "c-e9-t",
    "type": "text",
    "x": 1282.8,
-   "y": 3519.5,
+   "y": 3669.5,
    "width": 134.4,
    "height": 35.0,
    "angle": 0,
@@ -9431,7 +9797,7 @@
     "gap": 4,
     "fixedPoint": [
      1.01,
-     0.18421052631578946
+     0.11778846153846154
     ]
    },
    "endBinding": {
@@ -9534,7 +9900,7 @@
     "gap": 4,
     "fixedPoint": [
      1.01,
-     0.8157894736842105
+     0.5216346153846154
     ]
    },
    "endBinding": {
@@ -9590,7 +9956,7 @@
    "id": "o-o7",
    "type": "arrow",
    "x": 1554,
-   "y": 3669.5,
+   "y": 3819.5,
    "width": 182,
    "height": 0.0,
    "angle": 0,
@@ -9657,7 +10023,7 @@
    "id": "o-o7-t",
    "type": "text",
    "x": 1615.6,
-   "y": 3660.75,
+   "y": 3810.75,
    "width": 58.800000000000004,
    "height": 17.5,
    "angle": 0,
@@ -9757,7 +10123,7 @@
     "gap": 4,
     "fixedPoint": [
      0.13333333333333333,
-     1.027972027972028
+     1.026143790849673
     ]
    },
    "fixedSegments": [
@@ -9882,7 +10248,7 @@
     "gap": 4,
     "fixedPoint": [
      0.5,
-     1.027972027972028
+     1.026143790849673
     ]
    },
    "fixedSegments": [
@@ -10081,7 +10447,7 @@
     "gap": 4,
     "fixedPoint": [
      0.8666666666666667,
-     1.027972027972028
+     1.026143790849673
     ]
    },
    "fixedSegments": [
@@ -10142,7 +10508,7 @@
    "x": 1146,
    "y": 2681.0,
    "width": 46,
-   "height": 936.0,
+   "height": 1086.0,
    "angle": 0,
    "strokeColor": "#475569",
    "backgroundColor": "transparent",
@@ -10172,19 +10538,19 @@
    "points": [
     [
      0,
-     0.0
+     0
     ],
     [
      -46,
-     0.0
+     0
     ],
     [
      -46,
-     936.0
+     1086
     ],
     [
      0,
-     936.0
+     1086
     ]
    ],
    "lastCommittedPoint": null,
@@ -10217,7 +10583,7 @@
      ],
      "end": [
       -46,
-      936.0
+      1086.0
      ],
      "index": 2
     }
@@ -10228,10 +10594,10 @@
   {
    "id": "a-inv-t",
    "type": "text",
-   "x": 1028.6,
-   "y": 3131.5,
-   "width": 142.8,
-   "height": 35.0,
+   "x": 1062.2,
+   "y": 3189.0,
+   "width": 75.6,
+   "height": 70.0,
    "angle": 0,
    "strokeColor": "#475569",
    "backgroundColor": "transparent",
@@ -10253,13 +10619,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "inventory probes,\nbefore approval",
+   "text": "inventory\nprobes,\nbefore\napproval",
    "fontSize": 14,
    "fontFamily": 8,
    "textAlign": "center",
    "verticalAlign": "middle",
    "containerId": "a-inv",
-   "originalText": "inventory probes,\nbefore approval",
+   "originalText": "inventory\nprobes,\nbefore\napproval",
    "lineHeight": 1.25,
    "autoResize": true
   },
@@ -10341,7 +10707,7 @@
    "id": "n-dns",
    "type": "arrow",
    "x": 1180.0,
-   "y": 3756,
+   "y": 3906,
    "width": 500.0,
    "height": 202,
    "angle": 0,
@@ -10430,7 +10796,7 @@
    "id": "n-dns-t",
    "type": "text",
    "x": 871.2,
-   "y": 3839.5,
+   "y": 3989.5,
    "width": 117.60000000000001,
    "height": 35.0,
    "angle": 0,
@@ -10468,7 +10834,7 @@
    "id": "badge-5",
    "type": "rectangle",
    "x": 1194,
-   "y": 3764,
+   "y": 3914,
    "width": 40,
    "height": 28,
    "angle": 0,
@@ -10504,7 +10870,7 @@
    "id": "badge-5-t",
    "type": "text",
    "x": 1209.8,
-   "y": 3769.25,
+   "y": 3919.25,
    "width": 8.4,
    "height": 17.5,
    "angle": 0,
@@ -10542,7 +10908,7 @@
    "id": "n-inv",
    "type": "arrow",
    "x": 1270.0,
-   "y": 3756,
+   "y": 3906,
    "width": 0.0,
    "height": 202,
    "angle": 0,
@@ -10609,7 +10975,7 @@
    "id": "n-inv-t",
    "type": "text",
    "x": 1232.2,
-   "y": 3839.5,
+   "y": 3989.5,
    "width": 75.60000000000001,
    "height": 35.0,
    "angle": 0,
@@ -10645,7 +11011,7 @@
    "id": "n-act",
    "type": "arrow",
    "x": 1430.0,
-   "y": 3756,
+   "y": 3906,
    "width": 0.0,
    "height": 202,
    "angle": 0,
@@ -10714,7 +11080,7 @@
    "id": "n-act-t",
    "type": "text",
    "x": 1404.8,
-   "y": 3839.5,
+   "y": 3989.5,
    "width": 50.400000000000006,
    "height": 35.0,
    "angle": 0,
@@ -10752,7 +11118,7 @@
    "id": "badge-9",
    "type": "rectangle",
    "x": 1444.0,
-   "y": 3764,
+   "y": 3914,
    "width": 40,
    "height": 28,
    "angle": 0,
@@ -10788,7 +11154,7 @@
    "id": "badge-9-t",
    "type": "text",
    "x": 1459.8,
-   "y": 3769.25,
+   "y": 3919.25,
    "width": 8.4,
    "height": 17.5,
    "angle": 0,
@@ -10826,7 +11192,7 @@
    "id": "n-pas",
    "type": "arrow",
    "x": 1520.0,
-   "y": 3756,
+   "y": 3906,
    "width": 400.0,
    "height": 202,
    "angle": 0,
@@ -10913,7 +11279,7 @@
    "id": "n-pas-t",
    "type": "text",
    "x": 1678.0,
-   "y": 3839.5,
+   "y": 3989.5,
    "width": 84.0,
    "height": 35.0,
    "angle": 0,
@@ -10948,7 +11314,7 @@
   {
    "id": "legend",
    "type": "rectangle",
-   "x": 2700,
+   "x": 2740,
    "y": 34,
    "width": 440,
    "height": 526,
@@ -10977,7 +11343,7 @@
   {
    "id": "legend-tab",
    "type": "rectangle",
-   "x": 2714,
+   "x": 2754,
    "y": 46,
    "width": 92.80000000000001,
    "height": 36,
@@ -11013,7 +11379,7 @@
   {
    "id": "legend-tab-t",
    "type": "text",
-   "x": 2728,
+   "x": 2768,
    "y": 52.75,
    "width": 64.80000000000001,
    "height": 22.5,
@@ -11051,7 +11417,7 @@
   {
    "id": "lgc-app",
    "type": "rectangle",
-   "x": 2720,
+   "x": 2760,
    "y": 96,
    "width": 195,
    "height": 58,
@@ -11087,7 +11453,7 @@
   {
    "id": "lgc-app-t",
    "type": "text",
-   "x": 2758.1,
+   "x": 2798.1,
    "y": 113.75,
    "width": 118.80000000000001,
    "height": 22.5,
@@ -11125,7 +11491,7 @@
   {
    "id": "lgc-safe",
    "type": "rectangle",
-   "x": 2925,
+   "x": 2965,
    "y": 96,
    "width": 195,
    "height": 58,
@@ -11161,7 +11527,7 @@
   {
    "id": "lgc-safe-t",
    "type": "text",
-   "x": 2968.5,
+   "x": 3008.5,
    "y": 113.75,
    "width": 108.0,
    "height": 22.5,
@@ -11199,7 +11565,7 @@
   {
    "id": "lgc-untrusted",
    "type": "rectangle",
-   "x": 2720,
+   "x": 2760,
    "y": 160,
    "width": 195,
    "height": 58,
@@ -11235,7 +11601,7 @@
   {
    "id": "lgc-untrusted-t",
    "type": "text",
-   "x": 2731.1,
+   "x": 2771.1,
    "y": 166.5,
    "width": 172.8,
    "height": 45.0,
@@ -11273,7 +11639,7 @@
   {
    "id": "lgc-data",
    "type": "rectangle",
-   "x": 2925,
+   "x": 2965,
    "y": 160,
    "width": 195,
    "height": 58,
@@ -11309,7 +11675,7 @@
   {
    "id": "lgc-data-t",
    "type": "text",
-   "x": 2952.3,
+   "x": 2992.3,
    "y": 166.5,
    "width": 140.4,
    "height": 45.0,
@@ -11347,7 +11713,7 @@
   {
    "id": "lgc-cred",
    "type": "rectangle",
-   "x": 2720,
+   "x": 2760,
    "y": 224,
    "width": 195,
    "height": 58,
@@ -11383,7 +11749,7 @@
   {
    "id": "lgc-cred-t",
    "type": "text",
-   "x": 2763.5,
+   "x": 2803.5,
    "y": 241.75,
    "width": 108.0,
    "height": 22.5,
@@ -11421,7 +11787,7 @@
   {
    "id": "lg-zone",
    "type": "rectangle",
-   "x": 2720,
+   "x": 2760,
    "y": 290,
    "width": 400,
    "height": 44,
@@ -11457,7 +11823,7 @@
   {
    "id": "lg-zone-t",
    "type": "text",
-   "x": 2774.2,
+   "x": 2814.2,
    "y": 300.75,
    "width": 291.6,
    "height": 22.5,
@@ -11495,7 +11861,7 @@
   {
    "id": "lg-chain",
    "type": "rectangle",
-   "x": 2720,
+   "x": 2760,
    "y": 344,
    "width": 400,
    "height": 44,
@@ -11531,7 +11897,7 @@
   {
    "id": "lg-chain-t",
    "type": "text",
-   "x": 2747.2,
+   "x": 2787.2,
    "y": 354.75,
    "width": 345.6,
    "height": 22.5,
@@ -11569,7 +11935,7 @@
   {
    "id": "lg-flow-a",
    "type": "rectangle",
-   "x": 2724,
+   "x": 2764,
    "y": 408,
    "width": 12,
    "height": 12,
@@ -11603,7 +11969,7 @@
   {
    "id": "lg-flow-b",
    "type": "rectangle",
-   "x": 2824,
+   "x": 2864,
    "y": 408,
    "width": 12,
    "height": 12,
@@ -11637,7 +12003,7 @@
   {
    "id": "lg-flow",
    "type": "arrow",
-   "x": 2740,
+   "x": 2780,
    "y": 414,
    "width": 80,
    "height": 0,
@@ -11701,7 +12067,7 @@
   {
    "id": "lg-flow-l",
    "type": "text",
-   "x": 2856,
+   "x": 2896,
    "y": 405.25,
    "width": 176.4,
    "height": 17.5,
@@ -11739,7 +12105,7 @@
   {
    "id": "lg-cred-a",
    "type": "rectangle",
-   "x": 2724,
+   "x": 2764,
    "y": 442,
    "width": 12,
    "height": 12,
@@ -11773,7 +12139,7 @@
   {
    "id": "lg-cred-b",
    "type": "rectangle",
-   "x": 2824,
+   "x": 2864,
    "y": 442,
    "width": 12,
    "height": 12,
@@ -11807,7 +12173,7 @@
   {
    "id": "lg-cred",
    "type": "arrow",
-   "x": 2740,
+   "x": 2780,
    "y": 448,
    "width": 80,
    "height": 0,
@@ -11871,7 +12237,7 @@
   {
    "id": "lg-cred-l",
    "type": "text",
-   "x": 2856,
+   "x": 2896,
    "y": 439.25,
    "width": 168.0,
    "height": 17.5,
@@ -11909,7 +12275,7 @@
   {
    "id": "lg-badge",
    "type": "rectangle",
-   "x": 2724,
+   "x": 2764,
    "y": 476,
    "width": 40,
    "height": 28,
@@ -11945,7 +12311,7 @@
   {
    "id": "lg-badge-t",
    "type": "text",
-   "x": 2739.8,
+   "x": 2779.8,
    "y": 481.25,
    "width": 8.4,
    "height": 17.5,
@@ -11983,7 +12349,7 @@
   {
    "id": "lg-badge-l",
    "type": "text",
-   "x": 2856,
+   "x": 2896,
    "y": 481.25,
    "width": 201.60000000000002,
    "height": 17.5,
@@ -12021,10 +12387,10 @@
   {
    "id": "flows",
    "type": "rectangle",
-   "x": 2700,
-   "y": 3402.0,
+   "x": 2740,
+   "y": 3462.0,
    "width": 440,
-   "height": 720.0,
+   "height": 810.0,
    "angle": 0,
    "strokeColor": "#334155",
    "backgroundColor": "#ffffff",
@@ -12050,8 +12416,8 @@
   {
    "id": "flows-tab",
    "type": "rectangle",
-   "x": 2714,
-   "y": 3414.0,
+   "x": 2754,
+   "y": 3474.0,
    "width": 179.20000000000002,
    "height": 36,
    "angle": 0,
@@ -12086,8 +12452,8 @@
   {
    "id": "flows-tab-t",
    "type": "text",
-   "x": 2728,
-   "y": 3420.75,
+   "x": 2768,
+   "y": 3480.75,
    "width": 151.20000000000002,
    "height": 22.5,
    "angle": 0,
@@ -12124,10 +12490,10 @@
   {
    "id": "flows-list",
    "type": "text",
-   "x": 2720,
-   "y": 3466.0,
+   "x": 2760,
+   "y": 3526.0,
    "width": 334.8,
-   "height": 630.0,
+   "height": 720.0,
    "angle": 0,
    "strokeColor": "#0f172a",
    "backgroundColor": "transparent",
@@ -12149,13 +12515,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "1   Domain added, with the\n    ownership statement\n\n2   Brain checks the scope and\n    writes the job file\n\n3   Job runner reads and\n    checks the job\n\n4   Scope status published: the\n    TXT record you publish\n\n5   DNS proof: TXT question to\n    each of your nameservers\n\n6   Inventory: probes to every\n    host that passes the gates\n\n7   Admin approves one\n    inventory\n\n8   Full job: approval bound,\n    new hosts held back\n\n9   Active checks to approved\n    hosts only\n\n10  Admin reads each outcome",
+   "text": "1   Domain added, with the\n    ownership statement\n\n2   Brain checks the scope and\n    writes the job file\n\n3   Job runner reads and\n    checks the job\n\n4   Scope status published: the\n    TXT record you publish\n\n5   DNS proof: TXT question to\n    each of your nameservers\n\n6   Inventory: probes to every\n    host that passes the gates\n\n7   Admin approves one\n    inventory\n\n8   Full job: approval bound,\n    new hosts held back\n\n9   Active checks to approved\n    hosts only\n\n10  Admin reads each outcome\n\n11  Targeted check: refused\n    whole, or run on the\n    snapshot's URLs",
    "fontSize": 18,
    "fontFamily": 8,
    "textAlign": "left",
    "verticalAlign": "top",
    "containerId": null,
-   "originalText": "1   Domain added, with the\n    ownership statement\n\n2   Brain checks the scope and\n    writes the job file\n\n3   Job runner reads and\n    checks the job\n\n4   Scope status published: the\n    TXT record you publish\n\n5   DNS proof: TXT question to\n    each of your nameservers\n\n6   Inventory: probes to every\n    host that passes the gates\n\n7   Admin approves one\n    inventory\n\n8   Full job: approval bound,\n    new hosts held back\n\n9   Active checks to approved\n    hosts only\n\n10  Admin reads each outcome",
+   "originalText": "1   Domain added, with the\n    ownership statement\n\n2   Brain checks the scope and\n    writes the job file\n\n3   Job runner reads and\n    checks the job\n\n4   Scope status published: the\n    TXT record you publish\n\n5   DNS proof: TXT question to\n    each of your nameservers\n\n6   Inventory: probes to every\n    host that passes the gates\n\n7   Admin approves one\n    inventory\n\n8   Full job: approval bound,\n    new hosts held back\n\n9   Active checks to approved\n    hosts only\n\n10  Admin reads each outcome\n\n11  Targeted check: refused\n    whole, or run on the\n    snapshot's URLs",
    "lineHeight": 1.25,
    "autoResize": true
   }

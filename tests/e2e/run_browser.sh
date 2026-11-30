@@ -103,6 +103,8 @@ seed=$(docker exec -i "$BR" python3 -B -c "$(cat "$ROOT/tests/e2e/nvd_seed.py")"
 check "nvd one answered lookup is filled for php 8.2.20 from a recorded fixture ($seed)" $src "$seed"
 docker exec "$BW" python3 -B /src/tests/browser/browser_driver.py --base http://brain:8080 --nvd seeded \
   ${SHOTS:+--shots /home/pwuser/shots} >>"$WORK/driver.log" 2>&1 || rc=1
+# the brain's own lines about the template index, check outcomes and its scheduler, for the record of this run
+docker logs "$BR" 2>&1 | grep -E '^(checks|scheduler|nvd|feeds): ' | tail -40 | sed 's/^/brain log: /' >>"$WORK/driver.log"
 cat "$WORK/driver.log"
 PASS=$((PASS + $(grep -c '^PASS' "$WORK/driver.log"))); FAIL=$((FAIL + $(grep -c '^FAIL' "$WORK/driver.log")))
 if [ $rc -ne 0 ] && ! grep -q '^FAIL' "$WORK/driver.log"; then FAIL=$((FAIL+1)); echo "FAIL browser_driver.py exited $rc"; fi

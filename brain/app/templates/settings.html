@@ -91,6 +91,16 @@
 {% if feeds.refused_reason %}<p class="rule">The newest published feed files were refused at <span class="nowrap">{{ feeds.refused_at|t }}</span>: {{ feeds.refused_words }}. The data loaded before is kept.</p>{% endif %}
 </section>
 
+<section class="card" id="template-index">
+<h2>Template index</h2>
+<p class="note">Read-only: the scanner publishes, for its pinned template set, which CVE ids have a detection template a targeted check can run. The brain loads it in the background. Used for the Check column of candidate CVEs.</p>
+<dl class="facts">
+<dt>state</dt><dd>{% if tindex.loaded %}loaded at <span class="nowrap">{{ tindex.loaded_at|t }}</span>{% else %}not loaded: the scanner has not published the index yet{% endif %}</dd>
+<dt>checks</dt><dd>{% if tindex.loaded %}<code>{{ tindex.rows|n }}</code> CVE id(s) with a check, template set {{ tindex.version or "version not given" }}{% else %}-{% endif %}</dd>
+</dl>
+{% if tindex.refused_reason %}<p class="rule">The newest published template index was refused at <span class="nowrap">{{ tindex.refused_at|t }}</span>: {{ tindex.refused_words }}. The index loaded before is kept.</p>{% endif %}
+</section>
+
 <section class="card" id="nvd">
 <h2>Vulnerability lookups (NVD)</h2>
 <p class="note">Read-only: set with <code>MOMUS_NVD_*</code> variables and a restart (<a href="/docs/version-watch">version watch</a>); the key itself is never shown. Off by default.</p>

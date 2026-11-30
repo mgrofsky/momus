@@ -46,6 +46,8 @@ WATCH = {"id": "php-example", "name": "PHP example", "product": "php", "cves": [
 def good_job(jid="full-1", jtype="full", **over):
     if jtype == "version-watch" and "options" not in over:     # a version-watch job needs at least one watch
         over["options"] = {"watches": [dict(WATCH)]}
+    if jtype == "cve-check" and "options" not in over:         # a cve-check job names its CVE ids and hosts
+        over["options"] = {"cves": ["CVE-2099-0001"], "hosts": ["www.example.test"]}
     # created_at: now (a job dated more than five minutes ahead is refused, so a fixed future date would not work)
     job = {"schema": R.SCHEMA, "id": jid, "type": jtype, "created_at": _iso_ago(0),
            "scope": {"domains": ["example.test"], "exclude": [".legacy.example.test", "192.0.2.0/28"],
@@ -998,6 +1000,10 @@ class Jobctl(Base):
         self.assertEqual(job["scope"]["domains"], ["example.test"])
         self.assertEqual(job["scope"]["ownership"][0]["attested_by"], "Ada Owner")
         self.assertNotIn("state", doc["scope"]["ownership"][0])
+        rc, out = self.jc("submit", "cve-check", "--id", "chk-9", "--cve", "CVE-2099-0001", "--check-host", "www.example.test")
+        self.assertEqual((rc, out.strip()), (0, "chk-9"))
+        job = R.validate_job(rj(os.path.join(self.jobs, "chk-9.json")), "chk-9")
+        self.assertEqual(job["options"], {"cves": ["CVE-2099-0001"], "hosts": ["www.example.test"]})
 
     def test_approve_needs_finished_inventory(self):
         self.jc("attest", "example.test", "--by", "Ada")
@@ -1495,3 +1501,201 @@ class Feeds(Base):
         self.assertEqual(rj(os.path.join(self.feeds_dir(), "latest.json"))["epss"]["rows"], 3)
         with open(os.path.join(self.feeds_dir(), "epss.csv")) as fh:
             self.assertNotIn("CVE-2099", fh.read())
+
+
+# ---------------------------------------------------------------- cve-check jobs
+CHECK = {"cves": ["CVE-2099-0002", "CVE-2099-0001"], "hosts": ["www.example.test", "app.example.test"]}
+
+
+class CheckValidation(unittest.TestCase):
+    def bad(self, opts, contains, value=None, lab=None, **over):
+        with self.assertRaises(R.Invalid) as cm:
+            R.validate_job(good_job(jid="chk-1", jtype="cve-check", options=opts, **over), "chk-1", lab)
+        self.assertIn(contains, str(cm.exception))
+        if value:
+            self.assertNotIn(value, str(cm.exception))
+
+    def test_good_options_sorted(self):
+        j = R.validate_job(good_job(jid="chk-1", jtype="cve-check", options=dict(CHECK)), "chk-1", None)
+        self.assertEqual(j["options"], {"cves": ["CVE-2099-0001", "CVE-2099-0002"], "hosts": ["app.example.test", "www.example.test"]})
+
+    def test_exact_keys_and_nothing_free_form(self):
+        self.bad({}, "needs cves and hosts")
+        self.bad({"cves": ["CVE-2099-0001"]}, "needs cves and hosts")
+        self.bad(dict(CHECK, templates=["x.yaml"]), "options: unknown field 'templates'")
+        self.bad(dict(CHECK, tags="rce"), "options: unknown field 'tags'")
+        self.bad(dict(CHECK, url="https://evil.test/"), "options: unknown field 'url'")
+
+    def test_cve_ids(self):
+        for v in ("cve-2099-0001", "CVE-99-0001", "CVE-2099-123", "CVE-2099-12345678", "CVE-2099-0001\n", "CVE-2099-0001;id",
+                  "../x.yaml", "", 7, None, ["CVE-2099-0001"]):
+            self.bad(dict(CHECK, cves=[v]), "options.cves[0]: not a CVE id", value=v if isinstance(v, str) and len(v) > 3 else None)
+        self.bad(dict(CHECK, cves=[]), "at least one CVE id")
+        self.bad(dict(CHECK, cves=["CVE-2099-0001", "CVE-2099-0001"]), "listed twice")
+        self.bad(dict(CHECK, cves=[f"CVE-2099-{1000 + i}" for i in range(21)]), "options.cves: more than 20 entries")
+        self.bad(dict(CHECK, cves="CVE-2099-0001"), "options.cves: must be a list")
+
+    def test_host_names(self):
+        for v in ("WWW.example.test", "www.example.test.", "*.example.test", "https://www.example.test/", "192.0.2.1",
+                  "a b.example.test", "$(id).example.test", "", None):
+            self.bad(dict(CHECK, hosts=[v]), "options.hosts[0]: ", value=v if isinstance(v, str) and len(v) > 3 else None)
+        self.bad(dict(CHECK, hosts=[]), "at least one host name")
+        self.bad(dict(CHECK, hosts=["a.example.test", "a.example.test"]), "listed twice")
+        self.bad(dict(CHECK, hosts=[f"h{i}.example.test" for i in range(51)]), "options.hosts: more than 50 entries")
+
+    def test_scope_lab_and_age_rules_apply(self):
+        j = good_job(jid="chk-1", jtype="cve-check", options=dict(CHECK)); j["scope"]["domains"] = []; j["scope"]["ownership"] = []
+        with self.assertRaises(R.Invalid) as cm:
+            R.validate_job(j, "chk-1", None)
+        self.assertIn("at least one domain", str(cm.exception))
+        lab = {"targets": ["target.demo.test"], "cidr": "10.89.47.0/24"}
+        with self.assertRaises(R.Invalid) as cm:
+            R.validate_job(good_job(jid="chk-1", jtype="cve-check", options=dict(CHECK), lab=lab), "chk-1", None)
+        self.assertIn("not started in lab mode", str(cm.exception))
+        j = R.validate_job(good_job(jid="chk-1", jtype="cve-check", options=dict(CHECK), lab=lab), "chk-1", LAB)
+        self.assertEqual(j["lab"]["targets"], ["target.demo.test"])
+
+    def test_a_cve_check_job_runs_under_its_lanes_and_binds_its_approval(self):
+        self.assertIn("cve-check", R.ACTIVE_TYPES)
+        lanes = [x["key"] for x in R.new_progress("cve-check", False)["phases"]]
+        self.assertEqual(lanes, ["scope", "recon:0-preflight", "recon:8-nuclei", "recon:9-manifest", "ingest", "snapshot",
+                                 "report", "publish-report"])
+
+
+class CheckJob(Base):
+    """job_cve_check through the runner with recon.sh stood in for: refusals reject the job whole, before ingest."""
+    def run_check(self, result, rc=None, lab=False):
+        calls = []
+
+        def run_step(self_, key, job, phase, argv, logname, extra_env=None, cwd=None):
+            calls.append((phase, argv, self_.env(job, extra_env)))
+            if phase == "recon":
+                rdir = os.path.join(self.root, "runs", job["id"])
+                self.assertEqual(rj(os.path.join(rdir, R.CHECK_JOB_FILE)), job["options"])
+                if result is not None:
+                    wr(os.path.join(rdir, R.CHECK_RESULT_FILE), json.dumps(result))
+                return rc if rc is not None else (3 if result and "refused" in result else 0)
+            if phase == "ingest":
+                make_db(os.path.join(self.root, "data", "scan.sqlite"), job["id"])
+            if phase == "report":
+                os.makedirs(os.path.join(self.root, "reports"), exist_ok=True)
+                wr(os.path.join(self.root, "reports", f"{job['id']}.html"), "<html></html>")
+            return 0
+        appr = {"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1", "approved_by": "Ada"}
+        job = good_job(jid="chk-1", jtype="cve-check", options=dict(CHECK))
+        job["scope"]["approval"] = appr
+        inv = os.path.join(self.root, "runs", "inv-1")
+        os.makedirs(inv, exist_ok=True)
+        wr(os.path.join(inv, "manifest.json"), json.dumps({"rc": 0, "inventory_only": True, "inventory": {
+            "domains": ["example.test"], "lab_targets": [], "hosts": {"www.example.test": {"ips": ["198.51.100.7"], "class": "owned"}}}}))
+        wr(os.path.join(inv, ".done"), "")
+        self.put("chk-1.json", job)
+        with mock.patch.object(R.Runner, "run_step", run_step):
+            self.r.step()
+        return self.status("chk-1"), calls
+
+    def test_every_refusal_is_a_rejection_with_its_fixed_reason_and_nothing_after_recon(self):
+        for code, reason in R.CHECK_REFUSALS.items():
+            shutil.rmtree(os.path.join(self.root, "state", "finished"), ignore_errors=True)
+            for d in ("status",):
+                for f in os.listdir(os.path.join(self.pub, d)):
+                    os.unlink(os.path.join(self.pub, d, f))
+            st, calls = self.run_check({"refused": code})
+            self.assertEqual((st["state"], st["reason"]), ("rejected", reason), code)
+            self.assertEqual([c[0] for c in calls], ["recon"], code)      # no ingest, no snapshot, no report
+            self.assertNotIn("cve_check", st)
+
+    def test_an_unknown_refusal_code_or_a_missing_result_is_a_failure(self):
+        st, calls = self.run_check({"refused": "something-else"})
+        self.assertEqual(st["state"], "failed")
+        self.assertEqual([c[0] for c in calls], ["recon"])
+
+    def test_results_go_to_the_status_as_counts_fixed_words_and_host_positions(self):
+        result = {"cves": [{"id": "CVE-2099-0001", "templates": 2, "matched_hosts": ["www.example.test"], "incomplete_hosts": [],
+                            "skipped": None},
+                           {"id": "CVE-2099-0002", "templates": 0, "matched_hosts": [], "incomplete_hosts": [], "skipped": "active-profile"}],
+                  "hosts": [{"host": "www.example.test", "outcome": "matched"}, {"host": "app.example.test", "outcome": "no known endpoint"}]}
+        st, calls = self.run_check(result)
+        self.assertEqual(st["state"], "done")
+        self.assertEqual([c[0] for c in calls], ["recon", "ingest", "report"])
+        self.assertEqual(st["run_id"], "chk-1")
+        self.assertEqual(st["cve_check"]["hosts"], [{"index": 0, "outcome": "no known endpoint"}, {"index": 1, "outcome": "matched"}])
+        self.assertEqual(st["cve_check"]["cves"], [{"id": "CVE-2099-0001", "templates": 2, "skipped": None, "matched": [1], "not_completed": []},
+                                                   {"id": "CVE-2099-0002", "templates": 0, "skipped": "active-profile", "matched": [],
+                                                    "not_completed": []}])
+        self.assertNotIn("example.test", json.dumps(st["cve_check"]))   # host names never go into a status file
+        argv = calls[0][1]
+        self.assertEqual(argv[2:6], ["--run-id", "chk-1", "--cve-check", os.path.join(self.root, "runs", "chk-1", R.CHECK_JOB_FILE)])
+        self.assertNotIn("SCAN_LAB_TEMPLATES", calls[0][2])               # a job that is not a lab job never sees them
+        self.assertNotIn("--lab-templates", calls[1][1])                  # nor does its ingest
+
+    def test_a_result_out_of_form_is_dropped(self):
+        row = {"id": "CVE-2099-0001", "templates": 1, "matched_hosts": [], "incomplete_hosts": [], "skipped": None}
+        for bad in ({"cves": [dict(row, id="CVE-2099-0009")], "hosts": []},
+                    {"cves": [dict(row, skipped="<b>")], "hosts": []},
+                    {"cves": [dict(row, matched_hosts=["evil.test"])], "hosts": []},
+                    {"cves": [dict(row, matched_hosts=["www.example.test"], incomplete_hosts=["www.example.test"])], "hosts": []},
+                    {"cves": [dict(row, matched_hosts="www.example.test")], "hosts": []},
+                    {"cves": [], "hosts": [{"host": "evil.test", "outcome": "matched"}]},
+                    {"cves": [], "hosts": [{"host": "www.example.test", "outcome": "requests failed"}]}):
+            self.assertEqual(R.read_check_result(self.write_tmp(bad), {"cves": ["CVE-2099-0001", "CVE-2099-0002"],
+                                                                       "hosts": ["app.example.test", "www.example.test"]}), {})
+
+    def write_tmp(self, doc):
+        p = os.path.join(self.tmp, "result.json")
+        wr(p, json.dumps(doc))
+        return p
+
+
+class TemplateIndexPublished(Base):
+    def setUp(self):
+        super().setUp()
+        conf = os.path.join(self.tmp, "config")
+        os.makedirs(conf)
+        wr(os.path.join(conf, "exclude_tags.txt"), "dos\nintrusive\n")
+        self.cur = os.path.join(self.root, "templates", "current")
+        os.makedirs(os.path.join(self.cur, "http"))
+        wr(os.path.join(self.cur, ".momus-ok"), "x")
+        wr(os.path.join(self.cur, "http", "a.yaml"), "id: a\ninfo:\n  severity: high\n  tags: cve\n  classification:\n    cve-id: CVE-2099-0001\nhttp:\n  - method: GET\n")
+
+    def test_published_from_the_index_only(self):
+        self.assertTrue(self.r.publish_template_index())
+        doc = rj(os.path.join(self.pub, "templates", "index.json"))
+        self.assertEqual(doc["cves"], [])                 # no index in the set yet: no CVE checks, never guessed
+        R.TI.write_index(self.cur, R.TI.build(self.cur))
+        self.r.publish_template_index()
+        doc = rj(os.path.join(self.pub, "templates", "index.json"))
+        self.assertEqual((doc["schema"], doc["cves"]), ("momus-template-index-v1", [{"id": "CVE-2099-0001", "checks": 1, "profile": "safe"}]))
+
+    def test_lab_templates_only_in_lab_mode(self):
+        lab_dir = os.path.join(self.tmp, "lab-templates")
+        os.makedirs(os.path.join(lab_dir, "http"))
+        wr(os.path.join(lab_dir, "http", "lab.yaml"), "id: lab\ninfo:\n  severity: high\n  classification:\n    cve-id: CVE-2099-0777\nhttp:\n  - method: GET\n")
+        with mock.patch.object(R, "LAB_TEMPLATES", lab_dir):
+            self.r.publish_template_index()
+            self.assertNotIn("CVE-2099-0777", rd(os.path.join(self.pub, "templates", "index.json")))
+            lab = R.Runner(self.root, self.jobs, self.pub, lab_env=LAB, app=self.tmp, log=self.logs.append)
+            lab.publish_template_index()
+            self.assertIn("CVE-2099-0777", rd(os.path.join(self.pub, "templates", "index.json")))
+
+    def test_update_templates_writes_the_index_before_the_rename(self):
+        def run_step(self_, key, job, phase, argv, logname, extra_env=None, cwd=None):
+            new = argv[argv.index("-update-template-dir") + 1]
+            for i in range(1001):
+                wr(os.path.join(new, f"t{i}.yaml"), f"id: t{i}\ninfo:\n  severity: low\n")
+            os.makedirs(os.path.join(new, "http"))
+            wr(os.path.join(new, "http", "c.yaml"), "id: c\ninfo:\n  severity: high\n  classification:\n    cve-id: CVE-2099-0003\nhttp:\n  - method: GET\n")
+            return 0
+        renamed = []
+        real_rename = os.rename
+
+        def rename(a, b):
+            if b.endswith(os.path.join("templates", "current")):
+                renamed.append(os.path.exists(os.path.join(a, R.TI.INDEX_FILE)))
+            return real_rename(a, b)
+        self.put("upd-1.json", good_job(jid="upd-1", jtype="update-templates"))
+        with mock.patch.object(R.Runner, "run_step", run_step), mock.patch.object(R.os, "rename", rename):
+            self.r.step()
+        self.assertEqual(self.status("upd-1")["state"], "done")
+        self.assertEqual(renamed, [True])
+        self.assertIn("CVE-2099-0003", rd(os.path.join(self.pub, "templates", "index.json")))

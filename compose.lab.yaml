@@ -28,8 +28,11 @@ services:
     dns: [10.89.47.53]
     # The lab makes no outbound request, so a small fixture pair stands in for the EPSS and KEV downloads. The runner
     # passes this folder to ingest only for a lab job in lab mode; a real install has no such mount.
+    # The lab's one detection template, for the invented CVE id the lab feeds and the lab's stored NVD answer use. The
+    # runner indexes and passes this folder only in lab mode, and only to a lab cve-check job.
     volumes:
       - ./demo/feeds:/opt/lab-feeds:ro
+      - ./demo/templates:/opt/lab-templates:ro
     networks: !override
       lab:
         ipv4_address: 10.89.47.2
@@ -83,13 +86,14 @@ services:
       context: ./demo
       dockerfile: target/Dockerfile
     image: momus-demo-target
+    command: ["--access-log"]         # one line per request on the container's log (the end-to-end tests read it)
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     networks:
       lab:
         ipv4_address: 10.89.47.10
-        aliases: [target.demo.test, notice.demo.test]
+        aliases: [target.demo.test, notice.demo.test, vulnerable.demo.test, patched.demo.test]
 
 networks:
   brain_net:

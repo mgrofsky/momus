@@ -147,7 +147,7 @@ Put the UI behind a network control as well (a VPN, or an allow-list at the prox
 
 ## Watching a job
 
-While a job is written, queued, or running, every signed-in page shows an activity strip below the top bar: the job type, its phase in words and the tool running, the run's host counts so far, the elapsed time, one sentence on when the pages' data changes, and a link to the job's page, where the live run view lists every phase. Overview, Findings, Assets, and Domains show only the published snapshot, which an inventory, full run, or recheck publishes at its "Publish the snapshot" step near its end (an inventory adds hosts but no findings; version-watch, DNS proof, retention, and template jobs change none of the four). When the strip's scan job ends, those four pages fetch their data once without a reload; other pages, where you may be typing, offer a Reload link instead.
+While a job is written, queued, or running, every signed-in page shows an activity strip below the top bar: the job type, its phase in words and the tool running, the run's host counts so far, the elapsed time, one sentence on when the pages' data changes, and a link to the job's page, where the live run view lists every phase. Overview, Findings, Assets, and Domains show only the published snapshot, which an inventory, full run, recheck, or cve-check publishes at its "Publish the snapshot" step near its end (an inventory adds hosts but no findings; version-watch, DNS proof, retention, and template jobs change none of the four). When the strip's scan job ends, those four pages fetch their data once without a reload; other pages, where you may be typing, offer a Reload link instead.
 
 The strip refreshes itself every 4 seconds while a job is active. With no job active, a settled signed-in page sends one request to `/activity/live` every 20 seconds while its tab is visible, answered `204 No Content` until a job starts. These background requests, like the other live parts of pages, do not keep a session alive: a page left open is signed out after the idle timeout and moves itself to the sign-in page at its next request.
 
@@ -211,6 +211,25 @@ Off by default. To turn them on, set `MOMUS_NVD_LOOKUPS=1` in `.env`, recreate t
 ## The EPSS and known exploited feeds
 
 The scanner downloads EPSS scores and CISA's known exploited list during ingest, at most once a day, and publishes a checked copy for the brain after the job's snapshot (`published/feeds/`). So the feeds are as fresh as the last scan job that ran on a new day; with no scan job, they age. Settings shows the loaded EPSS score date, the known exploited list's catalog version, when the brain loaded them, and a fixed reason when the newest published files were refused (the data loaded before stays in use). A refused download keeps the last good copy and is named in the scanner's log (`feeds: epss download refused (...)`). Candidate CVEs use these feeds for their labels and order ([likelihood and impact](likelihood-and-impact.md#candidate-cves)).
+
+## Targeted checks
+
+A candidate CVE's Check column says whether the scanner's pinned template set has a detection template for it.
+"Check this" (asset page, Candidate CVEs page, Overview notice) queues a `cve-check` job that runs only those templates,
+only on that candidate's hosts (at most 50), only on the URLs the scan found for them. It needs an approved inventory
+and the same one-job-at-a-time rule as every job; a check that needs the active profile is offered only when the
+scope's check profile is active (Scope page). The scanner refuses the whole job, with a fixed reason on the job's page,
+when a host's domain does not pass this job's DNS proof, a host fails a scope gate, is not in the newest snapshot in a
+class that gets CVE templates (owned, cdn_fronted, unverified), or is held back, or a CVE id has no check in its index;
+nothing is sent to any host then. A finished check shows its templates and matches per CVE and an
+outcome per host on the Runs page and the job's page, publishes a snapshot and a report like a recheck, and turns a
+match into a finding; once the brain's background tick has recorded the outcome, the candidate links to that finding
+("confirmed by a check"), or says "checked, not observed" or "check did not complete" with the date.
+
+The scanner publishes its template index at start-up and after an `update-templates` job (`published/templates/index.json`).
+Settings shows when the brain loaded it, how many CVE ids have a check, the template set's version, and a fixed reason
+when the newest published file was refused (the index loaded before stays in use). The update-templates job's counts
+include how many of the new set's templates were indexed and how many the strict reader skipped.
 
 ## The seeder and the cloud examples
 

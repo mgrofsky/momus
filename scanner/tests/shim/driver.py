@@ -733,6 +733,85 @@ for label, setup, tok, reason in (("seedbig", oversize, "seedbig.example.test", 
 check("W a run with no seed folder records nothing read", (A.manifest("r-full").get("seed") or {}).get("status") == "absent",
       json.dumps(A.manifest("r-full").get("seed")))
 
+# ================================================================ K: a cve-check job's refusals send nothing to any host
+print("== K: recon.sh --cve-check: every refusal ends the run before any request reaches a host")
+import sqlite3  # noqa: E402
+import template_index as TIX  # noqa: E402
+KTPL = tempfile.mkdtemp(prefix="shim-cve-templates-")
+os.makedirs(os.path.join(KTPL, "http", "cves"))
+with open(os.path.join(KTPL, "http", "cves", "CVE-2099-0101.yaml"), "w") as fh:
+    fh.write("id: CVE-2099-0101\ninfo:\n  name: shim check\n  severity: high\n  tags: cve,detect\n"
+             "  classification:\n    cve-id: CVE-2099-0101\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n")
+TIX.write_index(KTPL, TIX.build(KTPL))
+KTPL_FILE = os.path.realpath(os.path.join(KTPL, "http", "cves", "CVE-2099-0101.yaml"))
+
+
+def kcase(label, hosts, cves=("CVE-2099-0101",), approval=True, inv=None, classes=None):
+    k = Run(f"cve-{label}", approval=approval, inv=inv)
+    os.makedirs(os.path.join(k.root, "data"))
+    db = sqlite3.connect(os.path.join(k.root, "data", "scan.sqlite"))
+    db.executescript("CREATE TABLE runs(seq INTEGER PRIMARY KEY, run_id TEXT, kind TEXT, snapshot INTEGER);"
+                     "CREATE TABLE asset_observations(run_id TEXT, hostname TEXT, class TEXT);"
+                     "CREATE TABLE endpoints(run_id TEXT, url TEXT, hostname TEXT);"
+                     "INSERT INTO runs(run_id, kind, snapshot) VALUES('full-0', 'full', 1);")
+    for h in DNS:
+        db.execute("INSERT INTO asset_observations VALUES('full-0', ?, ?)", (h, (classes or {}).get(h, "owned")))
+    for h in ("www.example.test", "mixed.example.test", "alias.example.test", "moved.example.test", "www.badns.test"):
+        db.execute("INSERT INTO endpoints VALUES('full-0', ?, ?)", (f"https://{h}", h))
+    db.commit()
+    db.close()
+    jf = os.path.join(k.work, "cve_job.json")
+    json.dump({"cves": list(cves), "hosts": sorted(hosts)}, open(jf, "w"))
+    k.run("--run-id", f"r-cve-{label}", "--cve-check", jf, env={"SCAN_NUCLEI_TEMPLATES": KTPL})
+    rp = os.path.join(k.root, "runs", f"r-cve-{label}", "cve_check_result.json")
+    k.result = json.load(open(rp)) if os.path.exists(rp) else {}
+    return k
+
+
+K = kcase("ok", ["www.example.test", "range.example.test"])
+check("K a targeted check of in-scope hosts runs to completion (rc 0)", K.rc == 0, K.out[-1500:] + K.recon_log("r-cve-ok")[-2500:])
+kn = K.of("nuclei")
+check("K nuclei runs once, with only the indexed template named by -t, -pt http, -lna, and no automatic selection",
+      len(kn) == 1 and [a for i, a in enumerate(kn[0]["argv"]) if i and kn[0]["argv"][i - 1] == "-t"] == [KTPL_FILE]
+      and argval(kn[0], "-pt") == "http" and "-lna" in kn[0]["argv"]
+      and not {"-as", "-tags", "-id", "-tl", "-u"} & set(kn[0]["argv"]), str([c["argv"] for c in kn])[:900])
+check("K the run's rate profile (normal: the technology pass numbers) and the excluded tags apply",
+      kn and argval(kn[0], "-rl") == "150" and argval(kn[0], "-c") == "25" and "intrusive" in (argval(kn[0], "-etags") or "")
+      and all(t in (argval(kn[0], "-etags") or "") for t in SEVEN), str(kn[0]["argv"] if kn else ""))
+check("K the only targets are the URLs the snapshot holds for those hosts (a host without one is not probed)",
+      kn and list(kn[0]["files"].get(os.path.join(K.root, "runs", "r-cve-ok", argval(kn[0], "-l")),
+                                     kn[0]["files"].get(argval(kn[0], "-l"), "x")).split()) == ["https://www.example.test"],
+      json.dumps(kn[0]["files"] if kn else {})[:600])
+check("K no discovery, port scan, TLS scan or web probe: dig, dnsx and nuclei only", K.tools() <= {"dig", "dnsx", "nuclei"}, str(K.tools()))
+check("K the result names each host's outcome in fixed words",
+      K.result.get("hosts") == [{"host": "range.example.test", "outcome": "no known endpoint"},
+                                {"host": "www.example.test", "outcome": "not observed"}], json.dumps(K.result))
+check("K the manifest marks the run as a cve-check", K.manifest("r-cve-ok").get("cve_check") is True
+      and K.manifest("r-cve-ok").get("nuclei_passes") == "cve", json.dumps(K.manifest("r-cve-ok"))[:300])
+
+for label, hosts, extra, code, before_lookup in (
+        ("scope", ["www.example.test", "outside.test"], {}, "host-scope", True),
+        ("excluded", ["excluded.example.test"], {}, "host-scope", True),
+        ("proof", ["www.example.test", "sub.unproven.test"], {}, "dns-proof", True),
+        ("noappr", ["www.example.test"], {"approval": False}, "no-approval", True),
+        ("private", ["www.example.test", "mixed.example.test"], {}, "host-gate", False),
+        ("alias", ["alias.example.test"], {}, "host-gate", False),
+        ("held", ["www.example.test", "moved.example.test"], {"inv": inventory(ips={"moved.example.test": ["94.140.14.60"]})},
+         "held-back", False),
+        ("index", ["www.example.test"], {"cves": ("CVE-2099-0999",)}, "cve-not-in-index", False),
+        ("class", ["www.example.test", "cdn.example.test"], {"classes": {"cdn.example.test": "third_party"}}, "host-class", False)):
+    X = kcase(label, hosts, **extra)
+    check(f"K {label}: refused whole with code {code} (exit 3)", X.rc == 3 and X.result == {"refused": code},
+          f"rc {X.rc} {X.result} " + X.recon_log(f"r-cve-{label}")[-1500:])
+    check(f"K {label}: no request reached any host (no nuclei, httpx, nmap or sslscan call)",
+          not X.tools() & {"nuclei", "httpx-toolkit", "nmap", "sslscan", "whatweb", "wafw00f", "curl"}, str(X.tools()))
+    check(f"K {label} control: the DNS proof was checked with dig first", bool(X.of("dig")), str(X.tools()))
+    if before_lookup:
+        check(f"K {label}: refused before any lookup of the hosts (no dnsx call)", not X.of("dnsx"), str(X.tools()))
+    for h in hosts:
+        if h != "www.example.test":
+            check(f"K {label}: {h} reached no tool but the resolver lookup", set(reached(X, h)) <= {"dnsx"}, str(reached(X, h)))
+
 # ================================================================ U: no update check by any tool of the one publisher
 print("== U: every subfinder, dnsx, httpx-toolkit and nuclei call in every scenario carries -duc")
 all_runs = [r for r in globals().values() if isinstance(r, Run)]

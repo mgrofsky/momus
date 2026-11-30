@@ -234,6 +234,27 @@ If any condition fails, the finding stays open, and ingest prints how many findi
 
 The tests that show it: `scanner/pipeline/test_ingest.py::TestFixedRule::test_pure_rule`, `scanner/pipeline/test_ingest.py::TestFixedRule::test_load_coverage`, `scanner/pipeline/test_ingest.py::TestFixedEndToEnd::test_skipped_host_and_active_tags`, `scanner/pipeline/test_ingest.py::TestFixedEndToEnd::test_held_back_hosts_are_not_covered`, `scanner/pipeline/test_ingest.py::TestFixedEndToEnd::test_hosts_under_a_held_back_domain_are_not_covered`, `scanner/pipeline/test_ingest.py::TestFixedEndToEnd::test_dns_pass_coverage_does_not_fix_an_http_finding`, `scanner/pipeline/test_ingest.py::TestFixedEndToEnd::test_dns_finding_fixed_by_the_dns_pass_only`.
 
+### Targeted checks
+
+A `cve-check` run (a targeted check, [job format](reference/job-format.md#options-of-a-cve-check-job)) runs only the
+templates it was given on only the hosts it names. It marks fixed only an open finding of the same host and template
+it re-ran, under the coverage and failed-request rules of every run, and it never marks a component gone; every other
+finding and host keeps its last observation, carried into the run.
+
+A full run or a recheck handles a finding a targeted check observed like any other nuclei finding of its host: the
+host must be in scope and looked at, the pass must have run, and its requests must have completed. One exception:
+when the run looked at the host and the finding has only ever been observed by targeted checks (no full run or recheck
+has observed it), it is not marked fixed and is carried forward as persistent, because that run's passes may not
+include its template. Such a finding closes when a later targeted check re-runs its template on the host and does not
+match it, or it stops being carried once its host leaves the inventory. A finding that a full run or a recheck
+observed at any time gets no exception.
+
+The tests that show it: `scanner/pipeline/test_ingest.py::TestTargetedCheck::test_a_targeted_check_never_marks_another_finding_fixed`,
+`scanner/pipeline/test_ingest.py::TestTargetedOnlyFindings::test_first_seen_by_a_full_run_reconfirmed_by_a_check_then_a_clean_full_run_fixes_it`,
+`scanner/pipeline/test_ingest.py::TestTargetedOnlyFindings::test_three_clean_full_runs_after_a_reconfirmation`,
+`scanner/pipeline/test_ingest.py::TestTargetedOnlyFindings::test_a_host_that_is_gone_is_not_carried`,
+`scanner/pipeline/test_ingest.py::TestTargetedOnlyFindings::test_a_targeted_only_finding_closes_by_a_check_that_does_not_match`.
+
 ### The failed-request rule
 
 This rule applies to nuclei findings only. A nuclei check whose request timed out looks to nuclei the same as a check that ran and did not match. So each nuclei pass writes an error log: one line for each request it could not complete, with the template, the URL, the host, and an error kind. A nuclei finding is not marked fixed when, in the pass that observes it, its host had:

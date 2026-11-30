@@ -11,8 +11,9 @@ network and never runs a scan itself. Its own state (the scope it hands to every
   jobctl.py approve JOB_ID --by NAME     approve active phases after reviewing the inventory of a finished
                                          inventory job; later jobs carry the approval record
   jobctl.py submit TYPE [options]        write one job file (TYPE: scope-sync, inventory, full, recheck,
-                                         version-watch, update-templates, retention); prints the job id.
-                                         version-watch needs --watches-file FILE (a JSON list of watches)
+                                         version-watch, update-templates, retention, cve-check); prints the job id.
+                                         version-watch needs --watches-file FILE (a JSON list of watches);
+                                         cve-check needs --cve ID and --check-host NAME (each repeatable)
   jobctl.py status [JOB_ID]              print one job's status, or every job's state and the scope status
   jobctl.py wait JOB_ID [--timeout S]    wait until the job has a final state; exit 0 only for "done"
 
@@ -39,7 +40,7 @@ sys.path.insert(0, os.path.join(HERE, "pipeline"))
 import scope as S     # noqa: E402
 
 SCHEMA = "momus-job-v1"
-JOB_TYPES = ("scope-sync", "inventory", "full", "recheck", "version-watch", "update-templates", "retention")
+JOB_TYPES = ("scope-sync", "inventory", "full", "recheck", "version-watch", "update-templates", "retention", "cve-check")
 FINAL = ("done", "failed", "rejected", "interrupted")
 
 
@@ -142,6 +143,9 @@ def build_job(a, st):
             with open(a.watches_file, encoding="utf-8") as fh:
                 watches = json.load(fh)
         job["options"] = {"watches": watches}
+    if a.type == "cve-check":
+        # the CVE ids and host names to check; the runner validates them
+        job["options"] = {"cves": a.cve or [], "hosts": a.check_host or []}
     return job
 
 
@@ -233,6 +237,8 @@ def main(argv=None):
     p.add_argument("--lab-cidr", help="lab mode only: the scanner's SCAN_LAB_CIDR")
     p.add_argument("--retention-days", type=int, default=30)
     p.add_argument("--watches-file", help="version-watch: a JSON file holding the list of watch definitions")
+    p.add_argument("--cve", action="append", help="cve-check: a CVE id to check")
+    p.add_argument("--check-host", action="append", help="cve-check: a host name to check")
     p.add_argument("--raw", help="tests only: copy this file into the jobs folder unchecked")
     p.add_argument("--file-name", help="with --raw: the file name to use in the jobs folder")
     p = sub.add_parser("status", help="print job status and scope status")

@@ -27,15 +27,17 @@ from . import audit, db as dbm, published, scheduler, scope as scopem, watches a
 from .web import Ctx, get_ctx
 
 SCHEMA = "momus-job-v1"
-TYPES = ("scope-sync", "inventory", "full", "recheck", "version-watch", "update-templates", "retention")
+TYPES = ("scope-sync", "inventory", "full", "recheck", "version-watch", "update-templates", "retention", "cve-check")
 PREFIX = {"scope-sync": "sync", "inventory": "inv", "full": "full", "recheck": "recheck", "version-watch": "vw",
-          "update-templates": "tpl", "retention": "ret"}
-LAB_TYPES = ("inventory", "full", "version-watch")     # scanner/runner.py LAB_TYPES
-NEEDS_DOMAIN = ("scope-sync", "inventory", "full", "recheck", "version-watch")
+          "update-templates": "tpl", "retention": "ret", "cve-check": "chk"}
+LAB_TYPES = ("inventory", "full", "version-watch", "cve-check")     # scanner/runner.py LAB_TYPES
+NEEDS_DOMAIN = ("scope-sync", "inventory", "full", "recheck", "version-watch", "cve-check")
+QUEUE_FORMS_LAB = ("inventory", "full", "version-watch")    # the Runs page's buttons in lab mode (a check starts from a candidate)
 ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}[a-z0-9]")      # always used with fullmatch
 LABELS = {"inventory": "Queue an inventory run", "full": "Queue a full run", "recheck": "Queue a recheck",
           "version-watch": "Queue a version-watch run", "scope-sync": "Check DNS proof now",
-          "retention": "Queue retention clean-up", "update-templates": "Update the scanner's templates"}
+          "retention": "Queue retention clean-up", "update-templates": "Update the scanner's templates",
+          "cve-check": "Check this"}
 SCHEDULE_TYPE = {"daily-recheck": "recheck", "monthly-full": "full", "daily-version-watch": "version-watch"}
 ABANDONED_SUFFIX = ".abandoned"   # scanner/runner.py ABANDONED_SUFFIX: <job id>.abandoned means "never run this id"
 MAX_JOB_FILES = 1000              # job files looked at in the jobs folder; more than this counts as busy (fail closed)
@@ -202,8 +204,9 @@ def new_id(jtype, now=None):
     return f"{PREFIX[jtype]}-{t}-{secrets.token_hex(3)}"
 
 
-def build_job(db, settings, scanner_info, jtype, retention_days=30, job_id=None):
-    """The job document, or QueueError saying why it cannot be queued (before anything is written)."""
+def build_job(db, settings, scanner_info, jtype, retention_days=30, job_id=None, options=None):
+    """The job document, or QueueError saying why it cannot be queued (before anything is written). options: a
+    cve-check job's {"cves", "hosts"} (checked again here with the scanner's rules)."""
     if jtype not in TYPES:
         raise QueueError("Unknown job type.")
     rows = scopem.domains(db)
@@ -227,6 +230,14 @@ def build_job(db, settings, scanner_info, jtype, retention_days=30, job_id=None)
                          + (" In lab mode only inventory, full and version-watch runs of lab targets are possible." if lab else ""))
     if jtype == "recheck" and not scope["approval"]:
         raise QueueError("A recheck needs an approved inventory (Scope page).")
+    if jtype == "cve-check":
+        from . import checks
+        if not scope["approval"]:
+            raise QueueError(checks.E_NEEDS_APPROVAL)
+        try:
+            job["options"] = checks.validate_options(options)
+        except ValueError:
+            raise QueueError(checks.E_BAD)
     if jtype == "retention":
         if isinstance(retention_days, bool) or not isinstance(retention_days, int) or not 1 <= retention_days <= 3650:
             raise QueueError("Retention days: a whole number from 1 to 3650.")
@@ -251,6 +262,8 @@ def summarize(job):
         parts.append(f"lab targets {', '.join(job['lab']['targets'])}")
     if "watches" in job.get("options", {}):
         parts.append(f"{len(job['options']['watches'])} watch(es)")
+    if "cves" in job.get("options", {}):
+        parts.append(f"check {', '.join(job['options']['cves'])} on {len(job['options']['hosts'])} host(s)")
     return "; ".join(parts)
 
 
@@ -287,7 +300,7 @@ def write_job_file(jobs_dir, job):
     return hashlib.sha256(data).hexdigest()
 
 
-def queue(db, settings, scanner_info, jtype, actor, trigger, address=None, retention_days=30):
+def queue(db, settings, scanner_info, jtype, actor, trigger, address=None, retention_days=30, options=None):
     """Queue one job or raise QueueError. Every outcome writes one audit entry (job-queue or job-refused).
     The in-flight check, the jobs row and the audit entry happen inside one write transaction (so two requests, or a
     request and the scheduler, cannot both pass the check); the file is renamed into place last, just before COMMIT,
@@ -301,7 +314,7 @@ def queue(db, settings, scanner_info, jtype, actor, trigger, address=None, reten
             raise QueueError(f"A job is in flight ({busy}). The scanner runs one job at a time; queue this after it ends.")
         if not os.path.isdir(settings.jobs_dir) or not os.access(settings.jobs_dir, os.W_OK):
             raise QueueError("The jobs folder is not writable by the brain.")
-        job = build_job(db, settings, scanner_info, jtype, retention_days)
+        job = build_job(db, settings, scanner_info, jtype, retention_days, options=options)
         data = job_bytes(job)
         if len(data) > JOB_MAX_BYTES:
             raise QueueError(TOO_LARGE)
@@ -479,7 +492,7 @@ def queue_info(c):
     remove_finished_job_files(c.db, c.settings)
     busy = in_flight(c.settings, c.scanner)
     lab = c.lab
-    types = list(LAB_TYPES) if lab else ["inventory", "full", "recheck", "version-watch", "retention", "update-templates"]
+    types = list(QUEUE_FORMS_LAB) if lab else ["inventory", "full", "recheck", "version-watch", "retention", "update-templates"]
     forms = []
     for t in types:
         note, ok = None, True
@@ -532,6 +545,15 @@ def tick(settings, now):
             feeds.kick(settings, after=candidates.record_seen)
         except Exception as e:
             print(f"feeds: refresh not started: {type(e).__name__}", flush=True)
+        from . import checks          # the template index and the outcomes of finished targeted checks: here only
+        try:
+            checks.refresh(settings)
+        except Exception as e:
+            print(f"checks: index refresh failed: {type(e).__name__}", flush=True)
+        try:
+            checks.record_results(settings)
+        except Exception as e:
+            print(f"checks: outcomes not recorded: {type(e).__name__}", flush=True)
         if not settings.scheduler_enabled:
             return
         for row in [dict(r) for r in db.execute("SELECT * FROM schedules ORDER BY kind")]:
@@ -562,8 +584,10 @@ def start_scheduler(app):
 
 # ---------------------------------------------------------------- routes
 class JobIn(BaseModel):
-    type: Literal["inventory", "full", "recheck", "version-watch", "retention", "update-templates", "scope-sync"]
+    type: Literal["inventory", "full", "recheck", "version-watch", "retention", "update-templates", "scope-sync", "cve-check"]
     retention_days: int = Field(30, ge=1, le=3650)
+    cves: Optional[list[str]] = Field(None, max_length=20)        # cve-check only: the CVE ids
+    hosts: Optional[list[str]] = Field(None, max_length=50)       # cve-check only: host names in the newest snapshot
 
 
 class DomainIn(BaseModel):
@@ -613,6 +637,25 @@ def register_pages(app, render, back, flash_url):
         except QueueError as e:
             return back(flash_url("/runs", err=str(e)))
         return back(flash_url("/runs", msg=f"Queued {type} job {job['id']}.") + f"&job={job['id']}")
+
+    @app.post("/checks", include_in_schema=False)
+    def queue_check(cve: str = Form(""), product: str = Form(""), version: str = Form(""), host: str = Form(""),
+                    origin: str = Form("candidates"), c: Ctx = Depends(get_ctx)):
+        """"Check this" on a candidate row: the form names the CVE, the product and the version (and, on an asset page,
+        that host); the hosts are the candidate's own, looked up again here."""
+        from . import checks
+        where = {"asset": f"/assets/{host}#candidates" if published.is_hostname(host) else "/candidates",
+                 "overview": "/", "candidates": "/candidates"}.get(origin, "/candidates")
+        try:
+            hosts, _ = checks.candidate_hosts(c, cve, product, version, host or None)
+            opts = checks.prepare(c, [cve], hosts)
+            job = queue(c.db, c.settings, c.scanner, "cve-check", c.user, "user", c.address, options=opts)
+        except checks.CheckError as e:
+            audit.write(c.db, c.user, "job-refused", target="cve-check", detail=str(e), address=c.address)
+            return back(flash_url(where, err=str(e)))
+        except QueueError as e:
+            return back(flash_url(where, err=str(e)))
+        return back(flash_url("/runs", msg=f"Queued {job['type']} job {job['id']}.") + f"&job={job['id']}")
 
     @app.post("/runs/abandon", include_in_schema=False)
     def abandon_page(job_id: str = Form(""), confirm: str = Form(""), c: Ctx = Depends(get_ctx)):
@@ -673,8 +716,18 @@ def register_api(app):
 
     @app.post(f"{V1}/jobs", summary="Queue a job (one at a time; every job carries the full current scope)")
     def api_queue(body: JobIn, c: Ctx = Depends(get_ctx)):
+        opts = None
+        if body.type == "cve-check":
+            from . import checks
+            try:
+                opts = checks.prepare(c, body.cves, body.hosts)
+            except checks.CheckError as e:
+                audit.write(c.db, c.user, "job-refused", target="cve-check", detail=str(e), address=c.address)
+                raise HTTPException(409, str(e))
+        elif body.cves is not None or body.hosts is not None:
+            raise HTTPException(422, "cves and hosts are for a cve-check job only.")
         try:
-            job = queue(c.db, c.settings, c.scanner, body.type, c.user, "user", c.address, body.retention_days)
+            job = queue(c.db, c.settings, c.scanner, body.type, c.user, "user", c.address, body.retention_days, options=opts)
         except QueueError as e:
             raise HTTPException(409, str(e))
         return {"ok": True, "job_id": job["id"], "type": job["type"]}

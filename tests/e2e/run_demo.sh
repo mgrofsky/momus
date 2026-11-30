@@ -343,6 +343,68 @@ check "7b the entrypoint warns that resolver 10.20.30.40 is reachable on port 53
 check "7b IPv6 neighbour discovery is allowed only to fe80::/10 and ff02::/16 ($rules6 rules, $nd_any without that destination)" \
   "$([ "$rules6" = 6 ] && [ "$nd_any" = 0 ]; echo $?)"
 
+echo "== 11. targeted checks (cve-check): a confirmed finding on the vulnerable site, none on the patched one, refusals send nothing"
+# two lab sites report the same PHP version; only vulnerable.demo.test serves the marker of the lab's detection template
+# for the invented CVE-2099-109618 (demo/templates/, mounted only in lab mode)
+LAB2=(--lab-target vulnerable.demo.test --lab-target patched.demo.test --lab-cidr "$LAB_CIDR" --rate-profile fast)
+snap_query(){ # snap_query SQL [ARG...] -> rows of the newest published snapshot, one per line, fields joined by "|"
+  docker run --rm --network none --user 10001:10001 --entrypoint python3 -v "${PROJECT}_published:/p:ro" momus-scanner -I -B -c '
+import json, sqlite3, sys
+latest = json.load(open("/p/snapshots/latest.json"))
+db = sqlite3.connect("file:/p/snapshots/" + latest["file"] + "?mode=ro", uri=True)
+for row in db.execute(sys.argv[1], sys.argv[2:]):
+    print("|".join("" if v is None else str(v) for v in row))' "$@"
+}
+access_lines(){ docker logs "$PROJECT-demo-target-1" 2>&1 | grep -c '^access ' || true; }
+jc submit inventory --id e2e-chk-inv "${LAB2[@]}" >/dev/null
+jc wait e2e-chk-inv --timeout 900 --quiet >/dev/null; check "11 an inventory of the two check sites ends done" $?
+jc approve e2e-chk-inv --by "Demo Operator" >/dev/null
+jc submit full --id e2e-chk-full "${LAB2[@]}" >/dev/null
+jc wait e2e-chk-full --timeout 2400 --quiet >"$WORK/chk-full.json"; check "11 a full run of the two check sites ends done" $? "$(grep -E '"state"|reason' "$WORK/chk-full.json")"
+check "11 the scanner published its template index with the lab's invented CVE id (lab mode)" \
+  "$(docker exec -u 10001 "$SCN" python3 -I -B -c 'import json; d=json.load(open("/srv/published/templates/index.json")); assert {"id": "CVE-2099-109618", "checks": 1, "profile": "safe"} in d["cves"]'; echo $?)"
+# the lab's ids are invented: no template of the pinned set baked into the image declares one
+baked=$(docker exec -u 10001 "$SCN" python3 -I -B -c '
+import sys; sys.path.insert(0, "/app/scanner/pipeline")
+import template_index as T
+ix = T.load_index("/home/scanner/.local/nuclei-templates")
+lab = {"CVE-2099-109618", "CVE-2099-109619"}
+print(len(ix["templates"]), sum(1 for t in ix["templates"] if lab & set(t["cves"])))' 2>&1)
+check "11 the pinned set's baked index ($baked: templates indexed, templates declaring a lab id) has no check for a lab id" \
+  "$(printf '%s' "$baked" | grep -Eq '^[0-9]{4,} 0$'; echo $?)"
+jc submit cve-check --id e2e-chk-vuln "${LAB2[@]}" --cve CVE-2099-109618 --check-host vulnerable.demo.test >/dev/null
+jc wait e2e-chk-vuln --timeout 900 --quiet >"$WORK/chk-vuln.json"; check "11 a cve-check of the vulnerable site ends done" $? "$(grep -E '"state"|reason' "$WORK/chk-vuln.json")"
+res=$(status_field e2e-chk-vuln cve_check)
+check "11 its status: 1 template file ran and the host (position 0) matched it ($res)" \
+  "$(printf '%s' "$res" | grep -q "'templates': 1" && printf '%s' "$res" | grep -q "'matched': \[0\]" && printf '%s' "$res" | grep -q "'index': 0, 'outcome': 'matched'"; echo $?)"
+tpl=$(docker exec -u 10001 "$SCN" cat /var/lib/scan/runs/e2e-chk-vuln/cve_templates.txt 2>&1)
+check "11 in the lab job exactly one template file ran for the lab id: the lab's own ($tpl)" \
+  "$([ "$tpl" = /opt/lab-templates/http/cves/2099/CVE-2099-109618.yaml ]; echo $?)"
+f=$(snap_query "SELECT f.status, o.confidence, r.kind FROM findings f JOIN finding_observations o ON o.finding_key=f.finding_key AND o.run_id=f.last_seen_run JOIN runs r ON r.run_id=f.last_seen_run WHERE f.hostname=? AND (','||f.cve_ids||',') LIKE ?" vulnerable.demo.test '%,CVE-2099-109618,%')
+check "11 the snapshot holds an open finding for CVE-2099-109618 on vulnerable.demo.test, confirmed, from the cve-check run ($f)" \
+  "$(printf '%s' "$f" | grep -Eq '^open\|confirmed\|cve-check$'; echo $?)"
+jc submit cve-check --id e2e-chk-patched "${LAB2[@]}" --cve CVE-2099-109618 --check-host patched.demo.test >/dev/null
+jc wait e2e-chk-patched --timeout 900 --quiet >/dev/null; check "11 a cve-check of the patched site ends done" $?
+res=$(status_field e2e-chk-patched cve_check)
+check "11 its status: the template ran and did not match; the host was not observed ($res)" \
+  "$(printf '%s' "$res" | grep -q "'templates': 1" && printf '%s' "$res" | grep -q "'matched': \[\]" && printf '%s' "$res" | grep -q "'outcome': 'not observed'"; echo $?)"
+n=$(snap_query "SELECT COUNT(*) FROM findings WHERE hostname=? AND (','||cve_ids||',') LIKE ?" patched.demo.test '%,CVE-2099-109618,%')
+v=$(snap_query "SELECT status FROM findings WHERE hostname=? AND (','||cve_ids||',') LIKE ?" vulnerable.demo.test '%,CVE-2099-109618,%')
+check "11 no finding on the patched site; the vulnerable site's finding stays open (patched $n, vulnerable $v)" \
+  "$([ "$n" = 0 ] && [ "$v" = open ]; echo $?)"
+a0=$(access_lines)
+jc submit cve-check --id e2e-chk-noindex "${LAB2[@]}" --cve CVE-2099-0001 --check-host vulnerable.demo.test >/dev/null
+jc wait e2e-chk-noindex --timeout 300 --quiet >/dev/null
+s=$(status_field e2e-chk-noindex state); r=$(status_field e2e-chk-noindex reason)
+check "11 a cve-check naming an id outside the index is rejected ($r)" "$([ "$s" = rejected ] && [[ "$r" == *"no check in the current template set"* ]]; echo $?)" "state=$s"
+jc submit cve-check --id e2e-chk-scope --lab-target vulnerable.demo.test --lab-cidr "$LAB_CIDR" --cve CVE-2099-109618 --check-host patched.demo.test >/dev/null
+jc wait e2e-chk-scope --timeout 300 --quiet >/dev/null
+s=$(status_field e2e-chk-scope state); r=$(status_field e2e-chk-scope reason)
+check "11 a cve-check naming a host outside the scope is rejected ($r)" "$([ "$s" = rejected ] && [[ "$r" == *"outside the approved scope"* ]]; echo $?)" "state=$s"
+sleep 2; a1=$(access_lines)
+check "11 the demo target's access log shows no request during the two refused jobs ($a0 lines before, $a1 after)" \
+  "$([ "$a0" -gt 0 ] && [ "$a0" = "$a1" ]; echo $?)"
+
 echo "== 10. tear down"
 cleanup; trap - EXIT
 left=$(docker ps -a --format '{{.Names}}' | grep -E "^($PROJECT-|momus-e2e-)"; docker volume ls -q | grep -E "^(${PROJECT}_|momus-e2e-)"; docker network ls --format '{{.Name}}' | grep -E "^(${PROJECT}_|momus-e2e-)")

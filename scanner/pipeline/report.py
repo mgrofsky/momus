@@ -140,7 +140,7 @@ def main():
     seq = run["seq"]
     # a full run compares with the previous full run; a daily recheck with the full run it refines (its base)
     kind = run.get("kind") or ("inventory" if run["inventory_only"] else "full")
-    if kind == "recheck":
+    if kind in ("recheck", "cve-check"):
         prev = q(db, "SELECT * FROM runs WHERE run_id=?", run["base_run"])
     else:
         prev = q(db, "SELECT * FROM runs WHERE COALESCE(kind,'full')='full' AND inventory_only=0 AND seq<? ORDER BY seq DESC LIMIT 1", seq)
@@ -148,7 +148,7 @@ def main():
     scored_runs = q(db, "SELECT run_id FROM runs WHERE inventory_only=0 AND seq<=? ORDER BY seq", seq)
     scored_ids = [r["run_id"] for r in scored_runs]
     summaries = {r["run_id"]: json.loads(r["json"]) for r in q(db, "SELECT run_id, json FROM run_summary")} if q(db, "SELECT 1 FROM sqlite_master WHERE name='run_summary'") else {}
-    retested = {r["hostname"] for r in q(db, "SELECT hostname FROM recheck_hosts WHERE run_id=?", a.run_id)} if kind == "recheck" else set()
+    retested = {r["hostname"] for r in q(db, "SELECT hostname FROM recheck_hosts WHERE run_id=?", a.run_id)} if kind in ("recheck", "cve-check") else set()
 
     # verify.py verdict columns exist once ingest.py has migrated the database (NULL for runs ingested before)
     has_verdict = any(r["name"] == "verdict" for r in q(db, "PRAGMA table_info(finding_observations)"))
@@ -435,12 +435,15 @@ def main():
     fixed_rows = "".join(f"<tr><td class='host'>{esc(f['hostname'])}</td><td>{esc(f['title'])}</td><td>{esc(f['severity'])}</td><td>{esc(f['first_seen_run'])}</td></tr>" for f in fixed)
     mttr_html = "".join(f"<tr><td>{esc(r['severity'])}</td><td class='num'>{esc(r['n'])}</td><td class='num'>{(r['d'] or 0):.0f}</td></tr>" for r in mttr_rows) or "<tr><td colspan=3 class='muted'>No fixed findings yet (needs at least two runs).</td></tr>"
     phase_html = "".join(f"<tr><td>{esc(p.get('phase'))}</td><td>{esc(p.get('name'))}</td><td>{esc(p.get('start'))}</td><td>{esc(p.get('end'))}</td><td class='{'ok' if p.get('rc')==0 else 'bad'}'>{esc(p.get('rc'))}</td></tr>" for p in phases)
-    run_list = "".join(f"<li>{esc(r['run_id'])}{' (inventory only)' if r['inventory_only'] else (' (daily recheck)' if r['kind'] == 'recheck' else '')} &middot; {esc((r['finished'] or '')[:16])}</li>" for r in all_runs)
+    run_list = "".join(f"<li>{esc(r['run_id'])}{' (inventory only)' if r['inventory_only'] else (' (daily recheck)' if r['kind'] == 'recheck' else (' (targeted check)' if r['kind'] == 'cve-check' else ''))} &middot; {esc((r['finished'] or '')[:16])}</li>" for r in all_runs)
     delta_txt = (f"vs {esc(prev['run_id'])}: <b>{state_counts['new'] + state_counts['reopened']}</b> new, <b>{state_counts['persistent']}</b> persistent, <b>{len(fixed)}</b> fixed"
                  if prev else "first scored run &mdash; every finding is new; trends start next month")
     if kind == "recheck":
         delta_txt = (f"daily recheck of <b>{len(retested)}</b> hosts on top of run {esc(run['base_run'])}; every other host keeps its last observation. "
                      + delta_txt)
+    if kind == "cve-check":
+        delta_txt = (f"targeted check of <b>{len(retested)}</b> hosts on top of run {esc(run['base_run'])}: only the checked templates "
+                     "were run on them; every other finding and host keeps its last observation. " + delta_txt)
 
     # ---- Fix list: every High and Critical finding, by domain then by what is exposed, with the triage summary and fix
     def fix_summary(f):

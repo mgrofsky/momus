@@ -10,7 +10,7 @@ evidence (minimize.py), so the raw files are needed for a while (re-ingest, veri
 Lists every run directory older than --days (default 30; age from the manifest's finished or started time, else
 the directory's own modification time). Without --apply it only prints what it would delete. With --apply it
 deletes those directories. It never deletes:
-  - the most recent full run (not a recheck, not inventory-only), whatever its age;
+  - the most recent full run (not a recheck, not a cve-check, not inventory-only), whatever its age;
   - the newest run of all when its manifest is missing or unreadable (it may be that latest full run);
   - any run that a recheck run names as its base (manifest "base_run"): ingest reads the base's assets;
   - anything that is not a directory directly under $SCAN_ROOT/runs, or a symbolic link (never followed);
@@ -51,6 +51,8 @@ def _kind(m):
         return "unknown"
     if m.get("inventory_only"):
         return "inventory"
+    if m.get("cve_check"):
+        return "cve-check"
     return "recheck" if m.get("recheck") else "full"
 
 

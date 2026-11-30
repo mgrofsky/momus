@@ -126,7 +126,7 @@ def test_the_order_and_which_known_exploited_source_wins(s):
     snapshot_with(s, ROWS)
     seed(s)
     nvd_kev = {r["id"] for r in computed(s)["rows"] if r["known_exploited"]}
-    publish(s.published_dir, scores={"CVE-2022-31628": 0.9, "CVE-2026-109619": 0.3}, kev={"CVE-2022-31628": "2022-10-01"})
+    publish(s.published_dir, scores={"CVE-2022-31628": 0.9, "CVE-2099-109619": 0.3}, kev={"CVE-2022-31628": "2022-10-01"})
     from app import feeds as F
     assert F.refresh(s) == "loaded"
     rows = computed(s)["rows"]
@@ -138,7 +138,7 @@ def test_the_order_and_which_known_exploited_source_wins(s):
     assert rows[0]["id"] == "CVE-2022-31628"
     order = [(not r["known_exploited"], -(r["epss"] if r["epss"] is not None else -1), r["published"]) for r in rows]
     assert [o[:2] for o in order] == sorted(o[:2] for o in order)
-    assert by["CVE-2026-109619"]["likelihood"] == 3 and by["CVE-2026-109619"]["epss"] == 0.3
+    assert by["CVE-2099-109619"]["likelihood"] == 3 and by["CVE-2099-109619"]["epss"] == 0.3
 
 
 def test_the_caps(s, monkeypatch):

@@ -1,0 +1,336 @@
+"""Unit tests for cve_check.py: each refusal rejects the whole job with its code and writes no target list; the plan
+takes templates only from the index and targets only from the newest snapshot; the result is fixed words and counts.
+No tool runs and nothing touches the network: the resolver's answers are written as dns.jsonl by the test (public
+addresses are well-known resolver addresses, as in the shim test: the address gate refuses documentation ranges)."""
+import contextlib
+import io
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+import unittest
+from unittest import mock
+
+import cve_check as C
+import scope as S
+import template_index as TI
+
+TEMPLATE = """id: {tid}
+info:
+  name: {tid}
+  severity: high
+  tags: {tags}
+  classification:
+    cve-id: {cve}
+http:
+  - method: GET
+    path:
+      - "{{{{BaseURL}}}}/"
+"""
+
+
+def wr(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write(text)
+
+
+class Base(unittest.TestCase):
+    HOSTS = ["app.example.test", "www.example.test"]
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cvecheck-")
+        self.root = os.path.join(self.tmp, "root")
+        self.scope = os.path.join(self.root, "scope")
+        self.run = os.path.join(self.root, "runs", "chk-1")
+        self.conf = os.path.join(self.tmp, "config")
+        self.tpl = os.path.join(self.tmp, "templates")
+        os.makedirs(self.run)
+        wr(os.path.join(self.scope, "domains.txt"), "example.test\n")
+        wr(os.path.join(self.scope, "exclude.txt"), "excluded.example.test\n")
+        wr(os.path.join(self.scope, "owned_ranges.txt"), "")
+        wr(os.path.join(self.conf, "exclude_tags.txt"), "dos\nintrusive\n")
+        wr(os.path.join(self.conf, "third_party_ranges.txt"), "")
+        secret, _ = S.load_secret(os.path.join(self.root, "state"), create=True)
+        S.save_ownership(self.scope, {"example.test": {"apex": "example.test", "statement": S.OWNERSHIP_STATEMENT,
+                                                       "attested_by": "Ada", "attested_at": "2030-01-01T00:00:00Z",
+                                                       "key_id": S.key_id(secret), "state": "verified",
+                                                       "verified_at": "2030-01-01T00:00:00Z"}})
+        wr(os.path.join(self.run, "apexes.txt"), "example.test\n")
+        self.approve({h: ["94.140.14.14"] for h in self.HOSTS})
+        self.dns({h: ["94.140.14.14"] for h in self.HOSTS})
+        for tid, tags, cve in (("t-one", "cve", "CVE-2099-0001"), ("t-one-rce", "cve,rce", "CVE-2099-0001"),
+                               ("t-two-rce", "rce", "CVE-2099-0002"), ("t-three-dos", "dos", "CVE-2099-0003")):
+            wr(os.path.join(self.tpl, "http", "cves", tid + ".yaml"), TEMPLATE.format(tid=tid, tags=tags, cve=cve))
+        wr(os.path.join(self.tpl, "network", "t-net.yaml"), TEMPLATE.format(tid="t-net", tags="cve", cve="CVE-2099-0004"))
+        TI.write_index(self.tpl, TI.build(self.tpl))
+        self.db({"app.example.test": ["https://app.example.test", "https://app.example.test/login", "http://app.example.test:8080/"],
+                 "www.example.test": []})
+        self.job({"cves": ["CVE-2099-0001"], "hosts": self.HOSTS})
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def approve(self, hosts, domains=("example.test",)):
+        inv = {"domains": list(domains), "lab_targets": [], "hosts": {h: {"ips": ips, "class": "owned"} for h, ips in hosts.items()}}
+        wr(os.path.join(self.scope, "approval.json"), json.dumps({"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1",
+                                                                  "approved_by": "Ada", "inventory": inv}))
+
+    def dns(self, answers, cnames=None):
+        wr(os.path.join(self.run, "dns.jsonl"), "".join(json.dumps({"host": h, "a": ips, **({"cname": (cnames or {})[h]} if h in (cnames or {}) else {})}) + "\n"
+                                                        for h, ips in answers.items()))
+
+    def db(self, endpoints):
+        p = os.path.join(self.root, "data", "scan.sqlite")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        if os.path.exists(p):
+            os.remove(p)
+        db = sqlite3.connect(p)
+        db.executescript("CREATE TABLE runs(seq INTEGER PRIMARY KEY, run_id TEXT, kind TEXT, snapshot INTEGER);"
+                         "CREATE TABLE asset_observations(run_id TEXT, hostname TEXT, class TEXT);"
+                         "CREATE TABLE endpoints(run_id TEXT, url TEXT, hostname TEXT);")
+        db.execute("INSERT INTO runs(run_id, kind, snapshot) VALUES('full-1', 'full', 1)")
+        db.execute("INSERT INTO runs(run_id, kind, snapshot) VALUES('inv-1', 'inventory', 0)")
+        for h, urls in endpoints.items():
+            db.execute("INSERT INTO asset_observations VALUES('full-1', ?, 'owned')", (h,))
+            for u in urls:
+                db.execute("INSERT INTO endpoints VALUES('full-1', ?, ?)", (u, h))
+        db.execute("INSERT INTO endpoints VALUES('inv-1', 'https://www.example.test', 'www.example.test')")   # not a snapshot run
+        db.execute("INSERT INTO endpoints VALUES('full-1', 'https://evil.test', 'www.example.test')")      # another host's URL
+        db.commit()
+        db.close()
+
+    def job(self, opts):
+        self.jobfile = os.path.join(self.run, "cve_job.json")
+        wr(self.jobfile, json.dumps(opts))
+
+    def call(self, *argv):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return C.main(list(argv))
+
+    def names(self):
+        return self.call("names", "--scope", self.scope, "--run-dir", self.run, "--job", self.jobfile)
+
+    def plan(self, profile="active", *extra):
+        return self.call("plan", "--root", self.root, "--scope", self.scope, "--run-dir", self.run, "--job", self.jobfile,
+                         "--templates", self.tpl, "--config", self.conf, "--check-profile", profile, *extra)
+
+    def refused(self):
+        with open(os.path.join(self.run, C.RESULT_FILE)) as fh:
+            return json.load(fh).get("refused")
+
+    def assert_refused(self, rc, code):
+        self.assertEqual((rc, self.refused()), (3, code))
+        for f in ("cve_targets_raw.txt", "cve_templates.txt", C.PLAN_FILE):
+            self.assertFalse(os.path.exists(os.path.join(self.run, f)), f)   # nothing for nuclei to read
+
+
+class Names(Base):
+    def test_hosts_pass(self):
+        self.assertEqual(self.names(), 0)
+        with open(os.path.join(self.run, "cve_hosts.txt")) as fh:
+            self.assertEqual(fh.read().split(), self.HOSTS)
+
+    def test_a_host_outside_the_scope_refuses_the_whole_job(self):
+        for h in ("www.outside.test", "excluded.example.test", "deep.excluded.example.test"):
+            self.job({"cves": ["CVE-2099-0001"], "hosts": ["app.example.test", h]})
+            self.assert_refused(self.names(), "host-scope")
+            self.assertFalse(os.path.exists(os.path.join(self.run, "cve_hosts.txt")))
+
+    def test_a_domain_without_this_jobs_dns_proof_refuses(self):
+        wr(os.path.join(self.run, "apexes.txt"), "")
+        self.assert_refused(self.names(), "dns-proof")
+
+
+class Plan(Base):
+    def test_templates_from_the_index_and_targets_from_the_newest_snapshot(self):
+        self.assertEqual(self.plan("active"), 0)
+        with open(os.path.join(self.run, "cve_targets_raw.txt")) as fh:
+            self.assertEqual(fh.read().split(), ["http://app.example.test:8080", "https://app.example.test"])
+        with open(os.path.join(self.run, "cve_templates.txt")) as fh:
+            self.assertEqual([os.path.basename(x) for x in fh.read().split()], ["t-one-rce.yaml", "t-one.yaml"])
+        with open(os.path.join(self.run, C.PLAN_FILE)) as fh:
+            p = json.load(fh)
+        self.assertEqual(p["hosts"], [{"host": "app.example.test", "urls": 2}, {"host": "www.example.test", "urls": 0}])
+        self.assertEqual(p["base_run"], "full-1")
+
+    def test_safe_profile_leaves_out_active_templates_and_says_so(self):
+        self.job({"cves": ["CVE-2099-0001", "CVE-2099-0002", "CVE-2099-0003"], "hosts": self.HOSTS})
+        self.assertEqual(self.plan("safe"), 0)
+        with open(os.path.join(self.run, C.PLAN_FILE)) as fh:
+            rows = {r["id"]: r for r in json.load(fh)["cves"]}
+        self.assertEqual(rows["CVE-2099-0001"]["templates"], ["t-one"])
+        self.assertEqual((rows["CVE-2099-0002"]["templates"], rows["CVE-2099-0002"]["skipped"]), ([], "active-profile"))
+        self.assertEqual((rows["CVE-2099-0003"]["templates"], rows["CVE-2099-0003"]["skipped"]), ([], "excluded-tags"))
+
+    def test_an_id_outside_the_index_refuses_the_whole_job(self):
+        for cve in ("CVE-2099-0999", "CVE-2099-0004"):      # unknown; declared only outside http/
+            self.job({"cves": ["CVE-2099-0001", cve], "hosts": self.HOSTS})
+            self.assert_refused(self.plan(), "cve-not-in-index")
+
+    def test_no_valid_index_means_no_checks(self):
+        os.remove(os.path.join(self.tpl, TI.INDEX_FILE))
+        self.assert_refused(self.plan(), "cve-not-in-index")
+
+    def test_a_changed_template_is_not_run(self):
+        wr(os.path.join(self.tpl, "http", "cves", "t-one.yaml"), TEMPLATE.format(tid="t-one", tags="cve", cve="CVE-2099-0555"))
+        self.assertEqual(self.plan("safe"), 0)
+        with open(os.path.join(self.run, C.PLAN_FILE)) as fh:
+            row = json.load(fh)["cves"][0]
+        self.assertEqual((row["templates"], row["skipped"]), ([], "unreadable"))
+
+    def test_cname_and_address_gates_refuse(self):
+        self.dns({"app.example.test": ["94.140.14.14"], "www.example.test": ["94.140.14.14"]},
+                 cnames={"www.example.test": ["excluded.example.test"]})
+        self.assert_refused(self.plan(), "host-gate")
+        for bad in (["10.0.0.5"], ["169.254.169.254"], ["94.140.14.14", "127.0.0.1"], []):
+            self.dns({"app.example.test": ["94.140.14.14"], "www.example.test": bad})
+            self.assert_refused(self.plan(), "host-gate")
+
+    def test_held_back_hosts_refuse(self):
+        self.approve({"app.example.test": ["94.140.14.14"]})                 # www is not in the approved inventory
+        self.assert_refused(self.plan(), "held-back")
+        self.approve({h: ["94.140.14.14"] for h in self.HOSTS})
+        self.dns({"app.example.test": ["94.140.14.14"], "www.example.test": ["94.140.14.99"]})   # its address moved
+        self.assert_refused(self.plan(), "held-back")
+
+    def test_no_approval_refuses(self):
+        os.remove(os.path.join(self.scope, "approval.json"))
+        self.assert_refused(self.plan(), "no-approval")
+
+    def test_lab_templates_only_for_a_lab_job_in_lab_mode(self):
+        lab = os.path.join(self.tmp, "lab-templates")
+        wr(os.path.join(lab, "http", "lab.yaml"), TEMPLATE.format(tid="lab-check", tags="cve", cve="CVE-2099-0777"))
+        self.job({"cves": ["CVE-2099-0777"], "hosts": self.HOSTS})
+        self.assert_refused(self.plan("safe", "--lab-templates", lab), "cve-not-in-index")      # not a lab run
+        with mock.patch.dict(os.environ, {"SCAN_LAB": "1"}):
+            self.assert_refused(self.plan("safe", "--lab-templates", lab), "cve-not-in-index")  # still no lab.json
+        # a lab run in lab mode: the lab target, its lab address, an approval of an inventory of the lab targets
+        host = "vulnerable.demo.test"
+        wr(os.path.join(self.run, "lab.json"), json.dumps({"cidr": "10.89.47.0/24", "hosts": [host]}))
+        wr(os.path.join(self.run, "lab_targets.txt"), host + "\n")
+        wr(os.path.join(self.scope, "approval.json"), json.dumps({"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1",
+                                                                  "approved_by": "Ada", "inventory": {
+                                                                      "domains": [], "lab_targets": [host],
+                                                                      "hosts": {host: {"ips": ["10.89.47.10"], "class": "owned"}}}}))
+        self.dns({host: ["10.89.47.10"]})
+        self.db({host: [f"http://{host}"]})
+        self.job({"cves": ["CVE-2099-0777"], "hosts": [host]})
+        with mock.patch.dict(os.environ, {"SCAN_LAB": "1"}):
+            rc = self.plan("safe", "--lab-templates", lab, "--lab-targets-file", os.path.join(self.run, "lab_targets.txt"))
+        self.assertEqual(rc, 0)
+        with open(os.path.join(self.run, "cve_templates.txt")) as fh:
+            self.assertEqual(fh.read().split(), [os.path.realpath(os.path.join(lab, "http", "lab.yaml"))])
+
+
+class Result(Base):
+    def result(self, matches=(), errors=(), loaded=None, failed=False):
+        wr(os.path.join(self.run, "nuclei_cve.jsonl"), "".join(json.dumps(m) + "\n" for m in matches) + "not json\n")
+        wr(os.path.join(self.run, "nuclei_errors_cve.jsonl"), "".join(json.dumps(e) + "\n" for e in errors))
+        with open(os.path.join(self.run, "cve_templates.txt")) as fh:
+            given = len(fh.read().split())
+        wr(os.path.join(self.run, "nuclei_cve_stats.jsonl"), "[WRN] a line that is no JSON\n" + json.dumps(
+            {"templates": str(given if loaded is None else loaded), "hosts": "1", "matched": "0"}) + "\n")
+        wr(os.path.join(self.run, "nuclei_failed_passes.txt"), "cve 1\n" if failed else "")
+        self.assertEqual(self.call("result", "--run-dir", self.run), 0)
+        with open(os.path.join(self.run, C.RESULT_FILE)) as fh:
+            return json.load(fh)
+
+    def path(self, tid):
+        return os.path.realpath(os.path.join(self.tpl, "http", "cves", tid + ".yaml"))
+
+    def test_fixed_words_and_counts(self):
+        self.assertEqual(self.plan("active"), 0)
+        r = self.result([{"template-id": "t-one", "template-path": self.path("t-one"), "host": "https://app.example.test",
+                          "matched-at": "https://app.example.test/"},
+                         {"template-id": "t-other", "host": "https://app.example.test"}])      # not a template that ran
+        self.assertEqual(r["cves"], [{"id": "CVE-2099-0001", "templates": 2, "matched_hosts": ["app.example.test"],
+                                      "incomplete_hosts": [], "skipped": None}])
+        self.assertEqual(r["hosts"], [{"host": "app.example.test", "outcome": "matched"},
+                                      {"host": "www.example.test", "outcome": "no known endpoint"}])
+        self.assertEqual(self.result(failed=True)["hosts"][0]["outcome"], "not completed")
+        r = self.result([{"template-id": "t-other", "host": "https://app.example.test"}])
+        self.assertEqual((r["cves"][0]["matched_hosts"], r["hosts"][0]["outcome"]), ([], "not observed"))
+
+    def test_a_request_error_in_the_host_port_form_is_not_completed(self):
+        self.assertEqual(self.plan("active"), 0)
+        r = self.result(errors=[{"template": self.path("t-one"), "input": "https://app.example.test", "address": "app.example.test:443",
+                                 "error": "context deadline exceeded", "kind": "network-timeout"}])
+        self.assertEqual(r["hosts"][0], {"host": "app.example.test", "outcome": "not completed"})
+        r = self.result(errors=[{"template": self.path("t-one"), "address": "app.example.test:443", "kind": "network-timeout"}])
+        self.assertEqual(r["cves"][0]["incomplete_hosts"], ["app.example.test"])      # the address alone is read too
+        self.assertEqual(C._host_of("app.example.test:443"), "app.example.test")
+
+    def test_fewer_templates_loaded_than_given_is_not_completed(self):
+        self.assertEqual(self.plan("active"), 0)
+        r = self.result(loaded=1)                     # two files given, nuclei says it loaded one
+        self.assertEqual((r["templates_given"], r["templates_loaded"], r["hosts"][0]["outcome"]), (2, 1, "not completed"))
+        self.assertEqual(self.result()["hosts"][0]["outcome"], "not observed")
+
+    def test_outcomes_per_cve_and_host(self):
+        for tid, cve in (("t-a", "CVE-2099-0011"), ("t-b", "CVE-2099-0012")):
+            wr(os.path.join(self.tpl, "http", "cves", tid + ".yaml"), TEMPLATE.format(tid=tid, tags="cve", cve=cve))
+        TI.write_index(self.tpl, TI.build(self.tpl))
+        self.db({"app.example.test": ["https://app.example.test"], "www.example.test": ["https://www.example.test"]})
+        self.job({"cves": ["CVE-2099-0011", "CVE-2099-0012"], "hosts": self.HOSTS})
+        self.assertEqual(self.plan("active"), 0)
+        r = self.result([{"template-id": "t-a", "template-path": self.path("t-a"), "host": "https://app.example.test"},
+                         {"template-id": "t-b", "template-path": self.path("t-b"), "host": "https://www.example.test"}])
+        by = {c["id"]: c["matched_hosts"] for c in r["cves"]}
+        self.assertEqual(by, {"CVE-2099-0011": ["app.example.test"], "CVE-2099-0012": ["www.example.test"]})
+
+
+class HostClass(Base):
+    def set_class(self, cls, host=None):
+        db = sqlite3.connect(os.path.join(self.root, "data", "scan.sqlite"))
+        if host:
+            db.execute("DELETE FROM asset_observations WHERE hostname=?", (host,))
+        else:
+            db.execute("UPDATE asset_observations SET class=?", (cls,))
+        db.commit()
+        db.close()
+
+    def test_a_third_party_host_is_refused_whole_with_no_target_list(self):
+        self.set_class("third_party")
+        inv = {"domains": ["example.test"], "lab_targets": [], "hosts": {h: {"ips": ["94.140.14.14"], "class": "third_party",
+                                                                          "via_cname": "vendor.example.net"} for h in self.HOSTS}}
+        wr(os.path.join(self.scope, "approval.json"), json.dumps({"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1",
+                                                                  "approved_by": "Ada", "inventory": inv}))
+        self.dns({h: ["94.140.14.14"] for h in self.HOSTS}, cnames={h: ["x.vendor.example.net"] for h in self.HOSTS})
+        self.assert_refused(self.plan("active"), "host-class")
+
+    def test_other_classes_and_a_host_missing_from_the_snapshot_are_refused(self):
+        for cls in ("dead", "internal", "third_party"):
+            self.set_class(cls)
+            self.assert_refused(self.plan("active"), "host-class")
+        for cls in ("owned", "cdn_fronted", "unverified"):
+            self.set_class(cls)
+            self.assertEqual(self.plan("active"), 0, cls)
+        for f in ("cve_targets_raw.txt", "cve_templates.txt", C.PLAN_FILE):    # as recon.sh does at the start of the pass
+            os.remove(os.path.join(self.run, f))
+        self.set_class(None, host="www.example.test")
+        self.assert_refused(self.plan("active"), "host-class")
+
+
+class ReRead(Base):
+    def test_the_copy_that_runs_must_pass_the_tag_rules_itself(self):
+        # indexed as a safe template; the file then gains an always-excluded tag, then an active tag
+        wr(os.path.join(self.tpl, "http", "cves", "t-one.yaml"), TEMPLATE.format(tid="t-one", tags="cve,dos", cve="CVE-2099-0001"))
+        self.assertEqual(self.plan("active"), 0)
+        with open(os.path.join(self.run, C.PLAN_FILE)) as fh:
+            self.assertEqual(json.load(fh)["cves"][0]["templates"], ["t-one-rce"])
+        wr(os.path.join(self.tpl, "http", "cves", "t-one.yaml"), TEMPLATE.format(tid="t-one", tags="cve,sqli", cve="CVE-2099-0001"))
+        self.assertEqual(self.plan("safe"), 0)
+        with open(os.path.join(self.run, C.PLAN_FILE)) as fh:
+            row = json.load(fh)["cves"][0]
+        self.assertEqual((row["templates"], row["skipped"]), ([], "unreadable"))
+        wr(os.path.join(self.tpl, "http", "cves", "t-one.yaml"), TEMPLATE.format(tid="t-one", tags="cve", cve="CVE-2099-0001")
+           + "flow: http(1)\n")
+        self.assertEqual(self.plan("safe"), 0)
+        with open(os.path.join(self.run, C.PLAN_FILE)) as fh:
+            self.assertEqual(json.load(fh)["cves"][0]["templates"], [])      # no longer a plain HTTP template
+
+
+if __name__ == "__main__":
+    unittest.main()

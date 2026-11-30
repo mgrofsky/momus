@@ -13,7 +13,7 @@ import urllib.parse
 from . import published
 from .scope import OWNERSHIP_STATEMENT
 
-JOB_TYPES = ("scope-sync", "inventory", "full", "recheck", "version-watch", "update-templates", "retention")   # jobs.TYPES
+JOB_TYPES = ("scope-sync", "inventory", "full", "recheck", "version-watch", "update-templates", "retention", "cve-check")   # jobs.TYPES
 STATES = ("queued", "running", "done", "failed", "rejected", "interrupted", "unknown")
 WHATS = ("host name", "domain name", "exclusion (a host name, *.suffix, .suffix, or a CIDR range)")
 
@@ -36,6 +36,7 @@ PARAMS = {
     "watch": published.is_watch_id,
     "state": lambda v: v in STATES,
     "what": lambda v: v in WHATS,
+    "cve": lambda v: bool(re.fullmatch(r"CVE-[0-9]{4}-[0-9]{4,7}", v)),
 }
 
 
@@ -43,6 +44,7 @@ def _messages():
     from . import auth, watches
     from .llm import factory
     from .nvd import consent as nvd_consent
+    from . import checks
     m = {
         # ---- done (msg=)
         "job-queued": "Queued {jtype} job {job}.",
@@ -117,6 +119,14 @@ def _messages():
         "no-such-job": "No job {job} was written by this brain.",
         "already-abandoned": "Job {job} is already marked abandoned.",
         "marker-failed": "The abandoned marker could not be written in the jobs folder; nothing was changed.",
+        # ---- targeted checks
+        "check-needs-approval": checks.E_NEEDS_APPROVAL,
+        "check-bad": checks.E_BAD,
+        "check-no-index": checks.E_NO_INDEX,
+        "check-no-candidate": checks.E_NO_CANDIDATE,
+        "check-not-in-snapshot": checks.E_NOT_IN_SNAPSHOT,
+        "check-none": checks.no_check("{cve}"),
+        "check-active": checks.needs_active("{cve}"),
         # ---- scope
         "lab-only": "Lab targets can only be added in lab mode.",
         "bad-name": "Not a valid {what}: use lower-case labels of a-z, 0-9, '-' and '_', separated by dots.",

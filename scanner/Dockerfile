@@ -74,6 +74,11 @@ RUN find /app/scanner -type d -exec chmod 0755 {} + \
  && chmod 0755 /app/scanner/entrypoint.sh /app/scanner/recon.sh /app/scanner/update-templates.sh \
  && rm -f /app/scanner/pipeline/test_*.py \
  && date -u +%Y-%m-%dT%H:%M:%SZ > /app/scanner/BUILD_DATE
+# The baked set's index (pipeline/template_index.py: id, CVE ids, tags, severity and path of every template), built
+# with no network. A cve-check job runs only templates this index names; a set without a valid index has no CVE checks.
+RUN --network=none python3 -I -B /app/scanner/pipeline/template_index.py build --templates /home/scanner/.local/nuclei-templates \
+      --version-from /home/scanner/.config/nuclei/.templates-config.json \
+ && chmod 0644 /home/scanner/.local/nuclei-templates/.momus-template-index
 
 # The entrypoint must start as root to install the firewall; it never runs anything else as root.
 WORKDIR /var/lib/scan

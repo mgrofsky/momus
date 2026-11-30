@@ -15,8 +15,8 @@ The one rule does not change: only the scanner sends packets to targets, and the
 **Plan.**
 
 - **Lookups follow the detected stack (brain).** A curated map from the component names the scan records to NVD product names: about 30 common server-side products to start (PHP, Node.js, nginx, Apache HTTP Server, OpenSSL, OpenSSH, WordPress, Drupal, Joomla, Tomcat, IIS, Express, Next.js, Laravel, Django, Spring, jQuery, and similar). A component outside the map is shown as not looked up. Versions are parsed strictly. The gate, the confirmed statement, the rate limiter, the cache, and the queue are the ones vulnerability lookups use today; the statement changes, so it is confirmed again. Only a product name and a version, or a CVE id, leave the machine.
-- **Candidate CVEs (brain).** The candidate list per asset and across the estate, its labels and order, the published feeds, and the Overview notice are in the [changelog](../CHANGELOG.md). Still to come: each candidate shows whether the pinned template set has a check for it, and a targeted check can be started from a candidate or the notice (below).
-- **Targeted checks (scanner, started from the brain).** A job type `cve-check`: CVE ids and in-scope hosts, nothing free-form. The scanner resolves the ids against its pinned template index and runs only those templates on only those hosts; excluded tags and the DNS proof apply. A person queues it from a candidate or from the Overview notice. Each candidate shows whether the pinned template set has a check for it. Full scans select templates per host from that host's detected components, including low-severity templates where the CVE is known exploited. The template archive stays pinned and verified, with a scripted, tested bump (version and hash, a lab run in continuous integration).
+- **Candidate CVEs (brain).** Done: see the [changelog](../CHANGELOG.md).
+- **Targeted checks (scanner, started from the brain).** The `cve-check` job, the template index, and the check state on each candidate are in the [changelog](../CHANGELOG.md). Still to come: full scans select templates per host from that host's detected components, including low-severity templates where the CVE is known exploited; the template archive stays pinned and verified, with a scripted, tested bump (version and hash, a lab run in continuous integration).
 - **Likelihood and impact a person can read, for candidates and asset importance.** The labels, confidence, and reasons on findings and on candidate CVEs are in the [changelog](../CHANGELOG.md). Still to come: asset importance as a per-asset setting in the brain (low, normal, high, critical; normal by default), sent to the scanner the way scope settings are and counted in impact.
 - **Analyst.** Two read-only tools: the candidate CVEs of a host, and a summary of the detected stack.
 
@@ -24,11 +24,8 @@ The one rule does not change: only the scanner sends packets to targets, and the
 
 **Done means.**
 
-- Each candidate CVE shows whether a check exists for it (the candidate list itself is in the changelog).
-- In the lab, a `cve-check` job against a vulnerable fixture turns a candidate into a confirmed finding, and against a patched fixture does not.
-- A candidate's impact counts the asset's importance; tests fix the table (its likelihood, impact, confidence, and reasons are in the changelog).
-- An unknown CVE id in a job and an out-of-scope host are each refused, with tests (a malformed feed file is refused: see the changelog).
-- Data flows, the threat model, the job format, the published layout, and the diagram describe the new job type and files.
+- A candidate's impact counts the asset's importance; tests fix the table (the rest is in the changelog).
+- The diagram describes the `cve-check` job and `templates/index.json`.
 
 ## Shipped
 

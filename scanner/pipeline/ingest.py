@@ -10,8 +10,19 @@
 --lab-feeds DIR  lab runs: a fixture epss.csv and kev.json in DIR are checked like a download and installed in
             their own cache folders (data/lab-feeds/), which only lab runs read (the runner passes it only for lab
             jobs in lab mode).
+--lab-templates DIR  lab runs in lab mode (SCAN_LAB=1): a template file may also be read from DIR (same rules as the
+            run's templates folder), so a match of the lab's own template is scored like any other.
 
 Idempotent per run_id: re-ingesting replaces that run's observations and recomputes delta state.
+
+A cve-check run (manifest "cve_check", recon.sh --cve-check) carries every per-host row and every open finding of
+the newest snapshot forward, adds what its templates matched, and marks fixed only an open finding of the same host
+and template it re-ran (cve_plan.json), under the coverage and request-error rules of every run. It never marks a
+component gone. A full run or a recheck handles a finding a cve-check observed like any other nuclei finding of its host,
+with one exception: a finding no full run or recheck has ever observed (scan_observed) whose host the run covered is
+not marked fixed (those runs choose their templates themselves) and is carried forward as persistent; it closes when
+a later targeted check re-runs its template on the host and does not match, or is no longer carried once its host
+leaves the inventory.
 """
 import argparse, datetime as dt, glob, json, os, re, shutil, sqlite3, sys
 import xml.etree.ElementTree as ET  # nosec B405 -- XML written by nmap or sslscan in this container; ElementTree resolves no external entity and expat >= 2.4.1 limits entity expansion
@@ -104,6 +115,9 @@ CREATE INDEX IF NOT EXISTS ep_run ON endpoints(run_id);
 -- scored run at ingest time (the trend reads these, because a recheck's carried-forward rows are pruned later)
 CREATE TABLE IF NOT EXISTS recheck_hosts(run_id TEXT, hostname TEXT, PRIMARY KEY(run_id, hostname));
 CREATE TABLE IF NOT EXISTS run_summary(run_id TEXT PRIMARY KEY, json TEXT);
+-- findings a full run or a recheck has observed at least once (the first such run): a finding not listed here has
+-- only ever been observed by targeted checks (cve-check runs)
+CREATE TABLE IF NOT EXISTS scan_observed(finding_key TEXT PRIMARY KEY, run_id TEXT);
 """
 EVIDENCE_TABLES = ("certificates", "tls_endpoints", "dns_records", "domain_posture", "host_ports", "asset_sources", "app_groups", "endpoints")
 # Per-host, per-run tables a recheck carries forward from the previous snapshot for the hosts it did not re-test.
@@ -112,6 +126,7 @@ CARRY_TABLES = ("asset_observations", "asset_profiles", "asset_components", "cer
 # Which recon phase produces each finding source. A source whose phase did not run (or failed) this run cannot mark
 # anything fixed: "not observed" then means "not looked at". Nuclei additionally needs every pass it normally runs.
 SOURCE_PHASE = {"dns": 2, "http": 3, "nmap": 6, "sslscan": 7, "nuclei": 8}
+SNAPSHOT_KINDS = "('full','recheck','cve-check')"      # runs whose rows are a complete snapshot (SQL list)
 NUCLEI_PASSES_FOR_FIXED = {"generic", "tech", "tp", "dns"}
 
 def migrate(cur):
@@ -123,6 +138,11 @@ def migrate(cur):
             cur.execute(f"ALTER TABLE runs ADD COLUMN {col} {typ}")
     cur.execute("UPDATE runs SET kind = CASE WHEN COALESCE(inventory_only, 0) = 1 THEN 'inventory' ELSE 'full' END WHERE kind IS NULL")
     cur.execute("UPDATE runs SET snapshot = CASE WHEN kind = 'inventory' THEN 0 ELSE 1 END WHERE snapshot IS NULL")
+    # scan_observed starts with every finding a full run or a recheck first observed (a database from before the table)
+    has = cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('scan_observed','findings','runs')").fetchall()
+    if len(has) == 3 and not cur.execute("SELECT 1 FROM scan_observed LIMIT 1").fetchone():
+        cur.execute("INSERT OR IGNORE INTO scan_observed SELECT f.finding_key, f.first_seen_run FROM findings f JOIN runs r "
+                    "ON r.run_id = f.first_seen_run WHERE r.kind IN ('full', 'recheck')")
     # verify.py content verdicts; runs ingested before the columns existed keep NULL
     have = {r[1] for r in cur.execute("PRAGMA table_info(finding_observations)").fetchall()}
     # exposure: triage.py; confidence and reasons_json: scoring.py (rows ingested before them keep NULL)
@@ -145,8 +165,8 @@ COVERAGE_SOURCES = ("dns", "http", "nmap", "sslscan", "nuclei")
 NUCLEI_PASS_SOURCES = ("nuclei_tp", "nuclei_dns", "nuclei_fp")
 ACTIVE_COVERAGE_SOURCES = ("nmap", "sslscan", "nuclei") + NUCLEI_PASS_SOURCES   # phases 6-8: held-back hosts never reach them
 NUCLEI_KIND_COVERAGE = {"http": "nuclei", "tp": "nuclei_tp", "dns": "nuclei_dns"}
-NUCLEI_PASS_KIND = {"generic": "http", "tech": "http", "tp": "tp", "dns": "dns"}   # fp yields technology only, never findings
-NUCLEI_ERROR_FILES = {"http": ("nuclei_errors_generic.jsonl", "nuclei_errors_tech.jsonl"), "tp": ("nuclei_errors_tp.jsonl",),
+NUCLEI_PASS_KIND = {"generic": "http", "tech": "http", "tp": "tp", "dns": "dns", "cve": "http"}   # fp yields technology only
+NUCLEI_ERROR_FILES = {"http": ("nuclei_errors_generic.jsonl", "nuclei_errors_tech.jsonl", "nuclei_errors_cve.jsonl"), "tp": ("nuclei_errors_tp.jsonl",),
                       "dns": ("nuclei_errors_dns.jsonl",)}
 # -elog "kind" values that mean no answer came back (nuclei v3.11.1; the four kinds its binary holds are these three
 # and "unknown-error"): a timeout, deadline, refused, reset or closed port. Only such a line puts its URL path in the
@@ -180,6 +200,30 @@ def load_coverage(run_dir, manifest):
             cov[src] = {h for h in cov[src] - held if not under_held_domain(h)}
     return cov
 
+def template_roots(templates_dir):
+    """The real paths of the template folders a template file may be read from: the run's templates folder, and for a
+    lab run in lab mode also the lab's templates folder (main() passes both as a tuple)."""
+    dirs = templates_dir if isinstance(templates_dir, (list, tuple)) else [templates_dir]
+    out = []
+    for d in dirs:
+        try:
+            if isinstance(d, str) and d:
+                out.append(os.path.realpath(d))
+        except (OSError, ValueError, TypeError):
+            continue
+    return out
+
+
+def _readable_template(path, templates_dir):
+    """path's real path when it is a regular .yaml file under 1 MiB inside one of template_roots(templates_dir), else
+    None."""
+    real = os.path.realpath(path)
+    if any(real.startswith(r + os.sep) for r in template_roots(templates_dir)) and real.endswith(".yaml") \
+            and os.path.isfile(real) and os.path.getsize(real) < 1 << 20:
+        return real
+    return None
+
+
 def template_id(path, templates_dir, cache):
     """The id of the nuclei template at path (its first "id:" line), read only from a regular .yaml file inside the
     run's templates folder; otherwise the file name without .yaml (nuclei's convention, true for most templates)."""
@@ -190,8 +234,8 @@ def template_id(path, templates_dir, cache):
     base = os.path.basename(path)
     tid = base[:-5] if base.endswith(".yaml") else base
     try:
-        real, root = os.path.realpath(path), os.path.realpath(templates_dir) if isinstance(templates_dir, str) and templates_dir else None
-        if root and real.startswith(root + os.sep) and real.endswith(".yaml") and os.path.isfile(real) and os.path.getsize(real) < 1 << 20:
+        real = _readable_template(path, templates_dir)
+        if real:
             with open(real, errors="ignore") as fh:
                 for line in fh:
                     m = re.match(r"^id:\s*['\"]?([A-Za-z0-9._-]+)", line)
@@ -210,14 +254,14 @@ def template_compares_versions(path, templates_dir, cache):
     """Whether the nuclei template at path compares a version (its text calls compare_versions): True or False when
     it was read, from a regular .yaml file under 1 MiB inside the run's templates folder; None when it could not be
     read (no path, no folder, outside the folder, missing, unreadable, too large, or not a usable path)."""
-    if not isinstance(path, str) or not path or not isinstance(templates_dir, str) or not templates_dir:
+    if not isinstance(path, str) or not path or not template_roots(templates_dir):
         return None
     if path in cache:
         return cache[path]
     found = None
     try:
-        real, root = os.path.realpath(path), os.path.realpath(templates_dir)
-        if real.startswith(root + os.sep) and real.endswith(".yaml") and os.path.isfile(real) and os.path.getsize(real) < 1 << 20:
+        real = _readable_template(path, templates_dir)
+        if real:
             with open(real, errors="ignore") as fh:
                 found = "compare_versions(" in fh.read()
     except (OSError, ValueError, TypeError):   # ValueError: a NUL byte in the path or the folder
@@ -366,7 +410,7 @@ def prune_snapshots(cur, run_id):
     """A recheck run holds a full snapshot (its own rows plus the carried ones) only while it is the latest or the one
     before it; older rechecks keep just what they re-tested, so the database grows by what was observed, not by a
     copy of the whole estate per day. Full runs are never pruned. run_summary keeps each run's headline counts."""
-    holders = [r[0] for r in cur.execute("SELECT run_id FROM runs WHERE kind='recheck' AND snapshot=1 AND run_id!=? ORDER BY seq DESC", (run_id,)).fetchall()]
+    holders = [r[0] for r in cur.execute("SELECT run_id FROM runs WHERE kind IN ('recheck','cve-check') AND snapshot=1 AND run_id!=? ORDER BY seq DESC", (run_id,)).fetchall()]
     pruned = []
     for old in holders[1:]:
         for t in CARRY_TABLES:
@@ -520,7 +564,7 @@ def norm_nuclei(run_dir, asset_class, templates_dir=None):
     for rep, urls in groups.items():
         sib_by_host[hostname_of(rep)] = sorted({hostname_of(u) for u in urls} - {hostname_of(rep)})
     template_cache = {}
-    for fn in ("nuclei_owned.jsonl", "nuclei_tech.jsonl", "nuclei_tp.jsonl", "nuclei_dns.jsonl", "nuclei_fp.jsonl"):
+    for fn in ("nuclei_owned.jsonl", "nuclei_tech.jsonl", "nuclei_tp.jsonl", "nuclei_dns.jsonl", "nuclei_fp.jsonl", "nuclei_cve.jsonl"):
         for d in jsonl(os.path.join(run_dir, fn)):
             info = d.get("info") or {}
             # template id and matcher name become part of the finding key: cleaned deterministically (minimize.ident)
@@ -783,6 +827,8 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
     ap.add_argument("--root", required=True); ap.add_argument("--run-id", required=True); ap.add_argument("--offline", action="store_true")
     ap.add_argument("--no-feeds", action="store_true", help="do not download the EPSS and KEV feeds (lab runs)")
     ap.add_argument("--lab-feeds", help="lab runs: a folder holding a fixture epss.csv and kev.json, checked and installed as today's copies")
+    ap.add_argument("--lab-templates", help="lab runs in lab mode: the lab's templates folder, from which a template file may "
+                                            "also be read (for its id and whether it compares versions)")
     a = ap.parse_args(argv)
     run_dir = os.path.join(a.root, "runs", a.run_id)
     if not os.path.isdir(run_dir):
@@ -797,16 +843,27 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
     except M.EvidenceLevelError as e:
         sys.exit(f"error: {e}")
     inventory_only = bool(manifest.get("inventory_only"))
-    recheck = bool(manifest.get("recheck")) and not inventory_only
+    cve_check = bool(manifest.get("cve_check")) and not inventory_only
+    recheck = bool(manifest.get("recheck")) and not inventory_only and not cve_check
     base_run = manifest.get("base_run") if recheck else None
-    run_kind = "inventory" if inventory_only else ("recheck" if recheck else "full")
+    run_kind = "inventory" if inventory_only else ("cve-check" if cve_check else ("recheck" if recheck else "full"))
+    # a cve-check re-ran these templates on these hosts (cve_check.py plan) and nothing else
+    check_hosts, check_templates = set(), set()
+    if cve_check:
+        try:
+            plan = json.load(open(os.path.join(run_dir, "cve_plan.json")))
+            check_hosts = {h["host"] for h in plan["hosts"] if h["urls"] > 0 and isinstance(h["host"], str)}
+            check_templates = {t for t in plan["template_ids"] if isinstance(t, str)}
+        except (OSError, ValueError, KeyError, TypeError):
+            sys.exit("cve-check run without a readable cve_plan.json; nothing to ingest")
     # a recheck re-tests this host list (written by recheck_targets.py from the database to scope/recheck_hosts.txt,
     # copied into the run directory by recon.sh) and nothing else
-    retested = set(read_list(os.path.join(run_dir, "recheck_hosts.txt"))) if recheck else set()
+    retested = set(read_list(os.path.join(run_dir, "recheck_hosts.txt"))) if recheck else (check_hosts if cve_check else set())
     if recheck and (not retested or not base_run):
         sys.exit("recheck run without recheck_hosts.txt or base_run in manifest.json; nothing to ingest")
 
-    assets = list(jsonl(os.path.join(run_dir, "assets.jsonl")))
+    # a cve-check observes no asset (its run folder's assets.jsonl holds only what its hold-back needed)
+    assets = [] if cve_check else list(jsonl(os.path.join(run_dir, "assets.jsonl")))
     asset_class = {x["hostname"]: x["class"] for x in assets}
     ip_to_host = {}
     if recheck:
@@ -836,14 +893,22 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
     latest_full = (cur.execute("SELECT run_id FROM runs WHERE kind='full' AND run_id!=? ORDER BY seq DESC LIMIT 1", (a.run_id,)).fetchone() or [None])[0]
     prev_run = base_run if recheck else latest_full
     carry_from = None
+    if cve_check:
+        carry_from = (cur.execute(f"SELECT run_id FROM runs WHERE kind IN {SNAPSHOT_KINDS} AND snapshot=1 AND run_id!=? ORDER BY seq DESC LIMIT 1", (a.run_id,)).fetchone() or [None])[0]  # nosec B608 -- SNAPSHOT_KINDS is a fixed literal; run_id is bound
+        if not carry_from:
+            sys.exit("no snapshot to check against: a cve-check needs a full run first")
+        base_run = prev_run = carry_from
+        # the hosts' classes and domains as the snapshot records them (a targeted check classifies nothing)
+        for h, cls, apex in cur.execute("SELECT hostname, class, apex FROM asset_observations WHERE run_id=?", (carry_from,)).fetchall():
+            asset_class[h] = cls
     if recheck:
         if base_run != latest_full:
             sys.exit(f"recheck {a.run_id} was built on run {base_run} but the latest full run is {latest_full}; regenerate the targets (recheck_targets.py) and rerun")
-        latest_scored = (cur.execute("SELECT run_id FROM runs WHERE kind IN ('full','recheck') ORDER BY seq DESC LIMIT 1").fetchone() or [None])[0]
+        latest_scored = (cur.execute(f"SELECT run_id FROM runs WHERE kind IN {SNAPSHOT_KINDS} ORDER BY seq DESC LIMIT 1").fetchone() or [None])[0]  # nosec B608 -- SNAPSHOT_KINDS is a fixed literal
         if cur.execute("SELECT 1 FROM runs WHERE run_id=?", (a.run_id,)).fetchone() and latest_scored != a.run_id:
             sys.exit(f"recheck {a.run_id} is already ingested and {latest_scored} came after it; re-ingesting an older recheck is not supported")
         # the previous complete snapshot: the latest full run or the latest recheck that still holds its carried rows
-        carry_from = (cur.execute("SELECT run_id FROM runs WHERE kind IN ('full','recheck') AND snapshot=1 AND run_id!=? ORDER BY seq DESC LIMIT 1", (a.run_id,)).fetchone() or [None])[0]
+        carry_from = (cur.execute(f"SELECT run_id FROM runs WHERE kind IN {SNAPSHOT_KINDS} AND snapshot=1 AND run_id!=? ORDER BY seq DESC LIMIT 1", (a.run_id,)).fetchone() or [None])[0]  # nosec B608 -- SNAPSHOT_KINDS is a fixed literal; run_id is bound
         if not carry_from:
             sys.exit("no previous snapshot to carry forward from")
 
@@ -887,7 +952,9 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
     findings = []
     # the run's own lab marker (recon.sh writes manifest "lab" as {"lab": true, ...} in lab mode, null otherwise)
     lab_run = isinstance(manifest.get("lab"), dict) and manifest["lab"].get("lab") is True
-    for kind, host, payload in list(norm_nuclei(run_dir, asset_class, manifest.get("nuclei_templates_dir"))) + list(norm_nmap(run_dir, ip_to_host, asset_class)) \
+    # the folders template files are read from: the run's, and the lab's only for a lab run in lab mode
+    tdirs = (manifest.get("nuclei_templates_dir"),) + ((a.lab_templates,) if a.lab_templates and lab_run and os.environ.get("SCAN_LAB") == "1" else ())
+    for kind, host, payload in list(norm_nuclei(run_dir, asset_class, tdirs)) + list(norm_nmap(run_dir, ip_to_host, asset_class)) \
             + list(norm_sslscan(run_dir, asset_class)) + list(norm_axfr(run_dir, asset_class)) + list(norm_http_only(assets)) + list(norm_internal(assets)):
         if kind == "tech":
             nuclei_tech.setdefault(host, []).append(payload)
@@ -1011,6 +1078,17 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
     groups = E.app_groups(run_dir)
     for g in map(M.app_group, groups):
         cur.execute("INSERT OR REPLACE INTO app_groups VALUES(?,?,?,?,?,?)", (a.run_id, g["url"], g["hostname"], g["group_url"], g["group_host"], g["members"]))
+    if cve_check:
+        # a targeted check observes no asset: every per-host row of the snapshot is carried as it was, and the
+        # resolver's answers it looked up for its gates stay in the run folder only
+        for t in EVIDENCE_TABLES:
+            cur.execute(f"DELETE FROM {t} WHERE run_id=?", (a.run_id,))  # nosec B608 -- t is from the fixed EVIDENCE_TABLES list; run_id is bound
+        carried = carry_tables(cur, a.run_id, carry_from, set())
+        print(f"cve-check: {len(check_hosts)} hosts checked with {len(check_templates)} template(s); carried from {carry_from}: "
+              + ", ".join(f"{t} {n}" for t, n in carried.items()))
+        dns = [{"hostname": r[0], "rtype": r[1], "name": r[2], "value": r[3], "source": r[4], "ttl": r[5]} for r in
+               cur.execute("SELECT hostname, rtype, name, value, source, ttl FROM dns_records WHERE run_id=?", (a.run_id,)).fetchall()]
+        apex_of.update({r[0]: r[1] for r in cur.execute("SELECT hostname, apex FROM asset_observations WHERE run_id=?", (a.run_id,)).fetchall()})
     if recheck:
         # everything the recheck did not re-test keeps yesterday's rows; from here on this run's rows are the whole estate
         carried = carry_tables(cur, a.run_id, carry_from, retested)
@@ -1045,7 +1123,7 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
                   "wafw00f": os.path.exists(os.path.join(run_dir, "waf.json")), "nuclei": any(os.path.exists(os.path.join(run_dir, f)) for f in ("nuclei_fp.jsonl", "nuclei_dns.jsonl")),
                   "nmap": os.path.exists(os.path.join(run_dir, "nmap.xml")), "sslscan": bool(ssl_sum), "cname": True, "dns": True, "asn": bool(asn_map)}
     comp_stats = {"new": 0, "present": 0, "gone": 0}
-    for (h, cat, name, ver), src in seen_components.items():
+    for (h, cat, name, ver), src in ([] if cve_check else seen_components.items()):
         row = cur.execute("SELECT first_seen_run, status FROM components WHERE hostname=? AND category=? AND name=? AND version=?", (h, cat, name, ver)).fetchone()
         if row:
             cur.execute("UPDATE components SET last_seen_run=?, last_source=?, status='present', gone_run=NULL WHERE hostname=? AND category=? AND name=? AND version=?", (a.run_id, src, h, cat, name, ver))
@@ -1053,8 +1131,8 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
         else:
             cur.execute("INSERT INTO components VALUES(?,?,?,?,?,?,?,?,?)", (h, cat, name, ver, a.run_id, a.run_id, src, "present", None))
             comp_stats["new"] += 1
-    for (h, cat, name, ver, src, first) in cur.execute(
-            "SELECT hostname, category, name, version, last_source, first_seen_run FROM components WHERE status='present'").fetchall():
+    for (h, cat, name, ver, src, first) in ([] if cve_check else cur.execute(
+            "SELECT hostname, category, name, version, last_source, first_seen_run FROM components WHERE status='present'").fetchall()):
         if (h, cat, name, ver) in seen_components:
             continue
         if recheck:
@@ -1165,6 +1243,8 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
                      json.dumps(f.get("tags") or []), f.get("cvss"), best_epss, in_kev, sc["impact"], sc["likelihood"], sc["score"], sc["band"], sc["sla_days"],
                      state, M.to_json(M.minimize(f["source"], f.get("raw"), level)), verdict, M.text(evidence, 300), tri["exposure"] if tri else None,
                      sc["confidence"], S.reasons_json(sc["reasons"])))
+        if run_kind in ("full", "recheck"):
+            cur.execute("INSERT OR IGNORE INTO scan_observed VALUES(?, ?)", (key, a.run_id))
         if tri:
             st = M.triage_record(tri)   # summary, fix, items and secrets as stored: redacted per field, secrets masked
             cur.execute("INSERT OR REPLACE INTO finding_triage VALUES(?,?,?,?,?,?,?,?,?)",
@@ -1176,7 +1256,7 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
     # Coverage (recon.sh writes coverage/<source>.txt): a host skipped by a scope control inside a phase that
     # exited 0 was not looked at, so its findings stay open. A run without coverage data uses the phase rule alone.
     coverage = load_coverage(run_dir, manifest)
-    nuclei_errors = load_nuclei_errors(run_dir, manifest.get("nuclei_templates_dir"))
+    nuclei_errors = load_nuclei_errors(run_dir, tdirs)
     # a nuclei pass that exited non-zero may have stopped part-way: nothing it would have observed is fixed this run
     for p in manifest.get("nuclei_failed_passes") or []:
         kind = NUCLEI_PASS_KIND.get(p)
@@ -1188,12 +1268,19 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
     def source_ok(src):
         if ok_phases is not None and SOURCE_PHASE.get(src, 0) not in ok_phases:
             return False
-        return src != "nuclei" or NUCLEI_PASSES_FOR_FIXED <= passes
+        return src != "nuclei" or NUCLEI_PASSES_FOR_FIXED <= passes or (cve_check and "cve" in passes)
     gated = {}
-    for (k, apex, host, src) in cur.execute("SELECT finding_key, apex, hostname, source FROM findings WHERE status='open'").fetchall():
+    protected = []      # covered, would be fixed, but only ever observed by targeted checks: carried forward instead
+    run_kinds = dict(cur.execute("SELECT run_id, kind FROM runs").fetchall())
+    scan_observed = {r[0] for r in cur.execute("SELECT finding_key FROM scan_observed").fetchall()}
+    for (k, apex, host, src, check_id, last) in cur.execute("SELECT finding_key, apex, hostname, source, check_id, last_seen_run FROM findings WHERE status='open'").fetchall():
         if k in seen_keys:
             continue
-        if (host not in retested) if recheck else (apex not in apexes_scanned):
+        if cve_check:
+            # only the same host and template the check re-ran
+            if src != "nuclei" or host not in check_hosts or (check_id or "").split(":", 1)[0] not in check_templates:
+                continue
+        elif (host not in retested) if recheck else (apex not in apexes_scanned):
             continue
         if not source_ok(src):
             gated[src] = gated.get(src, 0) + 1
@@ -1213,6 +1300,11 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
         if not ok:
             gated[why] = gated.get(why, 0) + 1
             continue
+        if not cve_check and k not in scan_observed and run_kinds.get(last) == "cve-check":
+            # the host was looked at, but no full run or recheck ever observed this finding: this run's passes may not
+            # include its template, so it is no evidence either way
+            protected.append((k, last))
+            continue
         first = cur.execute("SELECT first_seen_run FROM findings WHERE finding_key=?", (k,)).fetchone()[0]
         if first == a.run_id:
             # re-ingest of this same run after a phase was redone: the finding never really existed
@@ -1228,16 +1320,26 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
         print("triage: " + ", ".join(f"{k} {n}" for k, n in sorted(exposures.items())) + f" ({(dt.datetime.now() - t_start).seconds} s for findings)")
     if gated:
         print("not marked fixed (phase did not run, host not tested, requests failed, or active-only check in a safe run): " + ", ".join(f"{s} {n}" for s, n in sorted(gated.items())))
-    if recheck:
+    if recheck or cve_check:
         stats["carried"] = carry_findings(cur, a.run_id, carry_from)
         carry_triage(cur, a.run_id, carry_from, seen_keys)
+    elif protected:
+        # a full run: a covered finding only targeted checks observed stays open and visible, from its newest observation
+        cols = [r[1] for r in cur.execute("PRAGMA table_info(finding_observations)").fetchall() if r[1] != "run_id"]
+        sel = ", ".join("'persistent'" if c == "state" else c for c in cols)
+        for k, last in protected:
+            cur.execute(f"INSERT OR IGNORE INTO finding_observations(run_id, {', '.join(cols)}) SELECT ?, {sel} FROM finding_observations "  # nosec B608 -- the columns come from PRAGMA table_info of the scanner's own database; values are bound
+                        "WHERE run_id=? AND finding_key=?", (a.run_id, last, k))
+            carry_triage(cur, a.run_id, last, seen_keys)
+        print(f"kept open: {len(protected)} finding(s) only ever observed by targeted checks, on hosts this run covered")
     db.commit()
-    summary = write_summary(cur, a.run_id, {"kind": run_kind, "base_run": base_run, "rechecked_hosts": len(retested)} if recheck else {"kind": run_kind})
+    summary = write_summary(cur, a.run_id, {"kind": run_kind, "base_run": base_run, "rechecked_hosts": len(retested)} if recheck
+                            else ({"kind": run_kind, "base_run": base_run, "checked_hosts": len(check_hosts)} if cve_check else {"kind": run_kind}))
     pruned = prune_snapshots(cur, a.run_id)
     db.commit()
     db.close()
     print(f"ingested {run_kind} run {a.run_id} (evidence {level}): assets={len(assets)} findings={stats['total']} new={stats['new']} persistent={stats['persistent']} fixed={stats['fixed']}"
-          + (f" carried={stats['carried']} open_now={summary['total']} base={base_run}" if recheck else "") + f" prev_run={prev_run}"
+          + (f" carried={stats['carried']} open_now={summary['total']} base={base_run}" if recheck or cve_check else "") + f" prev_run={prev_run}"
           + (f"; pruned carried rows of {', '.join(pruned)}" if pruned else ""))
 
 if __name__ == "__main__":

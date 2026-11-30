@@ -12,7 +12,8 @@ off once a recheck sees it clean.
   - every host still offering a legacy TLS protocol in the latest snapshot
 
 The base run is the latest full run: the recheck reuses its nuclei representatives (recon.sh --recheck) and
-ingest refuses a recheck built on anything else. The latest snapshot is that run or the newest recheck after it.
+ingest refuses a recheck built on anything else. The latest snapshot is that run or the newest recheck or cve-check
+run after it.
 """
 import argparse, datetime as dt, os, sqlite3, sys
 
@@ -23,9 +24,9 @@ def main():
     a = ap.parse_args()
     db = sqlite3.connect(f"file:{os.path.join(a.root, 'data', 'scan.sqlite')}?mode=ro", uri=True)
     cols = {r[1] for r in db.execute("PRAGMA table_info(runs)").fetchall()}
-    if "kind" in cols:   # base: the newest full run; snapshot: the newest full or recheck run that wrote a snapshot
+    if "kind" in cols:   # base: the newest full run; snapshot: the newest run that wrote a snapshot
         base = db.execute("SELECT run_id FROM runs WHERE kind='full' ORDER BY seq DESC LIMIT 1").fetchone()
-        snap = db.execute("SELECT run_id FROM runs WHERE kind IN ('full','recheck') AND snapshot=1 ORDER BY seq DESC LIMIT 1").fetchone()
+        snap = db.execute("SELECT run_id FROM runs WHERE kind IN ('full','recheck','cve-check') AND snapshot=1 ORDER BY seq DESC LIMIT 1").fetchone()
     else:                # databases from before ingest.py added run kinds: every scored run is a full snapshot
         base = snap = db.execute("SELECT run_id FROM runs WHERE COALESCE(inventory_only,0)=0 ORDER BY seq DESC LIMIT 1").fetchone()
     if not base:

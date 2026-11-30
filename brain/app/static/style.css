@@ -202,6 +202,12 @@ tr.row-link:hover { cursor:pointer; }
 .candidates { border-style:dashed; border-color:var(--line-strong); }   /* candidate CVEs: apart from findings */
 .notice-new { border-left:3px solid var(--accent); }
 .notice-new ul { margin:0 0 var(--sp-s); padding-left:var(--sp-l); }
+/* targeted checks: the check words on a candidate row, and its "Check this" form */
+.tag.check-available { background:var(--accent-soft); color:var(--accent); }
+.tag.check-active { background:var(--warn-bg); color:var(--warn); }
+.tag.check-none,.tag.check-unknown { background:var(--code-bg); color:var(--muted); }
+form.check-form { display:flex; flex-wrap:wrap; gap:var(--sp-2xs) var(--sp-s); align-items:center; margin:var(--sp-2xs) 0 0; }
+.check-cell { min-width:10em; max-width:16em; }
 .tag.decides { background:var(--accent-soft); color:var(--accent); font-weight:var(--fw-strong); }
 ul.reasons { margin:var(--sp-xs) 0 0; padding-left:var(--sp-l); color:var(--muted); }
 ul.reasons li + li { margin-top:var(--sp-2xs); }
