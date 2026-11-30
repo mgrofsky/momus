@@ -135,4 +135,6 @@ elif tool == "sslscan":
     write(opt("--xml"), "<document></document>\n")
 elif tool == "nuclei":
     write(opt("-o"), "")
+    if "-stats" in argv:      # nuclei's -stats line under -silent: the templates it loaded (one per -t file here)
+        sys.stderr.write(json.dumps({"templates": str(sum(1 for a in argv if a == "-t")), "hosts": "1", "matched": "0"}) + "\n")
 sys.exit(0)

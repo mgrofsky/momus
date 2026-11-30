@@ -225,6 +225,123 @@ What it can still do:
 - Whoever controls a feed can publish wrong but well-formed scores or list entries: a CVE shown as known exploited when it is not, or the reverse, or an EPSS score that moves a candidate up or down the list. The same numbers already feed the scanner's scoring of findings.
 - Keep the feeds stale: a refused download leaves the last good copy, and the pages show its dates.
 
+## Targeted checks (the cve-check job and the template index)
+
+A signed-in person can queue a `cve-check` job from a candidate CVE: it names CVE ids and host names, and the scanner
+runs only the pinned set's detection templates for those ids on the URLs the scan already found for those hosts. The
+template index the scanner publishes (`published/templates/index.json`) is a new input the brain reads.
+
+What a person with the brain can make the scanner do, and what not, with the test that shows it:
+
+- The job carries only CVE ids (1 to 20, strict form) and host names (1 to 50, exact form), with no repeat and no other
+  key: no template name or path, tag, URL, header, or anything free-form. The brain and the scanner apply the same
+  rules. Tests: `scanner/pipeline/test_runner.py::CheckValidation::test_exact_keys_and_nothing_free_form`,
+  `scanner/pipeline/test_runner.py::CheckValidation::test_cve_ids`, `scanner/pipeline/test_runner.py::CheckValidation::test_host_names`,
+  `brain/tests/test_checks.py::test_options_are_accepted_exactly_when_the_scanner_accepts_them`.
+- Every host passes this job's DNS proof, the name gate, the CNAME gate, and the address gate, is in the newest
+  snapshot in a class a full run sends CVE templates to (`owned`, `cdn_fronted`, or `unverified`; never
+  `third_party`), and is not held back; a valid inventory approval is required; every CVE id must have a check in the
+  current set's index. A single failure rejects the whole job with a fixed reason before any request reaches a host.
+  Before a refusal only DNS questions are sent: the DNS proof asks each scope domain's own name servers directly for
+  the TXT record (and the local resolver for their names and addresses), and the hosts that passed the name gate are
+  looked up through the local resolver, as a scan's phase 2 does. A lab job checks no DNS proof. Tests: `scanner/tests/shim/driver.py` checks "K scope: refused whole with
+  code host-scope (exit 3)", "K proof: refused whole with code dns-proof (exit 3)", "K noappr: refused whole with
+  code no-approval (exit 3)", "K private: refused whole with code host-gate (exit 3)", "K alias: refused whole with
+  code host-gate (exit 3)", "K held: refused whole with code held-back (exit 3)", "K index: refused whole with code
+  cve-not-in-index (exit 3)", "K class: refused whole with code host-class (exit 3)", and each "no request reached any host (no nuclei, httpx, nmap or sslscan call)";
+  `scanner/pipeline/test_cve_check.py::Names::test_a_host_outside_the_scope_refuses_the_whole_job`,
+  `scanner/pipeline/test_cve_check.py::Plan::test_cname_and_address_gates_refuse`,
+  `scanner/pipeline/test_cve_check.py::Plan::test_held_back_hosts_refuse`,
+  `scanner/pipeline/test_cve_check.py::HostClass::test_a_third_party_host_is_refused_whole_with_no_target_list`,
+  `scanner/pipeline/test_cve_check.py::HostClass::test_other_classes_and_a_host_missing_from_the_snapshot_are_refused`,
+  `scanner/pipeline/test_cve_check.py::Plan::test_an_id_outside_the_index_refuses_the_whole_job`,
+  `scanner/pipeline/test_runner.py::CheckJob::test_every_refusal_is_a_rejection_with_its_fixed_reason_and_nothing_after_recon`.
+- nuclei gets only the indexed template files, each named with `-t`, with `-pt http`, the always-excluded tags (and,
+  under the safe profile, the active tags) as `-etags`, the run's rate profile, the options every pass uses, and `-lna`
+  outside lab mode; no automatic selection, no discovery, port scan, or TLS scan. Its targets are only the URLs the
+  newest snapshot holds for those hosts, passed through the URL gate again just before nuclei. Detection templates
+  only: a template carrying an always-excluded tag is never run. Tests: `scanner/tests/shim/driver.py` checks "K
+  nuclei runs once, with only the indexed template named by -t, -pt http, -lna, and no automatic selection", "K the
+  run's rate profile (normal: the technology pass numbers) and the excluded tags apply", "K the only targets are the
+  URLs the snapshot holds for those hosts (a host without one is not probed)";
+  `scanner/pipeline/test_cve_check.py::Plan::test_templates_from_the_index_and_targets_from_the_newest_snapshot`,
+  `scanner/pipeline/test_cve_check.py::Plan::test_safe_profile_leaves_out_active_templates_and_says_so`,
+  `scanner/pipeline/test_template_index.py::SetFiles::test_checks_and_published_counts`.
+- Only plain HTTP templates are checks (no other protocol, flow, self-contained, workflow, headless, code, or
+  JavaScript block). A template changed after it was indexed is not run: the copy that runs is read again and must
+  carry the same id and CVE id, still be a plain HTTP template, and pass the tag rules on its own tags. A set without a
+  valid index has no checks. When nuclei loads another number of templates than it was given, or a request for the
+  host failed, the host's outcome is "not completed", never "not observed". Tests:
+  `scanner/pipeline/test_cve_check.py::Plan::test_a_changed_template_is_not_run`,
+  `scanner/pipeline/test_cve_check.py::ReRead::test_the_copy_that_runs_must_pass_the_tag_rules_itself`,
+  `scanner/pipeline/test_cve_check.py::Plan::test_no_valid_index_means_no_checks`,
+  `scanner/pipeline/test_template_index.py::Reader::test_only_plain_http_templates_are_checks`,
+  `scanner/pipeline/test_cve_check.py::Result::test_a_request_error_in_the_host_port_form_is_not_completed`,
+  `scanner/pipeline/test_cve_check.py::Result::test_fewer_templates_loaded_than_given_is_not_completed`.
+- A targeted check marks fixed, reopened, or absent only a finding of the same host and template it re-ran, and never
+  marks a component gone. A full run or a recheck handles a finding a targeted check observed like any other nuclei
+  finding, except that a finding only targeted checks have ever observed, on a host the run looked at, is carried
+  forward instead of being marked fixed; it closes when a later targeted check does not match it, or stops being
+  carried once its host leaves the inventory ([findings and evidence](findings-and-evidence.md#targeted-checks)). Tests:
+  `scanner/pipeline/test_ingest.py::TestTargetedCheck::test_a_targeted_check_never_marks_another_finding_fixed`,
+  `scanner/pipeline/test_ingest.py::TestTargetedCheck::test_components_are_never_marked_gone_by_a_targeted_check`,
+  `scanner/pipeline/test_ingest.py::TestTargetedOnlyFindings::test_first_seen_by_a_full_run_reconfirmed_by_a_check_then_a_clean_full_run_fixes_it`,
+  `scanner/pipeline/test_ingest.py::TestTargetedOnlyFindings::test_a_host_that_is_gone_is_not_carried`.
+- The brain takes a check's hosts from the candidate it computed, never from the form, and checks again that every
+  host is in the newest snapshot; the request carries the anti-forgery token, one job is in flight at a time, and every
+  queue and refusal is audited. Tests: `brain/tests/test_checks.py::test_check_this_queues_a_job_on_the_candidates_own_hosts`,
+  `brain/tests/test_checks.py::test_check_this_refusals`, `brain/tests/test_checks.py::test_the_api_queues_a_check_with_the_same_rules`.
+- The lab's detection template (`demo/templates/`, for invented ids of the year 2099 that no real template can
+  declare) is mounted only in lab mode, at `/opt/lab-templates`; the scanner adds it to its published index only in lab
+  mode, runs it only for a lab job, and reads it at ingest only for a lab run in lab mode. Tests:
+  `scanner/pipeline/test_runner.py::CheckJob::test_results_go_to_the_status_as_counts_fixed_words_and_host_positions`,
+  `scanner/pipeline/test_runner.py::TemplateIndexPublished::test_lab_templates_only_in_lab_mode`,
+  `scanner/pipeline/test_cve_check.py::Plan::test_lab_templates_only_for_a_lab_job_in_lab_mode`,
+  `scanner/pipeline/test_ingest.py::TestLabTemplateRead::test_roots`.
+- A status file holds no host name of the job: hosts appear as their positions in the job's sorted host list. Test:
+  `scanner/pipeline/test_runner.py::CheckJob::test_results_go_to_the_status_as_counts_fixed_words_and_host_positions`.
+
+The template index as untrusted input (a hostile template set, or a compromised scanner):
+
+- The scanner reads template files with a strict line reader: only regular `.yaml` files inside the set's folder, no
+  link followed, at most 1 MiB each; a tab in an indentation, a second document, a duplicate or merge key, an anchor,
+  alias or explicit tag, a block scalar, a quote or flow that does not close, and any value outside its strict form make
+  it skip the template (counted). Text in a description never sets a field. Tests:
+  `scanner/pipeline/test_template_index.py::Reader::test_hostile_templates_are_skipped`,
+  `scanner/pipeline/test_template_index.py::Reader::test_description_text_never_sets_a_field`,
+  `scanner/pipeline/test_template_index.py::SetFiles::test_build_skips_links_large_files_and_counts`,
+  `scanner/pipeline/test_template_index.py::SetFiles::test_index_round_trip_and_strict_reader`. A control character
+  other than tab, CR and LF (a NUL byte included), a character some readers take as a line break, or a CR inside a
+  line also skips the template.
+- The published file holds CVE ids, counts, and one of two profile words; no template text, path, or name. The brain
+  reads it only from the background tick, with the feed files' rules (fixed name, no link, cap on the open handle,
+  strict JSON, strict ids, no repeat, row cap); one bad row refuses the file, what was loaded stays, and Settings shows
+  a fixed reason. Tests: `brain/tests/test_checks.py::test_the_index_loads_and_a_refused_file_keeps_what_was_loaded`,
+  `brain/tests/test_checks.py::test_caps_links_and_fifos`, `brain/tests/test_checks.py::test_no_page_request_parses_the_index`,
+  `brain/tests/test_checks.py::test_settings_shows_the_index_and_a_refusal_in_fixed_words`.
+- The index changes only the words in a candidate's Check column and whether "Check this" is offered; a candidate is
+  never above "possible", and only the scanner raises a finding. "Confirmed by a check" appears only when a recorded
+  check matched on the host and the finding's newest observation is that check's run; an open finding from any other
+  source is shown as "open finding". Outcomes are recorded per CVE id and host, only for ids and hosts of the job
+  document the brain wrote, from the background tick; no page request writes them. Tests:
+  `brain/tests/test_checks.py::test_every_candidate_row_shows_one_of_the_fixed_words`,
+  `brain/tests/test_checks.py::test_outcomes_show_on_the_candidate_and_the_runs_page`,
+  `brain/tests/test_checks.py::test_confirmed_by_a_check_needs_the_checks_own_match`,
+  `brain/tests/test_checks.py::test_outcomes_are_per_cve_and_host_and_only_for_the_job_document`,
+  `brain/tests/test_checks.py::test_no_get_route_records_outcomes_or_loads_the_index`.
+
+What it can still do:
+
+- A person with the brain can send the pinned set's plain HTTP templates for any indexed CVE id to the URLs the scan
+  found on hosts of the classes above, at the rate profile of the scope. A targeted check runs a CVE's templates of
+  every severity, including low and informational ones a full run's passes do not send, and without the automatic
+  technology match a full run uses; the always-excluded tags, and under the safe profile the active tags, still
+  apply.
+- A compromised scanner can publish an index that claims checks the set does not have, or hides ones it has. The brain
+  then offers or withholds "Check this"; the scanner checks every id against its own index again before it runs.
+- A template's own matchers decide a match. A detection template can miss a weakness (a fix backported without a
+  version change, a changed banner) or report one a site imitates.
+
 ## A hostile or careless job writer
 
 Whoever can write a file into the `jobs` folder controls a job: normally the brain, also the developer tool `scanner/jobctl.py`, and anyone with access to that volume. The scanner treats every job file as untrusted input.

@@ -45,7 +45,7 @@
 </form>
 <p class="note">{{ k.count }} candidate CVE(s){% if k.count != k.total %} of {{ k.total }}{% endif %} on this host. Candidates are not findings: they are not counted, banded, reported, or marked.{% if k.truncated %} The list is capped; some product versions or CVEs are left out.{% endif %}</p>
 {% if k.rows %}<div class="scroll"><table>{{ cand.head() }}<tbody>
-{% for r in k.rows %}<tr>{{ cand.cells(r) }}<td class="nowrap">{{ r.product_name }} {{ r.version }}{% if r.range_unclear %} <span class="tag">range not understood</span>{% endif %}</td>{{ cand.rest(r) }}</tr>{% endfor %}
+{% for r in k.rows %}<tr>{{ cand.cells(r) }}{{ cand.check(r, csrf, "asset", [{"product": r.product, "version": r.version, "product_name": r.product_name, "hosts": 1}], host) }}<td class="nowrap">{{ r.product_name }} {{ r.version }}{% if r.range_unclear %} <span class="tag">range not understood</span>{% endif %}</td>{{ cand.rest(r) }}</tr>{% endfor %}
 </tbody></table></div>
 {% set cbase = {"cand_recent": "1" if k.filters.recent else "", "cand_kev": "1" if k.filters.kev else ""} %}
 {% if k.page > 1 or k.more %}<p class="pager">{% if k.page > 1 %}<a href="?{{ dict(cbase, cand_page=k.page - 1)|urlencode }}#candidates">Previous</a> {% endif %}<span class="note">page {{ k.page }}</span>{% if k.more %} <a href="?{{ dict(cbase, cand_page=k.page + 1)|urlencode }}#candidates">Next</a>{% endif %}</p>{% endif %}

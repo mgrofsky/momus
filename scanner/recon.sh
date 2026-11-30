@@ -5,6 +5,7 @@
 # Usage: recon.sh --run-id ID [--inventory-only] [--from-phase N] [--phases 6,8] [--nuclei-passes generic,tech,tp,dns,fp]
 #        recon.sh --run-id ID-recheck --recheck BASE_RUN_ID                 daily recheck (see below)
 #        SCAN_LAB=1 recon.sh --run-id ID --targets-file FILE --lab-cidr CIDR  lab run against a local target only
+#        recon.sh --run-id ID --cve-check JOB_FILE                           targeted check (see below)
 #        recon.sh --print-config                                            print the resolved profiles and tool numbers
 #
 # Scope ($SCAN_ROOT/scope, see pipeline/scope.py): domains.txt (required), exclude.txt, owned_ranges.txt,
@@ -22,6 +23,13 @@
 # pipeline/recheck_targets.py from the scan database) and phases 2-8 run on those hosts exactly as in a full run,
 # except that nuclei targets are the BASE run's representatives restricted to those hosts. The manifest carries
 # recheck/base_run so ingest marks fixed only what was re-tested and carries the rest forward.
+#
+# Targeted check (--cve-check JOB_FILE, the cve-check job; JOB_FILE holds {"cves": [...], "hosts": [...]}): phase 0
+# as below, with a failed DNS proof or a missing approval refusing the job; then phase 8 only (phase_cve_check, with
+# pipeline/cve_check.py): every host through the name gate, a dnsx lookup, the CNAME and address gates and the
+# hold-back, every CVE id through the template index, then nuclei with only the indexed templates for those ids on the
+# URLs the newest snapshot holds for those hosts. Any refusal writes cve_check_result.json {"refused": CODE} and ends
+# the run with exit code 3 before any request reaches a host. No discovery, no port scan, no TLS scan, no other pass.
 #
 # Phases:
 #   0 start       ownership rule, profiles, scope check, DNS proof re-check of every apex, approval check
@@ -121,6 +129,7 @@ PHASES=""           # comma-separated subset to run; empty = all from FROM_PHASE
 NUCLEI_PASSES="generic,tech,tp,dns,fp"   # --nuclei-passes: which nuclei passes phase 8 runs
 RECHECK_BASE=""     # --recheck BASE: daily recheck on top of runs/BASE (see header)
 TARGETS_FILE=""     # --targets-file: lab mode
+CVE_JOB=""          # --cve-check JOB_FILE: targeted check (see header)
 LAB_CIDR=""
 PRINT_CONFIG=0
 
@@ -134,6 +143,7 @@ while [ $# -gt 0 ]; do
     --nuclei-passes) NUCLEI_PASSES=$2; shift 2;;
     --recheck) RECHECK_BASE=$2; shift 2;;
     --targets-file) TARGETS_FILE=$2; shift 2;;
+    --cve-check) CVE_JOB=$2; shift 2;;
     --lab-cidr) LAB_CIDR=$2; shift 2;;
     --print-config) PRINT_CONFIG=1; shift;;
     *) echo "unknown arg $1" >&2; exit 2;;
@@ -198,6 +208,12 @@ fi
 # Outside lab mode every tool keeps its own resolvers.
 LAB_NS=""
 [ "$LAB" -eq 1 ] && LAB_NS=$(awk '$1=="nameserver"{print $2; exit}' /etc/resolv.conf 2>/dev/null)
+if [ -n "$CVE_JOB" ]; then
+  [ -s "$CVE_JOB" ] || { echo "--cve-check: job file $CVE_JOB missing or empty" >&2; exit 2; }
+  [ -z "$RECHECK_BASE" ] && [ "$INVENTORY_ONLY" -eq 0 ] && [ "$FROM_PHASE" -le 1 ] && [ -z "$PHASES" ] \
+    || { echo "--cve-check does not combine with --recheck, --inventory-only, --from-phase or --phases" >&2; exit 2; }
+  NUCLEI_PASSES="cve"
+fi
 if [ -n "$RECHECK_BASE" ]; then
   [ -d "$BASE/runs/$RECHECK_BASE" ] || { echo "--recheck: base run $BASE/runs/$RECHECK_BASE not on this host" >&2; exit 2; }
   [ -s "$SCOPE/recheck_hosts.txt" ] || { echo "--recheck: $SCOPE/recheck_hosts.txt missing or empty (run pipeline/recheck_targets.py first)" >&2; exit 2; }
@@ -312,6 +328,8 @@ finish(){
   exit "$rc"
 }
 fatal(){ log "fatal: $*"; finish 1; }
+# refuse CODE: a targeted check is refused whole, before any request reaches a host (cve_check_result.json, exit 3)
+refuse(){ printf '{"refused": "%s"}\n' "$1" > "$RUN_DIR/cve_check_result.json"; log "cve-check refused ($1): nothing was sent to any host"; finish 3; }
 
 trap 'log "signal received"; finish 130' INT TERM
 NUCLEI_TEMPLATES=$(python3 -I -B -c 'import json,os;print(json.load(open(os.path.expanduser("~/.config/nuclei/.templates-config.json")))["nuclei-templates-directory"])' 2>/dev/null || echo "$HOME/.local/nuclei-templates")
@@ -341,11 +359,15 @@ else
   log "dns proof: re-checking $(count scope_apexes.txt) apex(es) at their own nameservers"
   pg_tool dig
   python3 -I -B "$PIPE/scope.py" recheck-dns --scope "$SCOPE" --run-dir "$RUN_DIR" --state "$BASE/state" > apexes.txt 2>>"$LOG" || fatal "DNS proof check failed to run"
-  [ "$(count apexes.txt)" -gt 0 ] || fatal "no apex passed the DNS proof check; nothing may be scanned"
+  if [ "$(count apexes.txt)" -eq 0 ]; then
+    [ -z "$CVE_JOB" ] || refuse dns-proof
+    fatal "no apex passed the DNS proof check; nothing may be scanned"
+  fi
   log "dns proof: $(count apexes.txt) of $(count scope_apexes.txt) apex(es) usable: $(paste -sd, - < apexes.txt)"
 fi
 rm -f "$RUN_DIR/held_back.json"
 if approval_ok; then APPROVED=1; fi
+[ -z "$CVE_JOB" ] || [ "$APPROVED" -eq 1 ] || refuse no-approval
 if [ "$INVENTORY_ONLY" -eq 0 ] && [ "$APPROVED" -eq 0 ]; then
   [ -z "$RECHECK_BASE" ] || fatal "--recheck runs active phases and needs a valid scope/approval.json (pipeline/approve.py inventory RUN_ID --by NAME)"
   INVENTORY_ONLY=1; INVENTORY_REASON="no valid scope/approval.json"
@@ -680,20 +702,13 @@ PY
 }
 
 # ---------------------------------------------------------------- 8 nuclei
-# started by name ("phase_$name" in run_phase), which shellcheck cannot follow
+# nuclei_common: the options every nuclei pass gets, into the caller's array "common": no interactsh, no update check,
+# same-host redirects only, never a host dropped for errors; outside lab mode no local or private network target; in
+# lab mode the container's own resolver; the scope's exclusions as -eh.
+# called only from the phase functions, which are started by name; shellcheck cannot follow that
 # shellcheck disable=SC2329
-phase_nuclei(){
-  # coverage per pass: a finding is only marked fixed by a pass that could have observed it (ingest.py)
-  cover_reset nuclei nuclei_tp nuclei_dns nuclei_fp
-  rm -f nuclei_errors_*.jsonl nuclei_failed_passes.txt
-  approval_ok || { echo "no valid scope/approval.json: nuclei refused"; return 1; }
-  local etags
-  etags=$(exclude_tags) || return 1
-  etags=$etags${PROFILE_ETAGS:+,$PROFILE_ETAGS}
-  local templates=${SCAN_NUCLEI_TEMPLATES:-$NUCLEI_TEMPLATES}
-  [ -d "$templates" ] || { echo "nuclei templates directory $templates not found (templates are baked into the image)"; return 1; }
-  # options on every pass: no interactsh, no update check, same-host redirects only, never a host dropped for errors
-  local common=(-ni -duc -fhr -retries "$NUC_RETRIES" -nmhe -jsonl -silent -stats -si 300)
+nuclei_common(){
+  common=(-ni -duc -fhr -retries "$NUC_RETRIES" -nmhe -jsonl -silent -stats -si 300)
   [ "$LAB" -eq 1 ] || common+=(-lna)                 # refuse local/private network targets (not in lab mode)
   # lab mode: every pass asks the container's own resolver (LAB_NS). nuclei's -r takes a file, one resolver per line
   # ("-r, -resolvers string  file containing resolver list for nuclei"); it holds exactly that one address.
@@ -710,6 +725,73 @@ print(",".join(x for x in items if x))
 PY
 )
   [ -n "$eh" ] && common+=(-eh "$eh")
+  return 0
+}
+
+# phase_cve_check: the targeted check of a cve-check job (see the header). Every refusal ends the run (refuse, exit 3)
+# before nuclei is started; dnsx asks the resolver only, as in phase 2.
+# shellcheck disable=SC2329
+phase_cve_check(){
+  cover_reset nuclei
+  rm -f cve_hosts.txt dns.jsonl assets.jsonl held_back.json cve_targets_raw.txt cve_targets.txt cve_templates.txt \
+        cve_plan.json nuclei_cve.jsonl nuclei_errors_cve.jsonl nuclei_cve_stats.jsonl nuclei_failed_passes.txt
+  local etags
+  etags=$(exclude_tags) || return 1
+  etags=$etags${PROFILE_ETAGS:+,$PROFILE_ETAGS}
+  local templates=${SCAN_NUCLEI_TEMPLATES:-$NUCLEI_TEMPLATES}
+  [ -d "$templates" ] || { echo "nuclei templates directory $templates not found (templates are baked into the image)"; return 1; }
+  local lab=() rc
+  [ "$LAB" -eq 1 ] && lab=(--lab-targets-file "$TARGETS_FILE")
+  [ "$LAB" -eq 1 ] && [ -n "${SCAN_LAB_TEMPLATES:-}" ] && lab+=(--lab-templates "$SCAN_LAB_TEMPLATES")
+  python3 -I -B "$PIPE/cve_check.py" names --scope "$SCOPE" --run-dir "$RUN_DIR" --job "$CVE_JOB"; rc=$?
+  [ "$rc" -eq 3 ] && finish 3
+  [ "$rc" -eq 0 ] || return 1
+  local lab_dns=(); [ -n "$LAB_NS" ] && lab_dns=(-r "$LAB_NS")
+  pg_tool dnsx
+  dnsx -duc -l cve_hosts.txt -a -aaaa -cname -resp -json -silent -retry "$DNSX_RETRY" -t "$DNSX_THREADS" "${lab_dns[@]}" -o dns.jsonl || return 1
+  [ -f dns.jsonl ] || return 1
+  python3 -I -B "$PIPE/cve_check.py" plan --root "$BASE" --scope "$SCOPE" --run-dir "$RUN_DIR" --job "$CVE_JOB" \
+    --templates "$templates" --config "$CONF" --check-profile "$CHECK_PROFILE" "${lab[@]}"; rc=$?
+  [ "$rc" -eq 3 ] && finish 3
+  [ "$rc" -eq 0 ] || return 1
+  gate nuclei-cve urls cve_targets_raw.txt cve_targets.txt nuclei || return 1
+  # a URL the gate refuses now was not refused a moment ago: the job is refused whole rather than checked in part
+  [ "$(count cve_targets.txt)" -eq "$(count cve_targets_raw.txt)" ] || refuse host-gate
+  local common=()
+  nuclei_common || return 1
+  pg_tool nuclei; pg_count passes_total 1
+  if [ "$(count cve_targets.txt)" -gt 0 ] && [ "$(count cve_templates.txt)" -gt 0 ]; then
+    # only the indexed template files, each named with -t; no -as, no -tags, no other selection; -pt http as well
+    local tpl=() t
+    while IFS= read -r t; do [ -n "$t" ] && tpl+=(-t "$t"); done < cve_templates.txt
+    nuclei -l cve_targets.txt "${tpl[@]}" -pt http -etags "$etags" -rl "$NUC_TECH_RL" -c "$NUC_TECH_C" -bs "$NUC_TECH_BS" \
+      -timeout "$NUC_TIMEOUT" "${common[@]}" -elog nuclei_errors_cve.jsonl -o nuclei_cve.jsonl >/dev/null 2>nuclei_cve_stats.jsonl \
+      || { rc=$?; echo "nuclei cve rc=$rc"; echo "cve $rc" >> nuclei_failed_passes.txt; }
+    # -stats lines (JSON under -silent) give the number of templates nuclei loaded: cve_check.py result compares it
+    cat nuclei_cve_stats.jsonl
+  fi
+  pg_count passes_done 1
+  [ -f nuclei_cve.jsonl ] || : > nuclei_cve.jsonl
+  echo "nuclei_cve: $(count nuclei_cve.jsonl)"
+  python3 -I -B "$PIPE/cve_check.py" result --run-dir "$RUN_DIR" || return 1
+  return 0
+}
+
+# started by name ("phase_$name" in run_phase), which shellcheck cannot follow
+# shellcheck disable=SC2329
+phase_nuclei(){
+  if [ -n "$CVE_JOB" ]; then phase_cve_check; return $?; fi
+  # coverage per pass: a finding is only marked fixed by a pass that could have observed it (ingest.py)
+  cover_reset nuclei nuclei_tp nuclei_dns nuclei_fp
+  rm -f nuclei_errors_*.jsonl nuclei_failed_passes.txt
+  approval_ok || { echo "no valid scope/approval.json: nuclei refused"; return 1; }
+  local etags
+  etags=$(exclude_tags) || return 1
+  etags=$etags${PROFILE_ETAGS:+,$PROFILE_ETAGS}
+  local templates=${SCAN_NUCLEI_TEMPLATES:-$NUCLEI_TEMPLATES}
+  [ -d "$templates" ] || { echo "nuclei templates directory $templates not found (templates are baked into the image)"; return 1; }
+  local common=()
+  nuclei_common || return 1
   # One representative URL per distinct application (see dedupe.py); findings are expanded to siblings at ingest.
   if [ -n "$RECHECK_BASE" ]; then
     python3 -I -B - "$RUN_DIR" "$BASE/runs/$RECHECK_BASE" <<'PY'
@@ -808,9 +890,10 @@ PY
 phase_manifest(){
   local rc=${1:-0}
   python3 -I -B - "$RUN_DIR" "$RUN_ID" "$rc" "$INVENTORY_ONLY" "${SCAN_NUCLEI_TEMPLATES:-$NUCLEI_TEMPLATES}" "$NUCLEI_PASSES" "$RECHECK_BASE" \
-    "$CHECK_PROFILE" "$RATE_PROFILE" "$PROFILE_SOURCE" "$INVENTORY_REASON" "$LAB" "${LAB_NET:-}" "$APPROVED" "$BASE" "$EVIDENCE_LEVEL" <<'PY'
+    "$CHECK_PROFILE" "$RATE_PROFILE" "$PROFILE_SOURCE" "$INVENTORY_REASON" "$LAB" "${LAB_NET:-}" "$APPROVED" "$BASE" "$EVIDENCE_LEVEL" \
+    "$([ -n "$CVE_JOB" ] && echo 1 || echo 0)" <<'PY'
 import sys,os,json,subprocess,glob,re
-run,run_id,rc,inv,tdir,passes,recheck_base,check_p,rate_p,prof_src,inv_reason,lab,lab_net,approved,root,evidence=sys.argv[1:17]
+run,run_id,rc,inv,tdir,passes,recheck_base,check_p,rate_p,prof_src,inv_reason,lab,lab_net,approved,root,evidence,cve=sys.argv[1:18]
 ANSI=re.compile(r"\x1b\[[0-9;]*[A-Za-z]"); VER=re.compile(r"\bv?\d+\.\d+(?:\.\d+)?\b")
 def ver(cmd):
     # the ProjectDiscovery tools print banners with colour codes on stderr and the version on a middle line
@@ -896,6 +979,7 @@ m={
  "dns_verification":dnsv,
  "seed":seed,
  "recheck":bool(recheck_base),"base_run":recheck_base or None,"recheck_hosts":cnt("recheck_hosts.txt"),
+ "cve_check":cve=="1",
  "started":phases[0]["start"] if phases else None,
  "finished":phases[-1]["end"] if phases else None,
  "tools":tools,
@@ -903,10 +987,10 @@ m={
  "nuclei_templates_dir":tdir,"nuclei_template_count":tcount,
  "counts":{k:cnt(k+".txt") for k in ("subdomains","resolved_hosts","owned_hosts","cdn_hosts","unverified_hosts","tp_hosts","internal_hosts","dead_hosts","owned_ips","https_hosts","all_urls","nuclei_targets")},
  "coverage":{s:len(lines(os.path.join("coverage",s+".txt"))) for s in ("dns","http","nmap","sslscan","nuclei","nuclei_tp","nuclei_dns","nuclei_fp")},
- "nuclei_errors":{p:cnt(f"nuclei_errors_{p}.jsonl") for p in ("generic","tech","tp","dns","fp") if os.path.exists(os.path.join(run,f"nuclei_errors_{p}.jsonl"))},
+ "nuclei_errors":{p:cnt(f"nuclei_errors_{p}.jsonl") for p in ("generic","tech","tp","dns","fp","cve") if os.path.exists(os.path.join(run,f"nuclei_errors_{p}.jsonl"))},
  "nuclei_failed_passes":sorted({l.split()[0] for l in lines("nuclei_failed_passes.txt") if l.split()}),
  "scope_rejected":cnt("scope_rejected.jsonl"),
- "findings_raw":{k:cnt(k+".jsonl") for k in ("nuclei_owned","nuclei_tech","nuclei_tp","nuclei_dns","nuclei_fp")},
+ "findings_raw":{k:cnt(k+".jsonl") for k in ("nuclei_owned","nuclei_tech","nuclei_tp","nuclei_dns","nuclei_fp")+(("nuclei_cve",) if cve=="1" else ())},
  "fingerprint_raw":{"whatweb":cnt("whatweb.json"),"waf_targets":cnt("waf_targets.txt"),"fp_targets":cnt("fp_targets.txt")},
  "phases":phases,
 }
@@ -918,6 +1002,7 @@ PY
 # ---------------------------------------------------------------- main
 log "run $RUN_ID start inventory_only=$INVENTORY_ONLY${INVENTORY_REASON:+ ($INVENTORY_REASON)} recheck=${RECHECK_BASE:-no} lab=$LAB from_phase=$FROM_PHASE phases=${PHASES:-all} templates=${SCAN_NUCLEI_TEMPLATES:-$NUCLEI_TEMPLATES} (baked into the image; update with update-templates.sh)"
 pg_end 0 0
+if [ -n "$CVE_JOB" ]; then run_phase 8 nuclei; finish "${PG_RC[8]:-1}"; fi
 run_phase 1 enumerate
 run_phase 2 resolve
 run_phase 3 probe

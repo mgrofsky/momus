@@ -15,7 +15,7 @@
 <section class="surface candidates" aria-label="Candidate CVEs across the estate">
 <p class="note">{{ d.count }} CVE(s), one row each, ordered known exploited first, then EPSS, then newest, then CVSS. Candidates are not findings: they are not counted, banded, reported, or marked.{% if d.truncated %} The list is capped; some product versions or CVEs are left out.{% endif %}</p>
 {% if d.rows %}<div class="scroll"><table>{{ cand.head(true) }}<tbody>
-{% for r in d.rows %}<tr><td class="nowrap"><code>{{ r.id }}</code></td>
+{% for r in d.rows %}<tr><td class="nowrap"><code>{{ r.id }}</code></td>{{ cand.check(r, csrf, "candidates", r.versions) }}
 <td class="wrap">{% for v in r.versions %}<a href="/lookups/{{ v.product }}/{{ v.version }}#{{ r.id }}">{{ v.product_name }} {{ v.version }}</a>{% if v.range_unclear %} <span class="tag">range not understood</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</td>
 <td class="num nowrap"><details><summary>{{ r.host_count }} host{{ "" if r.host_count == 1 else "s" }}</summary><ul>{% for h in r.host_links %}<li>{% if h.link %}<a href="/assets/{{ h.name|urlencode }}#candidates">{{ h.name }}</a>{% else %}{{ h.name }}{% endif %}</li>{% endfor %}{% if r.hosts_more %}<li class="note">and {{ r.hosts_more }} more</li>{% endif %}</ul></details></td>
 {{ cand.rest(r) }}</tr>{% endfor %}
@@ -24,5 +24,6 @@
 {% if d.page > 1 or d.more %}<p class="pager">{% if d.page > 1 %}<a href="?{{ dict(base, page=d.page - 1)|urlencode }}">Previous</a> {% endif %}<span class="note">page {{ d.page }}</span>{% if d.more %} <a href="?{{ dict(base, page=d.page + 1)|urlencode }}">Next</a>{% endif %}</p>{% endif %}
 {% else %}<p class="empty">No candidate CVEs{% if fl.recent or fl.kev or fl.product or fl.new %} match the filters{% endif %}. Candidates come from vulnerability lookups of the components the scan detected (<a href="/settings#nvd">Settings</a>).</p>{% endif %}
 {{ cand.feeds_note(d.feeds) }}
+<p class="note">Check: whether the scanner's pinned template set has a detection template for the CVE. "Check this" queues a cve-check job that runs only those templates on that row's hosts; a match becomes a finding the scanner raises. <a href="/docs/likelihood-and-impact#targeted-checks">What a targeted check adds</a>.</p>
 </section>
 {% endblock %}

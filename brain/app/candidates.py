@@ -235,6 +235,8 @@ def for_host(c, host, recent=False, kev=False, page=1):
     mine = [{k: v for k, v in r.items() if k != "hosts"} for r in got["rows"] if host in r["hosts"]]
     sel = keep(mine, recent, kev)
     rows, page, more = _page(sel, page)
+    from . import checks
+    checks.annotate(c, rows, host=host)          # the check words, outcome and form of each row
     return {"rows": rows, "count": len(sel), "total": len(mine), "page": page, "more": more,
             "filters": {"recent": recent, "kev": kev}, "feeds": _feeds_words(got["feeds"]), "truncated": got["truncated"]}
 
@@ -259,11 +261,16 @@ def estate(c, recent=False, kev=False, product=None, new=False, page=1):
     for e in by.values():
         hosts = sorted(e.pop("host_set"))
         e["host_count"], e["hosts"], e["hosts_more"] = len(hosts), hosts[:HOSTS_SHOWN], max(0, len(hosts) - HOSTS_SHOWN)
+        e["all_hosts"] = hosts
         # a name the scanner wrote is linked only when it has the host-name form; any other name is plain text
         e["host_links"] = [{"name": h, "link": published.is_hostname(h)} for h in e["hosts"]]
         rows.append(e)
     rows = _order(rows)
     shown, page, more = _page(rows, page)
+    from . import checks
+    checks.annotate(c, shown)                    # the check words, outcome and forms of the rows on this page
+    for r in rows:
+        r.pop("all_hosts", None)
     names = sorted({(r["product"], r["product_name"]) for r in got["rows"]}, key=lambda x: x[1].lower())
     return {"rows": shown, "count": len(rows), "page": page, "more": more, "products": [{"id": p, "name": n} for p, n in names],
             "filters": {"recent": recent, "kev": kev, "product": product, "new": new}, "feeds": _feeds_words(got["feeds"]),
@@ -343,8 +350,13 @@ def notice(c):
     lines = []
     for r in rows[:NOTICE_LINES]:
         n = len(r["hosts"])
-        lines.append({"id": r["id"], "text": f"{r['id']}{', known exploited' if r['known_exploited'] else ''}, affects {n} "
-                                             f"host{'' if n == 1 else 's'} running {r['product_name']} {r['version']}"})
+        lines.append({"id": r["id"], "product": r["product"], "version": r["version"], "hosts": list(r["hosts"]),
+                      "text": f"{r['id']}{', known exploited' if r['known_exploited'] else ''}, affects {n} "
+                              f"host{'' if n == 1 else 's'} running {r['product_name']} {r['version']}"})
+    from . import checks
+    checks.annotate(c, lines)                    # whether each has a check, and its "Check this" form
+    for line in lines:
+        line.pop("hosts")
     return {"lines": lines, "count": len(rows)}
 
 

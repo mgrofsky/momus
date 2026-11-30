@@ -224,7 +224,7 @@
   },
   {
    "cve": {
-    "id": "CVE-2026-109618",
+    "id": "CVE-2099-109618",
     "sourceIdentifier": "security@php.net",
     "published": "2026-10-21T14:17:09.357",
     "lastModified": "2026-11-24T14:27:42.290",
@@ -409,7 +409,7 @@
   },
   {
    "cve": {
-    "id": "CVE-2026-109619",
+    "id": "CVE-2099-109619",
     "sourceIdentifier": "security@php.net",
     "published": "2026-10-21T14:17:09.823",
     "lastModified": "2026-11-24T14:27:34.097",

@@ -67,11 +67,11 @@ No other key is allowed (`job: unknown field '<name>'`).
 |---|---|---|---|
 | `schema` | string | yes | exactly `"momus-job-v1"` |
 | `id` | string | yes | the job id pattern above; equal to the file name stem |
-| `type` | string | yes | `scope-sync`, `inventory`, `full`, `recheck`, `version-watch`, `update-templates`, `retention` |
+| `type` | string | yes | `scope-sync`, `inventory`, `full`, `recheck`, `version-watch`, `update-templates`, `retention`, `cve-check` |
 | `created_at` | string | yes | the time the job was written: `YYYY-MM-DDTHH:MM:SS`, optional `.` and 1 to 6 digits, then `Z` or `+HH:MM` / `-HH:MM`; must be a real date and time. See [Age rule](#age-rule-for-created_at). |
 | `scope` | object | yes, every type | see [`scope`](#scope). It is always the full current scope; the scanner replaces its scope with each job's. |
-| `lab` | object | no | only on `inventory`, `full`, and `version-watch` jobs, and only when the scanner runs in lab mode. See [`lab`](#lab). |
-| `options` | object | depends on type | `retention`: optional. `version-watch`: required. Every other type: absent or `{}`. See [`options`](#options). |
+| `lab` | object | no | only on `inventory`, `full`, `version-watch`, and `cve-check` jobs, and only when the scanner runs in lab mode. See [`lab`](#lab). |
+| `options` | object | depends on type | `retention`: optional. `version-watch` and `cve-check`: required. Every other type: absent or `{}`. See [`options`](#options). |
 
 ## Age rule for `created_at`
 
@@ -166,9 +166,9 @@ Lab mode is for testing against a private lab network. The scanner accepts `lab`
 | `targets` | 1 to 64 host names (deduplicated and sorted) |
 | `cidr` | exactly the scanner's `SCAN_LAB_CIDR`, compared in network form |
 
-Both keys are required. `lab` is refused on any type other than `inventory`, `full`, and `version-watch`
-(`lab: only inventory and full jobs, and version-watch jobs, can be lab runs`). A lab job may have an empty
-`scope.domains`.
+Both keys are required. `lab` is refused on any type other than `inventory`, `full`, `version-watch`, and `cve-check`
+(`lab: only inventory and full jobs, version-watch jobs and cve-check jobs can be lab runs`). A lab job may have an
+empty `scope.domains`.
 
 ## `options`
 
@@ -179,6 +179,7 @@ not an object is refused (`options: must be an object`).
 |---|---|
 | `retention` | `retention_days`: optional, a whole number from 1 to 3650 (a boolean is refused), default 30 |
 | `version-watch` | `watches`: required, a list of 1 to 20 watch objects (below) |
+| `cve-check` | `cves` and `hosts`: both required, nothing else (below) |
 | every other type | none: `options` is absent or `{}` |
 
 ### `options.watches[]`
@@ -202,6 +203,44 @@ Error reasons name the field, never the value (for example
 normalized watches (floors in numeric branch order, hosts sorted) to version watch. The output it produces is
 described in the version-watch schema reference.
 
+### `options` of a `cve-check` job
+
+Exactly the two keys below; any other key is refused (`options: unknown field '<name>'`), and a missing one with
+`options: a cve-check job needs cves and hosts`. Nothing in a `cve-check` job is free-form: it names no template,
+tag, path, or URL.
+
+| Key | Allowed values (every pattern is a full match) |
+|---|---|
+| `cves` | a list of 1 to 20 CVE ids, each `CVE-\d{4}-\d{4,7}` in upper case, none repeated. Refusals: `options.cves[<i>]: not a CVE id (CVE-YYYY-NNNN, upper case)`, `options.cves: at least one CVE id`, `options.cves: a CVE id is listed twice`, `options.cves: more than 20 entries` |
+| `hosts` | a list of 1 to 50 host names in the exact form above, none repeated. Refusals: `options.hosts[<i>]: not a valid host name (...)`, `options.hosts: at least one host name`, `options.hosts: a host name is listed twice`, `options.hosts: more than 50 entries` |
+
+The scanner hands both lists, sorted, to the targeted check. A `cve-check` job needs at least one domain outside lab
+mode, and its approval is bound and written as for `full` and `recheck`.
+
+**Refusals after the job starts.** Before any request reaches a host, the scanner checks, in this order, and refuses
+the whole job at the first failure: a person asked for these hosts and these ids, and checking some while dropping
+others would read as "checked, clean" for the ones dropped. Each refusal is the state `rejected` with one of these
+reasons:
+
+| Order | Check | Reason |
+|---|---|---|
+| 1 | the DNS proof of every host's domain, checked again in this job (as recon's phase 0 does; lab targets need none) | `cve-check: the domain of a host did not pass the DNS proof in this job; the job was refused whole and nothing was sent to any host.` |
+| 2 | a valid inventory approval for this scope | `cve-check: no valid inventory approval for this scope; the job was refused whole and nothing was sent to any host. Approve an inventory first.` |
+| 3 | every host passes the name gate | `cve-check: a host is outside the approved scope (name gate); the job was refused whole and nothing was sent to any host.` |
+| 3 | every host passes the CNAME gate and the address gate (after a lookup through the resolver) | `cve-check: a host failed the CNAME or address gate; the job was refused whole and nothing was sent to any host.` |
+| 3 | every host is in the newest snapshot in a class a full run sends CVE templates to: `owned`, `cdn_fronted`, or `unverified` | `cve-check: a host is not in the newest snapshot, or its class there gets no CVE templates in a full run (only owned, cdn_fronted and unverified hosts do); the job was refused whole and nothing was sent to any host.` |
+| 3 | no host is held back (the hold-back of a full run, against the approved inventory) | `cve-check: a host is held back from active checks (not in the approved inventory, or its address changed); the job was refused whole and nothing was sent to any host.` |
+| 4 | every CVE id is declared by a check of the current template set's index | `cve-check: a CVE id has no check in the current template set's index; the job was refused whole and nothing was sent to any host.` |
+
+A check is a plain HTTP template under `http/` of its set (top-level keys `id`, `info`, `http`, and at most
+`variables`) that declares the id (`info.classification.cve-id`). The templates run for an id are those checks less
+any that carries an always-excluded tag (`scanner/config/exclude_tags.txt`) and, under the safe check profile, any that
+carries an active tag; the copy that runs is read again and must pass the same rules. A check runs a CVE's templates of
+every severity, including low and informational ones. When nothing is left for an id, the status says why
+(`skipped`, below) and the other ids still run. The targets are only the URLs the newest snapshot holds for those hosts
+(the endpoints the scan found); they pass the URL gate again just before nuclei, and a URL refused there refuses the
+whole job (`host-gate`). A host with no known URL is reported `no known endpoint` and is never probed.
+
 ## What each job type does
 
 | Type | What the scanner does | Needs a domain (outside lab) | `lab` allowed | Uses `approval` |
@@ -213,16 +252,18 @@ described in the version-watch schema reference.
 | `version-watch` | Checks this job's DNS proof first (skipped in lab mode; if the check cannot run, the job fails and nothing is probed), then reads product versions from response headers for each watch and publishes the results. Held-back hosts are still watched. | yes | yes | no |
 | `update-templates` | Downloads a new template set and switches to it only when it holds more than 1,000 templates. Needs outbound network. | no | no | no |
 | `retention` | Removes run folders older than `retention_days` (never the most recent full run, and never a run that a recheck uses as its base), prunes snapshots, and removes version-watch result folders whose newest result is 90 or more days old. | no | no | no |
+| `cve-check` | The targeted check: the refusals above, then nuclei with only the indexed detection templates for the job's CVE ids on the URLs the newest snapshot holds for the job's hosts (no discovery, port scan, TLS scan, or other pass); then ingest, snapshot, and report. A match is a finding of the run; the run marks fixed only an open finding of the same host and template it re-ran. | yes | yes | yes |
 
 Every job, whatever its type, replaces the scanner's scope with the job's `scope` once it starts (after the approval
-check for `full` and `recheck`). A job that is rejected before it starts changes no scope.
+check for `full`, `recheck`, and `cve-check`). A job that is rejected before it starts changes no scope.
 
 ## Status files the scanner writes back
 
 For every job file it sees, the scanner writes `status/<key>.json` in the published folder, where `<key>` is the job
 id or `invalid-<16 hex>`. The file is rewritten at every change. Schema name: `momus-status-v1`. A status never
 holds text taken from a scan target. The only job content it holds is the names of verified scope domains, as the keys
-of `progress.domains` (below); those names are already published in `scope_status.json`.
+of `progress.domains` (below), which are already published in `scope_status.json`, and, for a `cve-check` job, its CVE
+ids in `cve_check`; a `cve-check` job's hosts appear only as their positions in the job's sorted host list.
 
 | Key | Type | When present | Values |
 |---|---|---|---|
@@ -234,7 +275,7 @@ of `progress.domains` (below); those names are already published in `scope_statu
 | `type` | string | once queued or started | the job type |
 | `phase` | string or `null` | rejected, running, and finished jobs | the step in progress (below); `null` after `done`, after a rejection, and after a failure from an unexpected runner error; a job that failed in a step, or was interrupted, keeps the phase it stopped in |
 | `reason` | string | `rejected`, `interrupted`, and some `failed` | a fixed text (below) |
-| `run_id` | string or `null` | once started | the job id for `inventory`, `full`, and `recheck`; otherwise `null` |
+| `run_id` | string or `null` | once started | the job id for `inventory`, `full`, `recheck`, and `cve-check`; otherwise `null` |
 | `lab` | boolean | once started | whether the job had `lab` |
 | `started_at` | string | once started | |
 | `ended_at` | string | final states | |
@@ -244,12 +285,14 @@ of `progress.domains` (below); those names are already published in `scope_statu
 | `snapshot_sha256` | string | as `snapshot` | 64 hex characters |
 | `report_files` | integer | scan jobs that published a report | the number of report files |
 | `progress` | object | queued and later, for jobs the scanner validated | the live progress of the job: [below](#the-progress-object) |
+| `cve_check` | object | a `cve-check` job that finished its check | `cves`: one row per CVE id, `{"id", "templates", "matched", "not_completed", "skipped"}`: the template files run for the id, the positions of the hosts that matched one of them, the positions of the hosts whose requests for them did not all complete (a request error, a failed pass, or nuclei loading another number of templates than it was given) and that did not match, and `null` or `excluded-tags`, `active-profile`, `unreadable` when nothing ran for the id; `hosts`: one row per host, `{"index", "outcome"}`, the host's position in the job's sorted host list and one of `matched`, `not observed`, `not completed`, `no known endpoint`, `not run` |
 
 All times are UTC, `YYYY-MM-DDTHH:MM:SSZ`.
 
 **States.** `queued`: the file passed validation and waits. `running`: the job started. `done`: it finished.
 `failed`: a step exited with an error, or the runner hit an unexpected error. `rejected`: the file or its content was
-refused, or (for `full` and `recheck`) the approval was refused; the job did nothing. `interrupted`: the scanner
+refused, (for `full`, `recheck`, and `cve-check`) the approval was refused, or (for `cve-check`) a host or a CVE id was
+refused before any request reached a host; the job did nothing. `interrupted`: the scanner
 stopped while the job ran. The last four are final.
 
 **Rejected statuses.** A job rejected while its file was read or validated has only `schema`, `job_id`, `queued_at`,
@@ -277,7 +320,8 @@ exit code 2 or 3 is `failed` even though result files may have been published.
 | `full`, `recheck` also | `held_back` (hosts), `domains_scanned` (verified in this run and covered by the approved inventory), `domains_held_back` (verified, not covered: inventory checks only), `domains_pending` (in scope, not verified in this run: nothing was sent) |
 | `scope-sync` | `domains`, `verified` |
 | `version-watch` | `watches` (in the job), `files_published` (files in `published/version-watch/` after the job) |
-| `update-templates` | `templates` |
+| `update-templates` | `templates`, `templates_indexed`, `templates_skipped` (the new set's index: templates read, templates the strict reader could not read) |
+| `cve-check` | as `inventory`, `full`, `recheck` (the run carries every host and open finding forward) |
 
 A `full` or `recheck` run that reached no active phase (no valid approval, or stopped before the port scan) reports
 `domains_scanned: 0`, `domains_held_back: 0`, and as pending the scope domains that did not pass this run's DNS
@@ -322,6 +366,7 @@ and the approval check), `recon:1-enumerate`, `recon:2-resolve`, `recon:3-probe`
 | `version-watch` | `scope`, `dns-proof` (`skipped` with `lab` in lab mode), `version-watch` |
 | `retention` | `scope`, `retention` |
 | `update-templates` | `scope`, `update-templates` |
+| `cve-check` | `scope`, `recon:0-preflight`, `recon:8-nuclei` (the gates, the index, and the targeted nuclei pass), `recon:9-manifest`, `ingest`, `snapshot`, `report`, `publish-report` |
 
 An `inventory` job's lanes `recon:6-portscan`, `recon:7-tls` and `recon:8-nuclei` are `skipped` (`inventory`) from
 the start. A lane whose phase exited with an error is `failed`; recon goes on after a failed phase that is not
@@ -394,6 +439,12 @@ jobs folder (through a dot-prefixed temporary name and a rename), records the de
 - The brain refuses to queue a job larger than 1 MiB, the scanner's limit.
 - A `version-watch` job carries every watch stored in the brain, sorted by id. The brain checks each watch with the
   same rules as the scanner before storing it.
+- A `cve-check` job from the page form ("Check this") names the CVE id of one candidate CVE, and the brain takes the
+  hosts from the candidate it computed (at most 50, the first in sorted order), never from the form.
+  `POST /api/v1/jobs` takes `cves` and `hosts` from the request. Either way the brain checks them with the scanner's
+  rules, checks that each id has a check in the index it loaded and that no id needs the active check profile while
+  the scope's profile is safe, and that every host is in the newest snapshot; the scanner then applies every gate
+  above whichever way the job was written.
 - `scanner/jobctl.py` is a developer stand-in for the brain that writes job files the same way.
 
 ## Examples

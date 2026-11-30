@@ -1337,7 +1337,7 @@ def sweep(browser, base, state, found, shots, pages=None):
             page.set_default_timeout(15_000)
             for key, path, in_sidebar in (pages or PAGES):
                 name = f"sweep {key} {width_name} {theme}"
-                path = paths.get(key) if path.startswith("{") else path
+                path = (paths.get(key) or found.get(path.strip("{}"))) if path.startswith("{") else path
                 if not path:
                     check(f"{name}: page found in the flows", False)
                     continue
@@ -1572,7 +1572,7 @@ def nvd_candidates(page, base, watch, timeout=180):
             break
         time.sleep(5)
     notice = page.locator("section.notice-new")
-    lines = notice.locator("li.notice-line").all_inner_texts() if notice.count() else []
+    lines = notice.locator(".notice-line").all_inner_texts() if notice.count() else []
     check("cand 1 Overview shows the notice of new candidates, at most five lines in the fixed form",
           notice.count() == 1 and 0 < len(lines) <= 5 and all(NOTICE_RE.fullmatch(x.strip()) for x in lines), lines)
     check("cand 1 the notice links to the estate page filtered to new ones",
@@ -1601,10 +1601,10 @@ def nvd_candidates(page, base, watch, timeout=180):
             ok = ok and page.locator("main tbody tr").count() == page.locator("main tbody tr .tag.kev").count()
         check(f"cand 3 the estate page, {label}: {n} CVE(s)", ok, body[:300])
         page_clean(watch, f"cand 3 estate page {label}")
-    # the lab's known exploited list gives CVE-2026-109619 no valid date: the badge shows alone
+    # the lab's known exploited list gives CVE-2099-109619 no valid date: the badge shows alone
     page.goto(base + "/candidates?kev=1")
-    row = page.locator("main tbody tr").filter(has_text="CVE-2026-109619")
-    cell = row.locator("td").nth(4) if row.count() else row
+    row = page.locator("main tbody tr").filter(has_text="CVE-2099-109619")
+    cell = row.locator("td").nth(5) if row.count() else row
     check("cand 3 a known-exploited row whose list date is not valid shows the badge with no date",
           row.count() == 1 and cell.locator(".tag.kev").count() == 1 and "added" not in cell.inner_text(),
           row.first.inner_text() if row.count() else "no row")
@@ -1637,6 +1637,111 @@ def nvd_withdraw_and_confirm(page, base, watch):
     page_clean(watch, "nvd 6 withdraw and confirm")
 
 
+CHECK_HOST, CHECK_CVE = "vulnerable.demo.test", "CVE-2099-109618"   # the lab site that serves the lab template's marker
+
+
+def candidate_row(page, cve):
+    return page.locator("section#candidates tbody tr").filter(has=page.locator("code", has_text=cve)).first
+
+
+def check_now(page, ctx, base, host, label):
+    """Click "Check this" on the candidate row of CHECK_CVE on host's asset page; return the queued job id."""
+    check(f"check {label}: no job in flight", wait_idle(ctx, base))
+    page.goto(base + f"/assets/{host}#candidates")
+    row = candidate_row(page, CHECK_CVE)
+    btn = row.get_by_role("button", name="Check this")
+    check(f"check {label}: the candidate row offers Check this", btn.count() == 1, row.inner_text() if row.count() else "no row")
+    with page.expect_navigation():
+        btn.click()
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(page.url).query)
+    job = (q.get("job") or [None])[0]
+    check(f"check {label}: a cve-check job is queued and the Runs page says so ({job})",
+          job and job.startswith("chk-") and page.locator(".flash.ok", has_text=f"Queued cve-check job {job}.").count() == 1,
+          page.locator(".flash").all_inner_texts())
+    return job
+
+
+def check_flow(browser, page, ctx, base, watch, shots):
+    """Targeted checks in the lab: a third lab target that serves the marker of the lab's detection template for the
+    invented CVE-2099-109618, its candidate row before ("check available", Check this) and after ("confirmed by a
+    check", a link to the finding), the Runs page's outcome, and target.demo.test, which runs the same PHP version
+    without the marker ("checked, not observed")."""
+    nav(page, "Scope")
+    form = page.locator('form[action="/scope/domains"]')
+    form.get_by_label("Domain", exact=True).fill(CHECK_HOST)
+    form.get_by_label("Kind").select_option("lab")
+    form.get_by_role("checkbox").check()
+    with page.expect_navigation():
+        form.get_by_role("button", name="Add", exact=True).click()
+    check(f"check 1 lab target {CHECK_HOST} added", not page.locator(".flash.err").count(), page.locator(".flash").all_inner_texts())
+    inv = queue_job(page, ctx, base, "Queue an inventory run")
+    check("check 1 the inventory of the three lab targets reaches done", job_state_in_page(page, inv, 900) == "done")
+    nav(page, "Scope")
+    item = page.locator("li").filter(has=page.locator("code", has_text=inv or "-"))
+    with page.expect_navigation():
+        item.get_by_role("button", name="Approve after review").click()
+    check("check 1 that inventory is approved", not page.locator(".flash.err").count(), page.locator(".flash").all_inner_texts())
+    full = queue_job(page, ctx, base, "Queue a full run")
+    check("check 1 the full run of the three lab targets reaches done", job_state_in_page(page, full, 2400) == "done")
+    page.goto(base + f"/assets/{CHECK_HOST}#candidates")
+    row = candidate_row(page, CHECK_CVE)
+    text = row.inner_text() if row.count() else ""
+    check("check 2 before: the candidate row says check available, possible (version match only), with Check this",
+          "check available" in text and "possible (version match only)" in text and row.get_by_role("button", name="Check this").count() == 1, text)
+    page.goto(base + "/candidates")
+    erow = page.locator("main tbody tr").filter(has=page.locator("code", has_text=CHECK_CVE)).first
+    check("check 2 before: the estate row has the same words and one Check this form",
+          erow.count() and "check available" in erow.inner_text() and erow.get_by_role("button", name="Check this").count() == 1,
+          erow.inner_text() if erow.count() else "no row")
+    page_clean(watch, "check 2 candidate rows before")
+    sweep(browser, base, ctx.storage_state(), {}, shots,
+          pages=[("asset-check-before", f"/assets/{CHECK_HOST}", False), ("candidates-check-before", "/candidates", False)])
+    job = check_now(page, ctx, base, CHECK_HOST, "3")
+    st = job_state_in_page(page, job, 900) if job else None
+    check("check 3 the cve-check job reaches done in the Runs page", st == "done", st)
+    row = page.locator("#jobs-live tbody tr").filter(has=page.locator("code", has_text=job or "-")).first
+    rtext = row.inner_text() if row.count() else ""
+    check("check 3 the Runs page shows the outcome per CVE and per host",
+          f"{CHECK_CVE}: 1 template, matched on 1 host" in rtext and f"{CHECK_HOST}: matched" in rtext, rtext)
+    page_clean(watch, "check 3 runs page")
+    deadline = time.time() + 300
+    while True:              # the outcome is recorded from the status file by the brain's background tick only
+        page.goto(base + f"/assets/{CHECK_HOST}")         # no fragment: a fragment-only change would not reload the page
+        link = candidate_row(page, CHECK_CVE).get_by_role("link", name="confirmed by a check")
+        if link.count() or time.time() > deadline:
+            break
+        time.sleep(5)
+    check("check 4 after: the candidate row links to the finding (confirmed by a check) and stays possible",
+          link.count() == 1 and "possible (version match only)" in candidate_row(page, CHECK_CVE).inner_text(),
+          candidate_row(page, CHECK_CVE).inner_text() if candidate_row(page, CHECK_CVE).count() else "no row")
+    finding = None
+    if link.count() == 1:
+        with page.expect_navigation():
+            link.click()
+        finding = urllib.parse.urlsplit(page.url).path
+        body = page.inner_text("main")
+        check("check 4 the finding is the scanner's: it names the CVE, the host, and a confidence of confirmed or likely",
+              CHECK_CVE in body and CHECK_HOST in body and re.search(r"Confidence\W+(confirmed|likely)", body, re.I), body[:400])
+    page_clean(watch, "check 4 the finding")
+    job2 = check_now(page, ctx, base, "target.demo.test", "5")
+    check("check 5 the cve-check of target.demo.test (same PHP version, no marker) reaches done",
+          job_state_in_page(page, job2, 900) == "done" if job2 else False)
+    deadline, text = time.time() + 300, ""
+    while time.time() < deadline:          # the outcome is recorded from the status file by the brain's tick only
+        page.goto(base + "/assets/target.demo.test")      # no fragment: a fragment-only change would not reload the page
+        text = candidate_row(page, CHECK_CVE).inner_text() if candidate_row(page, CHECK_CVE).count() else ""
+        if "checked, not observed" in text:
+            break
+        time.sleep(5)
+    check("check 5 after: the candidate row on target.demo.test says checked, not observed, with the date",
+          re.search(r"checked, not observed [0-9]{4}-[0-9]{2}-[0-9]{2}", text), text)
+    page_clean(watch, "check 5 not observed")
+    sweep(browser, base, ctx.storage_state(), {"finding": finding, "job": f"/runs/{job}" if job else None}, shots,
+          pages=[("asset-check-after", f"/assets/{CHECK_HOST}", False), ("asset-check-not-observed", "/assets/target.demo.test", False),
+                 ("candidates-check-after", "/candidates", False), ("runs-check", "/runs", False),
+                 ("finding-check", "{finding}", False), ("job-check", "{job}", False)])
+
+
 def nvd_main(p, base, part, shots):
     browser = p.chromium.launch(args=[f"--unsafely-treat-insecure-origin-as-secure={base}"])
     ctx = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light")
@@ -1657,6 +1762,7 @@ def nvd_main(p, base, part, shots):
             sweep(browser, base, ctx.storage_state(), {}, shots, pages=NVD_PAGES)
             nvd_mark_seen(page, base, watch)
             sweep(browser, base, ctx.storage_state(), {}, shots, pages=[("overview-notice-after", "/", False)])
+            check_flow(browser, page, ctx, base, watch, shots)
     except Exception as e:
         check(f"nvd the run stopped at {page.url}", False, f"{type(e).__name__}: {e}")
     browser.close()

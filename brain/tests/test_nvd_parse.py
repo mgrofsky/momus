@@ -43,14 +43,14 @@ def test_only_the_product_itself_counts_never_a_platform_or_a_co_listed_product(
     assert "CVE-2019-0190" not in candidates("openssl_307.json", "openssl", "3.0.7")
     # the PHP answer's two CVEs with pan-os ranges are candidates for 8.1.10 through their php:php range only ...
     php = cves("php_8110.json")
-    for cid in ("CVE-2026-109618", "CVE-2026-109619"):
+    for cid in ("CVE-2099-109618", "CVE-2099-109619"):
         assert all(e["p"] == "php" for e in php[cid]["entries"])            # no pan-os entry is even kept
         m = P.match(php[cid]["entries"], "php", "8.1.10")
         assert m and m["fixed"] == "8.2.35"
     raw = json.dumps(recorded("php_8110.json"))
     assert raw.count("paloaltonetworks:pan-os") >= 6                         # (they are in the recorded answer)
     # ... and a version only a pan-os range covers is no candidate
-    assert P.match(php["CVE-2026-109618"]["entries"], "php", "10.2.5") is None       # inside pan-os 10.2.0 to 10.2.7 only
+    assert P.match(php["CVE-2099-109618"]["entries"], "php", "10.2.5") is None       # inside pan-os 10.2.0 to 10.2.7 only
 
 
 def test_a_cve_whose_only_vulnerable_entries_are_pan_os_is_not_a_candidate():
@@ -79,7 +79,7 @@ def test_known_exploited_fields_and_severity_choice_from_the_recorded_answers():
     assert c["kev_name"] == "Apache HTTP Server Path Traversal Vulnerability"
     assert c["kev_action"] == "Apply updates per vendor instructions."
     assert (c["severity"], c["score"], c["cvss_version"]) == ("CRITICAL", 9.8, "3.1")        # V31 Primary over Secondary and V2
-    php = cves("php_8110.json")["CVE-2026-109618"]          # V40 Secondary 9.2 beside V31 Primary 9.8: V40 wins
+    php = cves("php_8110.json")["CVE-2099-109618"]          # V40 Secondary 9.2 beside V31 Primary 9.8: V40 wins
     assert (php["score"], php["cvss_version"]) == (9.2, "4.0")
     assert cves("nginx_1180.json")["CVE-2021-23017"]["kev_added"] is None
 

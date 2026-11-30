@@ -36,16 +36,17 @@ In the examples on this page, dates are written `YYYY-MM-DD` with only the day f
 | `scanner.json` | When idle, about every 30 seconds. When a job starts and ends. While a job runs, at every phase change and at least every 30 seconds. | `momus-scanner-v1`, [below](#scannerjson) | 256 KiB | overwritten |
 | `scope_status.json` | When the job runner starts; after a job's scope is written; and when a job ends (a `full` or `recheck` job rejected for its approval writes no scope and does not rewrite it) | `momus-scope-status-v1`, [below](#scope_statusjson) | 1 MiB; first 1,000 domains | overwritten |
 | `held_back.json` | After the recon step of every `full` and `recheck` job, whether or not recon succeeded. Absent until the first one. | `momus-held-back-v1`, [below](#held_backjson) | 4 MiB; first 5,000 hosts and 1,000 domains | overwritten |
-| `status/<key>.json` | For every job file the scanner sees, at every change of its status; while recon runs, also when its live progress changes (at most every 2 seconds), and every 10 seconds when the runner reads recon's current phase from its log, whether or not that changed. `<key>` is the job id, or `invalid-<16 hex>` for a file whose name is not a valid job id. | `momus-status-v1`, see the job format reference; its `progress` object [below](#live-progress-in-status-files) | 64 KiB per file; the newest 300 files (by modification time) for lists; a single job's status is read by its id | never removed |
-| `snapshots/<run id>.sqlite` | After the ingest step of every `inventory`, `full`, and `recheck` job | SQLite database: a copy of the scan database made with SQLite's backup API, checked with `PRAGMA integrity_check` before it is renamed into place (a failed check fails the job and publishes nothing); mode 644 | only the file `latest.json` names; at most `MOMUS_SNAPSHOT_MAX_MB` (default 512, allowed 16 to 4096) | the newest `SCAN_KEEP_SNAPSHOTS` files by modification time (default 10, at least 1), always including the one `latest.json` names; pruned after each snapshot and by each `retention` job |
+| `status/<key>.json` | For every job file the scanner sees (a `cve-check` job's status adds `cve_check`: per CVE id the template files run and the host positions that matched and that did not complete, per host position one outcome word; see the job format reference), at every change of its status; while recon runs, also when its live progress changes (at most every 2 seconds), and every 10 seconds when the runner reads recon's current phase from its log, whether or not that changed. `<key>` is the job id, or `invalid-<16 hex>` for a file whose name is not a valid job id. | `momus-status-v1`, see the job format reference; its `progress` object [below](#live-progress-in-status-files) | 64 KiB per file; the newest 300 files (by modification time) for lists; a single job's status is read by its id | never removed |
+| `snapshots/<run id>.sqlite` | After the ingest step of every `inventory`, `full`, `recheck`, and `cve-check` job | SQLite database: a copy of the scan database made with SQLite's backup API, checked with `PRAGMA integrity_check` before it is renamed into place (a failed check fails the job and publishes nothing); mode 644 | only the file `latest.json` names; at most `MOMUS_SNAPSHOT_MAX_MB` (default 512, allowed 16 to 4096) | the newest `SCAN_KEEP_SNAPSHOTS` files by modification time (default 10, at least 1), always including the one `latest.json` names; pruned after each snapshot and by each `retention` job |
 | `snapshots/latest.json` | After each snapshot | `momus-snapshot-v1`, [below](#snapshotslatestjson) | 64 KiB | overwritten |
-| `reports/<run id>/<run id>.html` | After the report step of every `inventory`, `full`, and `recheck` job | self-contained HTML report | at most 20 files listed per run; downloads at most 512 MiB, served as attachments | never removed |
+| `reports/<run id>/<run id>.html` | After the report step of every `inventory`, `full`, `recheck`, and `cve-check` job | self-contained HTML report | at most 20 files listed per run; downloads at most 512 MiB, served as attachments | never removed |
 | `reports/<run id>/<run id>-<name>.csv` | as above, for each spreadsheet the run produced | CSV. `<name>` is one of `inventory`, `components`, `certificates`, `ports`, `domains`, `endpoints`, `fixlist`. | as above | never removed |
 | `version-watch/<watch id>/<YYYY-MM-DD>.json` | After every `version-watch` job, unless its DNS proof step failed (then nothing is probed or published), and after every `retention` job | `version-watch-v1`, see the version-watch schema reference | 4 MiB per file; 50 watch folders; 50 dated files per folder | mirrors the scanner's state folder (below) |
 | `version-watch/<watch id>/latest.json` | as above | as above | as above | as above |
-| `feeds/epss.csv` | After the ingest step of every `inventory`, `full`, and `recheck` job, when the newest checked copies of the two feeds differ from the published ones | one line per CVE, [below](#feeds) | 32 MiB; 1,000,000 rows | overwritten |
+| `feeds/epss.csv` | After the ingest step of every `inventory`, `full`, `recheck`, and `cve-check` job, when the newest checked copies of the two feeds differ from the published ones | one line per CVE, [below](#feeds) | 32 MiB; 1,000,000 rows | overwritten |
 | `feeds/kev.json` | as above | `momus-kev-v1`, [below](#feeds) | 4 MiB; 50,000 rows | overwritten |
 | `feeds/latest.json` | as above, written last | `momus-feeds-v1`, [below](#feeds) | 64 KiB | overwritten |
+| `templates/index.json` | When the job runner starts and after every `update-templates` job that switched sets; not rewritten when its version and rows are unchanged | `momus-template-index-v1`, [below](#templatesindexjson) | 8 MiB; 100,000 rows | overwritten |
 
 `<run id>` is the job id of the scan job. A report folder is replaced as a whole when the same run publishes again.
 
@@ -283,6 +284,42 @@ it like a download and installs it in its own cache folders (`data/lab-feeds/eps
 scanner's data volume), which only a lab job reads; the runner publishes from them only after a lab job that used
 them, and every other job publishes from the real cache. A real install has no such mount.
 
+## `templates/index.json`
+
+Derived from the current template set's own index (`scanner/pipeline/template_index.py`): per CVE id, how many checks
+a `cve-check` job would run and which check profile they need. It holds no template text, path, or name.
+
+```json
+{
+ "created_at": "YYYY-MM-DDT10:00:00Z",
+ "cves": [{"checks": 2, "id": "CVE-2021-44228", "profile": "safe"}, {"checks": 1, "id": "CVE-2022-0001", "profile": "active"}],
+ "schema": "momus-template-index-v1",
+ "version": "v10.5.3"
+}
+```
+
+| Key | Values |
+|---|---|
+| `version` | the template set's version (`v` and three numbers), or `null` when it is not known |
+| `cves[].id` | a CVE id in the strict form, sorted, each once |
+| `cves[].checks` | the templates under `http/` that declare the id, less those carrying an always-excluded tag (`scanner/config/exclude_tags.txt`); at least 1 (an id with none is left out) |
+| `cves[].profile` | `active` when every one of those templates carries a tag the safe profile excludes (`default-login`, `sqli`, `rce`, `lfi`, `ssrf`, `xss`, `injection`); otherwise `safe` |
+
+The set's own index is the file `.momus-template-index` inside the set's folder (no `.yaml` or `.json` suffix, so
+nuclei never loads it): for every template file, its id, the CVE ids it declares, its tags, its severity, and its path
+relative to the folder. It is built when the image is built (for the baked set) and by an `update-templates` job before
+the new set is renamed into place, so a set never becomes current without its index; a set without a valid index has
+no CVE checks. The scanner has no YAML library: a strict line reader takes only the fields it can read unambiguously
+and skips a template it cannot, and the job's status counts the skipped ones.
+
+The brain reads `index.json` as untrusted input (`brain/app/checks.py`), from its background tick only, with the rules
+of the feed files: the fixed name, a regular file opened without following a link, its cap checked on the open handle,
+strict JSON (no repeated key, no NaN), these exact keys, strict ids, no repeated id, and the row cap. One bad row
+refuses the file: the brain keeps the rows it loaded before and shows a fixed reason on Settings.
+
+In lab mode, `compose.lab.yaml` mounts the lab's one detection template, `demo/templates/`, read-only at
+`/opt/lab-templates`. A scanner in lab mode adds it to `index.json`, and only a lab `cve-check` job may run it.
+
 ## What is never published
 
 These stay in the scanner's data volume (`scan_data`, mounted at `/var/lib/scan`, the scanner's `$SCAN_ROOT`). The
@@ -298,4 +335,4 @@ brain has no access to them.
 | `data/scan.sqlite` | The live scan database. Only snapshot copies are published. |
 | `reports/` | The report files before they are copied to the published folder |
 | `version-watch/` | The version-watch state folder that `published/version-watch/` mirrors |
-| `templates/` | Template sets downloaded by `update-templates` jobs |
+| `templates/` | Template sets downloaded by `update-templates` jobs, each with its own index file |

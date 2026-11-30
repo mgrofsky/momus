@@ -87,6 +87,38 @@ The reasons use the codes in the table below (`kev`, the `epss_` codes, `cvss`, 
 
 The tests that show it: `brain/tests/test_candidates.py::test_a_candidate_is_never_above_possible`, `brain/tests/test_candidates.py::test_no_snapshot_reason_list_can_claim_the_candidate_reason`, `brain/tests/test_candidates.py::test_candidates_never_enter_findings_counts_bands_reports_or_marks`, `brain/tests/test_candidates.py::test_the_order_and_which_known_exploited_source_wins`.
 
+## Targeted checks
+
+A candidate shows whether the scanner's pinned template set has a detection template for its CVE, in one of four
+fixed words: "check available", "check available (active profile)" (every such template carries a tag the safe check
+profile excludes), "no check in the pinned set", or "not known" (no template index loaded yet). The words come from the
+index the scanner publishes ([published folder layout](reference/published-layout.md#templatesindexjson)).
+
+"Check this" on a candidate row (the asset page, the Candidate CVEs page, or the Overview notice) queues a `cve-check`
+job: the scanner runs only those templates, only on that candidate's hosts (at most 50; the form says how many when
+there are more), only on the URLs the scan found for them. It is refused when a job is in flight, when the index has no
+check for the CVE, when the check needs the active profile and the scope's profile is safe, or when a host is not in the
+newest snapshot. See the [job format](reference/job-format.md#options-of-a-cve-check-job) for every refusal.
+
+**What a targeted check adds.** A template that matches is evidence from the host's own answer, not a version range:
+the scanner raises a finding, scored by the rules above, with the confidence those rules give its template: confirmed
+when its matchers inspected the host's answer (`template`), likely when it compares a version read from the host
+(`template_version`), and possible for a detection template tagged `tech`, `detect`, or `fingerprint` that only names
+the CVE (`template_detection`).
+The candidate row then says "confirmed by a check" and links to that finding: only when a recorded check matched on
+the host and the finding's newest observation is that check's run. An open finding that carries the CVE from any
+other source (a full run's pass, an earlier run) is shown as "open finding" with its link. When the check ran on a host
+and did not match, the row says "checked, not observed" with the date; when a request of the check failed, or nuclei
+loaded another number of templates than it was given, and nothing matched, it says "check did not complete" with the
+date, never "checked, not observed". Outcomes are kept per CVE id and host, from the background tick, so a row shows
+them within a minute or so of the job's end. A candidate itself still never becomes a finding and is
+never above possible: the finding is the scanner's, kept apart from the candidate. A check that did not match is not
+proof of absence: a template can miss a weakness that a site hides or that needs another request.
+
+The tests that show it: `brain/tests/test_checks.py::test_every_candidate_row_shows_one_of_the_fixed_words`,
+`brain/tests/test_checks.py::test_outcomes_show_on_the_candidate_and_the_runs_page`,
+`scanner/pipeline/test_ingest.py::TestTargetedCheck::test_a_match_is_a_finding_and_reopens_only_its_own_key`.
+
 ## The scoring table
 
 Each finding source sets what its check observed, and that sets the confidence (`CONFIDENCE_RULES` in `scanner/pipeline/scoring.py`):

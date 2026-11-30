@@ -299,5 +299,12 @@
    "tests/e2e/ui_driver.py: secrets = {k: \"\".join(v[\"parts\"]) for k, v in canon[\"secrets\"].items()}"
   ],
   "reason": "the lab's fake canary secrets (demo/canaries.json), printed only to say which one leaked in a failing test"
+ },
+ {
+  "rule": "py/overly-permissive-file",
+  "file": "scanner/pipeline/template_index.py",
+  "line": "fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, \"O_NOFOLLOW\", 0), 0o644)",
+  "sources": [],
+  "reason": "the set's index is written by root when the image is built and read by the scanner user, and the published index.json is read by the brain's user (another uid): both must be readable by others; the file is created new (O_EXCL, no link followed) and write access stays with the owner"
  }
 ]

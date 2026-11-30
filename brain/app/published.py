@@ -233,7 +233,45 @@ def _status(d, key):
         "exit_codes": {s(k, 40): s(v, 40) for k, v in list(codes.items())[:20] if isinstance(k, str)},
         "report_files": i(d.get("report_files")),
         "progress": clean_progress(d.get("progress")),
+        "cve_check": clean_check(d.get("cve_check")) if s(d.get("type"), 30) == "cve-check" else None,
     }
+
+
+# ---------------------------------------------------------------- a cve-check job's outcome (scanner/runner.py read_check_result)
+CHECK_CVE_RE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,7}")
+CHECK_SKIPS = ("excluded-tags", "active-profile", "unreadable")
+CHECK_OUTCOMES = ("matched", "not observed", "not completed", "no known endpoint", "not run")
+MAX_CHECK_ROWS = 50
+
+
+def clean_check(v):
+    """{"cves": [{"id", "templates", "skipped", "matched", "not_completed"}], "hosts": [{"index", "outcome"}]}, every
+    value checked: CVE ids in the strict form, counts, fixed words, host positions 0..49 (per CVE id the positions of
+    the hosts that matched and of those whose requests did not complete). None when anything is out of form."""
+    if not isinstance(v, dict) or not isinstance(v.get("cves"), list) or not isinstance(v.get("hosts"), list):
+        return None
+    if len(v["cves"]) > MAX_CHECK_ROWS or len(v["hosts"]) > MAX_CHECK_ROWS:
+        return None
+    cves, hosts = [], []
+    def positions(x):
+        if not isinstance(x, list) or len(x) > MAX_CHECK_ROWS or not all(isinstance(i, int) and not isinstance(i, bool)
+                                                                         and 0 <= i < MAX_CHECK_ROWS for i in x):
+            return None
+        return sorted(set(x))
+    for c in v["cves"]:
+        if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not CHECK_CVE_RE.fullmatch(c["id"]) \
+                or count(c.get("templates")) is None or c.get("skipped") not in CHECK_SKIPS + (None,):
+            return None
+        m, nc = positions(c.get("matched")), positions(c.get("not_completed"))
+        if m is None or nc is None or set(m) & set(nc):
+            return None
+        cves.append({"id": c["id"], "templates": count(c["templates"]), "skipped": c.get("skipped"), "matched": m, "not_completed": nc})
+    for h in v["hosts"]:
+        ix = h.get("index") if isinstance(h, dict) else None
+        if not isinstance(ix, int) or isinstance(ix, bool) or not 0 <= ix < MAX_CHECK_ROWS or h.get("outcome") not in CHECK_OUTCOMES:
+            return None
+        hosts.append({"index": ix, "outcome": h["outcome"]})
+    return {"cves": cves, "hosts": hosts}
 
 
 # ---------------------------------------------------------------- live progress (the "progress" object of a status)

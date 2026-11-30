@@ -6,7 +6,8 @@ Two folders connect the scanner to the brain, and nothing else does:
   $SCAN_JOBS       (read-only here) one JSON file per job, <job id>.json, written by the brain
   $SCAN_PUBLISHED  (written here, read-only in the brain) everything the brain may read:
       status/<job id>.json        state, phase, counts, times, exit codes, live progress (no target-derived text; the
-                                  only job content is the names of verified scope domains in progress.domains)
+                                  only job content is the names of verified scope domains in progress.domains and,
+                                  for a cve-check job, its CVE ids; its hosts appear only as positions in its list)
       snapshots/<run id>.sqlite   a consistent copy of the scan database after ingest (SQLite backup API)
       snapshots/latest.json       the newest snapshot and its SHA-256
       reports/<run id>/           the HTML report and CSVs
@@ -14,6 +15,7 @@ Two folders connect the scanner to the brain, and nothing else does:
       held_back.json              hosts the latest full/recheck run kept from active phases, with reason codes
       version-watch/<watch id>/   results of version-watch jobs, one folder per watch (<date>.json, latest.json),
                                   a copy of the state folder: files gone there are removed here too
+      templates/index.json        per CVE id, how many checks of the current template set a cve-check job would run
       scanner.json                heartbeat: tool versions, templates, image build date, profiles in effect; about every
                                   30 s while idle, and while a job runs at every phase change and at least every 30 s
 Every file is written to a temporary name in the same folder and renamed into place. If the published folder
@@ -22,7 +24,7 @@ cannot be written, the runner exits with one line (exit 75) instead of a traceba
 Jobs run one at a time, oldest file first. A job whose ID already has a final status is skipped. Every job is
 validated (validate_job) before anything acts on it; an invalid job gets a "rejected" status with a fixed reason
 naming the field (the offending value is never echoed) and is never run. Job types: scope-sync, inventory, full,
-recheck, version-watch, update-templates, retention. The job carries a full copy of the scope; the runner writes it
+recheck, version-watch, update-templates, retention, cve-check. The job carries a full copy of the scope; the runner writes it
 into $SCAN_ROOT/scope atomically (a new folder, then one rename of the "scope" link). Verification state stays with
 the scanner and a job can never set it. DNS proof tokens are derived by the scanner from its install secret
 ($SCAN_ROOT/state/install_secret, created on first start, 0600, never published; see scope.py); a job that carries
@@ -77,14 +79,17 @@ import scope as S     # noqa: E402  name rules, ownership file, DNS proof record
 import approve as A   # noqa: E402  inventory approval
 import version_watch as VW   # noqa: E402  the watch rules (validate_watches) and the state folder's file names
 import feeds as FD    # noqa: E402  the EPSS and KEV feeds: checked cached copies and the derived published files
+import template_index as TI   # noqa: E402  the template set's index and the derived published/templates/index.json
 
 SCHEMA = "momus-job-v1"
 STATUS_SCHEMA = "momus-status-v1"
-JOB_TYPES = ("scope-sync", "inventory", "full", "recheck", "version-watch", "update-templates", "retention")
+JOB_TYPES = ("scope-sync", "inventory", "full", "recheck", "version-watch", "update-templates", "retention", "cve-check")
 SCAN_TYPES = ("inventory", "full", "recheck")
-LAB_TYPES = ("inventory", "full", "version-watch")
+RUN_TYPES = SCAN_TYPES + ("cve-check",)   # job types that make a run (run id = job id): ingest, snapshot, report
+LAB_TYPES = ("inventory", "full", "version-watch", "cve-check")
 LAB_FEEDS = "/opt/lab-feeds"   # lab mode: the fixture EPSS and KEV pair, mounted read-only by compose.lab.yaml
-ACTIVE_TYPES = ("full", "recheck")      # job types whose approval is bound and written (active phases)
+LAB_TEMPLATES = "/opt/lab-templates"   # lab mode: the lab's detection template, mounted read-only by compose.lab.yaml
+ACTIVE_TYPES = ("full", "recheck", "cve-check")      # job types whose approval is bound and written (active phases)
 FINAL = ("done", "failed", "rejected", "interrupted")
 STATES = ("queued", "running") + FINAL
 CHECK_PROFILES, RATE_PROFILES, EVIDENCE_LEVELS = ("safe", "active"), ("low", "normal", "fast"), ("minimal", "excerpt")
@@ -135,6 +140,7 @@ JOB_LANES = {
     "version-watch": ("scope", "dns-proof", "version-watch"),
     "retention": ("scope", "retention"),
     "update-templates": ("scope", "update-templates"),
+    "cve-check": ("scope", RECON_LANES[0], RECON_LANES[8], RECON_LANES[9]) + SCAN_TAIL,
 }
 PROGRESS_PHASE_KEYS = ("scope", "dns-proof", "recheck-targets") + RECON_LANES + SCAN_TAIL + ("version-watch", "retention",
                                                                                              "update-templates")
@@ -159,7 +165,32 @@ PROGRESS_SECONDS = 2                      # a progress change is published at mo
 STEP_POLL_SECONDS = 1                     # run_step looks at the child and the progress file this often
 RECON_LOG_SECONDS = 10                    # the phase string from recon.log: read as often as before (every 10 s)
 EPOCH_MIN, EPOCH_MAX = 946684800, 4102444800   # 2000-01-01 .. 2100-01-01: recon times outside are dropped
-OPTION_KEYS = {"retention": {"retention_days"}, "version-watch": {"watches"}}
+OPTION_KEYS = {"retention": {"retention_days"}, "version-watch": {"watches"}, "cve-check": {"cves", "hosts"}}
+# cve-check: the CVE ids and the host names a person chose; nothing else is accepted
+CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,7}$")
+MAX_CHECK_CVES, MAX_CHECK_HOSTS = 20, 50
+CHECK_JOB_FILE, CHECK_RESULT_FILE = "cve_job.json", "cve_check_result.json"
+# why a cve-check job was refused (recon.sh --cve-check writes the code; the status gets the sentence). Every refusal
+# happens before any request reaches a host.
+CHECK_REFUSALS = {
+    "dns-proof": "cve-check: the domain of a host did not pass the DNS proof in this job; the job was refused whole and "
+                 "nothing was sent to any host.",
+    "no-approval": "cve-check: no valid inventory approval for this scope; the job was refused whole and nothing was sent "
+                   "to any host. Approve an inventory first.",
+    "host-scope": "cve-check: a host is outside the approved scope (name gate); the job was refused whole and nothing was "
+                  "sent to any host.",
+    "host-gate": "cve-check: a host failed the CNAME or address gate; the job was refused whole and nothing was sent to "
+                 "any host.",
+    "host-class": "cve-check: a host is not in the newest snapshot, or its class there gets no CVE templates in a full "
+                  "run (only owned, cdn_fronted and unverified hosts do); the job was refused whole and nothing was sent "
+                  "to any host.",
+    "held-back": "cve-check: a host is held back from active checks (not in the approved inventory, or its address "
+                 "changed); the job was refused whole and nothing was sent to any host.",
+    "cve-not-in-index": "cve-check: a CVE id has no check in the current template set's index; the job was refused whole "
+                        "and nothing was sent to any host.",
+}
+CHECK_SKIPS = ("excluded-tags", "active-profile", "unreadable")      # why a CVE id had nothing left to run
+CHECK_OUTCOMES = ("matched", "not observed", "not completed", "no known endpoint", "not run")
 STRICT_SLA_FILE = "strict_sla_hosts.txt"
 
 
@@ -427,7 +458,7 @@ def validate_job(doc, file_id, lab_env=None):
         if lab_env is None:
             raise Invalid("lab: lab fields are refused: the scanner was not started in lab mode (SCAN_LAB=1)")
         if jtype not in LAB_TYPES:
-            raise Invalid("lab: only inventory and full jobs, and version-watch jobs, can be lab runs")
+            raise Invalid("lab: only inventory and full jobs, version-watch jobs and cve-check jobs can be lab runs")
         lab = doc["lab"]
         _only(lab, LAB_KEYS, "lab")
         if set(lab) != LAB_KEYS:
@@ -438,7 +469,7 @@ def validate_job(doc, file_id, lab_env=None):
         if _cidr(lab["cidr"], "lab.cidr") != str(lab_env):
             raise Invalid("lab.cidr: must equal the lab range the scanner was started with (SCAN_LAB_CIDR)")
         out["lab"] = {"targets": targets, "cidr": str(lab_env)}
-    elif jtype in SCAN_TYPES + ("version-watch", "scope-sync") and not o["domains"]:
+    elif jtype in RUN_TYPES + ("version-watch", "scope-sync") and not o["domains"]:
         raise Invalid("scope.domains: at least one domain is needed for this job type")
     opts = doc.get("options", {})
     _only(opts, OPTION_KEYS.get(jtype, set()), "options")
@@ -453,7 +484,30 @@ def validate_job(doc, file_id, lab_env=None):
             out["options"] = {"watches": VW.validate_watches(opts.get("watches"), name_check=_name)}
         except VW.WatchError as e:
             raise Invalid(str(e))
+    if jtype == "cve-check":
+        out["options"] = validate_check_options(opts)
     return out
+
+
+def validate_check_options(opts):
+    """options of a cve-check job: exactly {"cves": 1..20 CVE ids, "hosts": 1..50 host names}, no repeat, nothing
+    free-form. Returned sorted."""
+    if set(opts) != {"cves", "hosts"}:
+        raise Invalid("options: a cve-check job needs cves and hosts")
+    cves = _list(opts["cves"], "options.cves", MAX_CHECK_CVES)
+    if not cves:
+        raise Invalid("options.cves: at least one CVE id")
+    for i, c in enumerate(cves):
+        if not isinstance(c, str) or not CVE_RE.fullmatch(c):
+            raise Invalid(f"options.cves[{i}]: not a CVE id (CVE-YYYY-NNNN, upper case)")
+    if len(set(cves)) != len(cves):
+        raise Invalid("options.cves: a CVE id is listed twice")
+    hosts = [_name(h, f"options.hosts[{i}]") for i, h in enumerate(_list(opts["hosts"], "options.hosts", MAX_CHECK_HOSTS))]
+    if not hosts:
+        raise Invalid("options.hosts: at least one host name")
+    if len(set(hosts)) != len(hosts):
+        raise Invalid("options.hosts: a host name is listed twice")
+    return {"cves": sorted(cves), "hosts": sorted(hosts)}
 
 
 # ---------------------------------------------------------------- atomic files
@@ -696,7 +750,7 @@ class Runner:
         self._prog_at, self._log_at = 0.0, 0.0       # last progress publish; last read of recon.log for the phase string
         self._dom_cache = {}                         # target list -> (size, mtime, per-domain counts), for one job
         try:
-            for sub in ("status", "snapshots", "reports", "version-watch", "feeds"):
+            for sub in ("status", "snapshots", "reports", "version-watch", "feeds", TI.PUBLISHED_DIR):
                 os.makedirs(os.path.join(self.pub, sub), exist_ok=True)
             probe = os.path.join(self.pub, "status", f".write-probe-{os.getpid()}")
             with open(probe, "w") as fh:
@@ -773,7 +827,7 @@ class Runner:
                 self.set_status(key, state="interrupted", ended_at=iso(), reason="the scanner stopped during this job")
                 n += 1
         vw = os.path.join(self.pub, "version-watch")
-        dirs = [os.path.join(self.pub, d) for d in ("status", "snapshots", "version-watch", "feeds")]
+        dirs = [os.path.join(self.pub, d) for d in ("status", "snapshots", "version-watch", "feeds", TI.PUBLISHED_DIR)]
         dirs += [os.path.join(vw, d) for d in os.listdir(vw) if os.path.isdir(os.path.join(vw, d)) and not os.path.islink(os.path.join(vw, d))]
         for p in dirs:   # temporary files of an interrupted write
             for f in os.listdir(p):
@@ -1251,7 +1305,7 @@ class Runner:
         self.current = jid
         self.profiles = {k: job["scope"][k] for k in ("check_profile", "rate_profile", "evidence")}
         self._prog_at, self._dom_cache = 0.0, {}
-        self.set_status(key, state="running", type=jtype, run_id=jid if jtype in SCAN_TYPES else None, started_at=iso(),
+        self.set_status(key, state="running", type=jtype, run_id=jid if jtype in RUN_TYPES else None, started_at=iso(),
                         phase="scope", exit_codes={}, counts={}, lab=("lab" in job), progress=new_progress(jtype, "lab" in job))
         self.heartbeat("busy")
         self.log(f"job {jid} ({jtype}) started")
@@ -1313,11 +1367,18 @@ class Runner:
             self.publish_held_back(key, jid)
         if rc != 0:
             return "failed"
+        return self.publish_run(key, job, codes)
+
+    def publish_run(self, key, job, codes):
+        """After recon: ingest the run, publish its snapshot (and the feeds), build and publish its report."""
+        jid, root = job["id"], self.root
         ingest = self.py("ingest.py", "--root", root, "--run-id", jid)
         if "lab" in job:
             ingest.append("--no-feeds")   # lab runs never need the internet: the EPSS and KEV feeds are skipped
             if self.lab_env is not None and os.path.isdir(LAB_FEEDS):
                 ingest += ["--lab-feeds", LAB_FEEDS]   # the lab's fixture pair (compose.lab.yaml mounts it read-only)
+            if self.lab_env is not None and os.path.isdir(LAB_TEMPLATES):
+                ingest += ["--lab-templates", LAB_TEMPLATES]   # the lab's own template is read like the set's
         rc = self.run_step(key, job, "ingest", ingest, "ingest")
         codes["ingest"] = rc
         if rc != 0:
@@ -1338,6 +1399,63 @@ class Runner:
         self.set_status(key, phase="publish-report")
         self.set_status(key, report_files=self.publish_report(jid))
         return "done"
+
+    def job_cve_check(self, key, job, codes):
+        """recon.sh --cve-check: the DNS proof and the approval (phase 0), then every host through the name, CNAME and
+        address gates and the hold-back, every CVE id through the template index, and only then the indexed templates
+        on the URLs the scan found for those hosts (pipeline/cve_check.py, phase 8). A refusal anywhere rejects the
+        whole job with a fixed reason before any request reaches a host. Results are ingested as a cve-check run."""
+        jid = job["id"]
+        rdir = os.path.join(self.root, "runs", jid)
+        os.makedirs(rdir, exist_ok=True)
+        for stale in (CHECK_RESULT_FILE, "lab.json"):
+            if os.path.lexists(os.path.join(rdir, stale)):
+                os.unlink(os.path.join(rdir, stale))
+        jf = os.path.join(rdir, CHECK_JOB_FILE)
+        with open(jf, "w") as fh:
+            json.dump(job["options"], fh, indent=1)
+        argv = ["bash", os.path.join(self.app, "recon.sh"), "--run-id", jid, "--cve-check", jf]
+        extra = {}
+        if "lab" in job:
+            tf = os.path.join(rdir, "lab_targets.txt")
+            with open(tf, "w") as fh:
+                fh.write("".join(t + "\n" for t in job["lab"]["targets"]))
+            argv += ["--targets-file", tf, "--lab-cidr", job["lab"]["cidr"]]
+            if self.lab_env is not None and os.path.isdir(LAB_TEMPLATES):
+                extra["SCAN_LAB_TEMPLATES"] = LAB_TEMPLATES   # a lab job in lab mode only: the lab's own template
+        rc = self.run_step(key, job, "recon", argv, "recon", extra_env=extra)
+        codes["recon"] = rc
+        result = read_check_result(os.path.join(rdir, CHECK_RESULT_FILE), job["options"])
+        if result.get("refused"):
+            self.set_status(key, reason=CHECK_REFUSALS[result["refused"]], phase=None)
+            self.log(f"job {jid} refused: {result['refused']}")
+            return "rejected"
+        if rc != 0 or "cves" not in result:
+            return "failed"
+        self.set_status(key, cve_check=result)
+        return self.publish_run(key, job, codes)
+
+    def publish_template_index(self):
+        """published/templates/index.json from the current set's index (and, in lab mode, the lab folder's template).
+        Written at start-up and after an update-templates job; unchanged content is not rewritten. A failure is
+        logged and never stops the runner."""
+        try:
+            excluded = TI.read_exclude_tags(os.path.join(self.app, "config"))
+            if excluded is None:
+                self.log("template index not published: the excluded-tags file is missing or empty")
+                return False
+            ix = TI.load_index(self.templates_dir() or baked_templates_dir())
+            parts = [ix]
+            if self.lab_env is not None and os.path.isdir(LAB_TEMPLATES):
+                parts.append(TI.build(LAB_TEMPLATES))
+            doc = TI.published_doc(parts, excluded, now())
+            if TI.publish(self.pub, doc):
+                self.log(f"template index published: {len(doc['cves'])} CVE id(s) with a check"
+                         + ("" if ix else " (the current set has no valid index: no CVE checks)"))
+            return True
+        except Exception as e:   # the index waits for the next start or template update
+            self.log(f"template index not published: {type(e).__name__}")
+            return False
 
     def publish_feeds(self, lab=False):
         """published/feeds/: epss.csv, kev.json, then latest.json, derived from the newest cached copies that pass
@@ -1546,6 +1664,10 @@ class Runner:
         if rc != 0 or count <= 1000:
             shutil.rmtree(new, ignore_errors=True)
             return "failed"
+        # the new set's index, before the rename: a set never becomes current without it
+        ix = TI.build(new, TI.version_from(os.path.join(home, ".config", "nuclei", ".templates-config.json")))
+        TI.write_index(new, ix)
+        self.set_status(key, counts={"templates": count, "templates_indexed": ix["read"], "templates_skipped": ix["skipped"]})
         with open(os.path.join(new, ".momus-ok"), "w") as fh:
             fh.write(iso() + "\n")
         cur = os.path.join(base, "current")
@@ -1554,6 +1676,7 @@ class Runner:
             os.rename(cur, cur + ".old")
         os.rename(new, cur)
         shutil.rmtree(cur + ".old", ignore_errors=True)
+        self.publish_template_index()
         return "done"
 
     # ---- loop
@@ -1653,6 +1776,54 @@ def template_info(override=None):
             "source": "update-templates job" if override else "baked into the image"}
 
 
+def baked_templates_dir():
+    """The image's own template folder, from the nuclei configuration, or None."""
+    try:
+        with open(os.path.join(os.environ.get("HOME", "/home/scanner"), ".config", "nuclei", ".templates-config.json")) as fh:
+            d = json.load(fh).get("nuclei-templates-directory")
+        return d if isinstance(d, str) and os.path.isdir(d) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def read_check_result(path, options):
+    """recon.sh --cve-check's result file as the status carries it: {"refused": code} or {"cves": [...], "hosts": [...]},
+    taken only in fixed words, counts, the job's own CVE ids, and each host as its position in the job's sorted host
+    list (no host name goes into a status file). Per CVE id: the template files run, and the positions of the hosts
+    that matched one of them and of those whose requests did not all complete. {} when the file is missing or out of
+    form."""
+    raw = read_small_regular(path, 1 << 20)
+    try:
+        d = json.loads(raw) if raw is not None else None
+    except (ValueError, RecursionError):
+        d = None
+    if not isinstance(d, dict):
+        return {}
+    if "refused" in d:
+        return {"refused": d["refused"]} if d["refused"] in CHECK_REFUSALS else {}
+    cves, hosts = options["cves"], options["hosts"]
+    out_c, out_h = [], []
+    try:
+        for c in d["cves"]:
+            n = _count(c.get("templates"), 10000)
+            mh, ih = c.get("matched_hosts"), c.get("incomplete_hosts")
+            if c.get("id") not in cves or n is None or c.get("skipped") not in CHECK_SKIPS + (None,) \
+                    or not isinstance(mh, list) or not isinstance(ih, list) or not set(mh + ih) <= set(hosts) or set(mh) & set(ih):
+                return {}
+            out_c.append({"id": c["id"], "templates": n, "skipped": c.get("skipped"),
+                          "matched": sorted(hosts.index(h) for h in set(mh)),
+                          "not_completed": sorted(hosts.index(h) for h in set(ih))})
+        for h in d["hosts"]:
+            if h.get("host") not in hosts or h.get("outcome") not in CHECK_OUTCOMES:
+                return {}
+            out_h.append({"index": hosts.index(h["host"]), "outcome": h["outcome"]})
+    except (KeyError, TypeError, AttributeError):
+        return {}
+    if sorted(c["id"] for c in out_c) != cves or sorted(h["index"] for h in out_h) != list(range(len(hosts))):
+        return {}
+    return {"cves": sorted(out_c, key=lambda c: c["id"]), "hosts": sorted(out_h, key=lambda h: h["index"])}
+
+
 def lab_env_from(environ):
     if environ.get("SCAN_LAB") != "1":
         return None
@@ -1677,6 +1848,7 @@ def main():
               + (f"; lab mode {r.lab_env}" if r.lab_env else ""))
         r.recover()
         r.publish_scope_status()
+        r.publish_template_index()
         last_beat = 0.0
         while True:
             if time.time() - last_beat > 30:

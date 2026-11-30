@@ -27,6 +27,7 @@ NOT_SETTINGS = {
     # set by the scanner's runner for the pipeline steps it starts, from the job
     "SCAN_EVIDENCE": "the runner passes the job's evidence level to each step",
     "SCAN_NUCLEI_TEMPLATES": "the runner passes the template folder to recon.sh",
+    "SCAN_LAB_TEMPLATES": "the runner passes the lab's template folder to recon.sh, for a lab cve-check job in lab mode only",
     "SCAN_SEED_DIR": "the runner passes the seed folder to recon.sh",
     "SCAN_CHECK_PROFILE": "recon.sh run by hand only; in the container the job's profile file wins",
     "SCAN_RATE_PROFILE": "recon.sh run by hand only; in the container the job's profile file wins",

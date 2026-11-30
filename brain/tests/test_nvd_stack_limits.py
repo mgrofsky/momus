@@ -215,7 +215,7 @@ def test_the_product_check_takes_only_an_empty_text_or_an_id(tmp_path):
     c.execute("INSERT INTO nvd_lookups(kind,product,ref,state,fetched_at) VALUES('cve','','CVE-2021-41773','answered','t')")
     c.execute("INSERT INTO nvd_queue(kind,product,ref,wanted_at) VALUES('version','apache-httpd','2.4.49','t')")
     c.close()
-    assert dbm.migrate(path) == [9, 10]
+    assert dbm.migrate(path) == [9, 10, 11]
     c = dbm.connect(path)
     try:
         assert c.execute("SELECT COUNT(*) FROM nvd_lookups").fetchone()[0] == 51

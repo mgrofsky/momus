@@ -176,6 +176,9 @@ def runs(c, runs_page=1, jobs_page=1):
         s["domains"] = published.domain_counts(s) if s.get("type") in ("full", "recheck") else None
         s["created_by"] = j["created_by"] if j else None
         s["trigger"] = j["trigger"] if j else None
+        if s.get("type") == "cve-check":       # per CVE and per host, host names from the brain's own job document
+            from . import checks
+            s["check"] = checks.run_view(s, j["document"] if j else None)
     seen = {s["job_id"] for s in sts}
     waiting = [{"job_id": k, "state": "abandoned" if j["abandoned_at"] else "written", "type": j["type"], "created_by": j["created_by"],
                 "trigger": j["trigger"], "queued_at": j["created_at"], "reports": [],
@@ -217,6 +220,9 @@ def job_record(c, job_id):
     j["exit_codes"] = {k: v for k, v in (st.get("exit_codes") or {}).items() if COUNT_NAME_RE.fullmatch(k)}
     j["created_by"] = row["created_by"] if row else None
     j["trigger"] = row["trigger"] if row else None
+    if j.get("type") == "cve-check":
+        from . import checks
+        j["check"] = checks.run_view(st, row["document"] if row else None)
     return j
 
 
