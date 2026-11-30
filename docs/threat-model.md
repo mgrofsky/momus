@@ -414,6 +414,41 @@ What it can still do:
 - The technology pass records nothing of which templates it ran, so the stack pass may send a template the technology
   pass already sent to the same host.
 
+## Asset importance (an admin input that moves urgency)
+
+An administrator sets each host's importance (low, normal, high, critical) on its asset page or through the API. Every
+job carries the settings, and the scanner counts them in impact; the brain counts them in a candidate CVE's impact. A
+setting raises or lowers how urgent a host's findings look: low takes one from impact, so it can move a finding to a
+lower band and a longer fix-by time. It applies after the triage floors, so on a strict-SLA host low takes a readable
+credential's floored impact 5 to 4, and the reason is shown. It changes nothing that is probed or how: no gate, target, template, or rate
+reads it, and the decision to triage a finding is taken on its numbers before importance.
+
+What stops it hiding a finding, and the test that shows it:
+
+- A finding is never removed, closed, or hidden by a setting: only its impact, and the score, band, and fix-by days
+  that follow from it, move, by at most one step down, never below 1. Likelihood and confidence do not change. Tests:
+  `scanner/pipeline/test_importance.py::TestTable::test_every_importance_and_every_impact`,
+  `scanner/pipeline/test_importance.py::TestScoring::test_importance_moves_impact_only_after_every_floor`.
+- Every finding of a host that is not normal names its importance in its reasons, and the asset page and the Assets
+  list show the setting. Tests: `scanner/pipeline/test_importance.py::TestIngest::test_observed_findings_follow_the_setting`,
+  `brain/tests/test_importance.py::test_the_assets_list_shows_it_with_a_filter`.
+- Each change writes one audit entry with the old and new value, under the signed-in user's name, and needs the
+  anti-forgery token. Tests: `brain/tests/test_importance.py::test_set_from_the_asset_page_and_audited`,
+  `brain/tests/test_importance.py::test_the_form_needs_the_anti_forgery_token`.
+- The job field is checked strictly on both sides (exact keys, the four values, the host-name form, no host twice, at
+  most 1,000), and ingest reads the scanner's own copy again as untrusted input and stops on anything else. Tests:
+  `scanner/pipeline/test_importance.py::TestJobField::test_refused`,
+  `scanner/pipeline/test_importance.py::TestReadFile::test_anything_else_is_refused`,
+  `scanner/pipeline/test_importance.py::TestIngest::test_a_bad_settings_file_stops_the_ingest`.
+- With every host normal, every number and reason is the same as without the setting. Tests:
+  `scanner/pipeline/test_importance.py::TestScoring::test_normal_changes_nothing_over_the_whole_grid`,
+  `scanner/pipeline/test_importance.py::TestIngest::test_without_settings_every_number_is_unchanged`.
+
+What it can still do:
+
+- Lower the urgency of every finding on a host by one impact step, until the setting is changed back, visibly.
+- Set importance for a host that has left the newest snapshot, if it was set while the snapshot held it.
+
 ## A hostile or careless job writer
 
 Whoever can write a file into the `jobs` folder controls a job: normally the brain, also the developer tool `scanner/jobctl.py`, and anyone with access to that volume. The scanner treats every job file as untrusted input.
@@ -435,6 +470,7 @@ What the design stops, and the test that shows it:
 What it can still do:
 
 - Replace the scope. Every job carries the full scope and replaces the scanner's current one, so a wrong scope changes what is verified and scanned, always within the DNS proof.
+- Set any host's asset importance, which moves the impact of its findings at the next ingest (see above).
 - Queue many valid jobs. The scanner runs one at a time.
 - Put more than 1,000 files in the `jobs` folder. The brain then treats the scanner as busy and refuses to queue (it fails closed).
 - Rely on an old approval, which does not expire.

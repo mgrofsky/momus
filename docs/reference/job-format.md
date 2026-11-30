@@ -101,6 +101,7 @@ that is not all digits and has no `_`. A name in any other form is refused, not 
 | `owned_ranges` | list of strings | 256 | addresses or CIDRs, stored in network form (an address becomes a /32 or /128) |
 | `approved_hosts` | list of host names | 5000 | hosts approved for port scans; deduplicated and sorted |
 | `strict_sla_hosts` | list of host names | 5000 | deduplicated and sorted. The brain always sends an empty list. |
+| `asset_importance` | list of objects | 1000 | see [`scope.asset_importance[]`](#scopeasset_importance) |
 | `ownership` | list of objects | 200 | see [`scope.ownership[]`](#scopeownership) |
 | `approval` | object or `null` | | see [`scope.approval`](#scopeapproval) |
 | `check_profile` | string | | `safe` (default) or `active` |
@@ -154,6 +155,22 @@ A scope domain that the approved inventory did not cover gets no active checks i
 `held_back.json` in the published layout reference). Without a valid approval, a `full` job runs the inventory
 phases only (no port scan, TLS scan, or templates), and a `recheck` job fails. For `scope-sync`, `inventory`,
 `version-watch`, `update-templates`, and `retention` the approval is ignored.
+
+### `scope.asset_importance[]`
+
+Each entry is an object with exactly two keys, `host` and `importance`. `host` is a host name in the exact form above,
+and no host may appear twice (`scope.asset_importance[<n>].host: listed twice`). `importance` is one of `low`,
+`normal`, `high`, or `critical`. Any other key, a missing key, a value outside the four, or more than 1,000 entries
+rejects the job; the message names the field and never repeats the value. The list is sorted by host. A job without
+the key, or with an empty list, means every asset is normal.
+
+The brain sends every stored setting (it stores no `normal` entry) in every job, so each job type carries it. The
+scanner writes the list to `scope/asset_importance.txt` with the rest of the scope, one `<host> <importance>` line per
+host, sorted. Ingest reads that file again as untrusted input and stops with an error naming the file and line if it
+is not exactly in that form. The setting is counted when a `full`, `recheck`, or `cve-check` run is ingested: every
+open finding of the host is scored with it, including one the run did not observe, which gets a row in that run
+([likelihood and impact](../likelihood-and-impact.md#asset-importance)). At the longest host names, 1,000 entries take under 300 KiB of
+the job file.
 
 ## `lab`
 
@@ -447,7 +464,10 @@ jobs folder (through a dot-prefixed temporary name and a rename), records the de
   rules, checks that each id has a check in the index it loaded and that no id needs the active check profile while
   the scope's profile is safe, and that every host is in the newest snapshot; the scanner then applies every gate
   above whichever way the job was written.
-- `scanner/jobctl.py` is a developer stand-in for the brain that writes job files the same way.
+- Every job carries every stored asset importance setting, sorted by host. The brain checks each setting with the
+  same rules as the scanner before storing it and stores at most 1,000.
+- `scanner/jobctl.py` is a developer stand-in for the brain that writes job files the same way
+  (`--importance HOST=LEVEL` adds an asset importance setting).
 
 ## Examples
 
@@ -460,6 +480,7 @@ A scope-sync job with every scope key written out:
 ```json
 {"schema": "momus-job-v1", "id": "sync-20300101-090000-a1b2c3", "type": "scope-sync", "created_at": "YYYY-MM-01T09:00:00Z",
  "scope": {"domains": ["example.test"], "exclude": [], "owned_ranges": [], "approved_hosts": [], "strict_sla_hosts": [],
+           "asset_importance": [],
            "ownership": [{"apex": "example.test", "statement": "I own this domain and the systems it points to.",
                           "attested_by": "Example Owner", "attested_at": "YYYY-MM-01T08:55:00Z"}],
            "approval": null, "check_profile": "safe", "rate_profile": "low", "evidence": "minimal"}}
@@ -480,6 +501,8 @@ A full job whose approval names the inventory above:
 {"schema": "momus-job-v1", "id": "full-20300102-100000-0a1b2c", "type": "full", "created_at": "YYYY-MM-02T10:00:00Z",
  "scope": {"domains": ["example.test"], "exclude": ["legacy.example.test"], "owned_ranges": ["192.0.2.0/25"],
            "approved_hosts": ["www.example.test"], "strict_sla_hosts": [],
+           "asset_importance": [{"host": "shop.example.test", "importance": "critical"},
+                                {"host": "www.example.test", "importance": "high"}],
            "ownership": [{"apex": "example.test", "statement": "I own this domain and the systems it points to.",
                           "attested_by": "Example Owner", "attested_at": "YYYY-MM-01T08:55:00Z"}],
            "approval": {"approved_at": "YYYY-MM-01T12:00:00Z", "inventory_run": "inv-20300101-100000-d4e5f6",

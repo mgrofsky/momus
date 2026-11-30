@@ -8,7 +8,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, StrictBool
 from starlette.exceptions import HTTPException
 
-from . import audit, auth, marks as marksm, scope as scopem, services, watches as watchesm
+from . import audit, auth, importance as importancem, marks as marksm, scope as scopem, services, watches as watchesm
 from .web import Ctx, get_ctx
 
 KEY = Path(..., pattern=r"^[0-9a-f]{8,64}$")
@@ -28,6 +28,11 @@ class EntryIn(BaseModel):
     kind: Literal["exclusion", "range", "host"]
     value: str = Field(min_length=1, max_length=300)
     action: Literal["add", "remove"] = "add"
+
+
+class ImportanceIn(BaseModel):
+    host: str = Field(max_length=300)
+    importance: str = Field(max_length=20)
 
 
 class ProfileIn(BaseModel):
@@ -118,6 +123,16 @@ def register(app):
         if not d:
             raise HTTPException(404, "No such host in the current snapshot.")
         return d
+
+    @app.post(f"{V1}/assets/importance", summary="Set a host's asset importance (low, normal, high, critical); every job "
+              "carries it, findings follow it at the next scan, candidate CVEs at once")
+    def asset_importance(body: ImportanceIn, c: Ctx = Depends(get_ctx)):
+        try:
+            changed = importancem.set_importance(c.db, c.snap, c.user, body.host, body.importance, c.address)
+        except importancem.ImportanceError as e:
+            raise HTTPException(400, str(e))
+        h = importancem.clean_host(body.host)
+        return {"ok": True, "changed": changed is not None, "host": h, "importance": importancem.get(c.db, h)}
 
     @app.get(f"{V1}/candidates", summary="Candidate CVEs across the estate, one row per CVE (possible: version match only), "
                                          "with filters recent, kev, product, new; page")

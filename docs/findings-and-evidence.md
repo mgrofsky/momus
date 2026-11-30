@@ -53,6 +53,7 @@ Each run that sees a finding, or carries it forward, writes one row to `finding_
 | `exposure` | what triage found the finding exposes (`credential`, `data`, `source`, `config`, `internal`, `names`, `nothing`, and others) | fixed vocabulary |
 | `confidence` | how sure the scan is of the finding: `confirmed`, `likely`, or `possible` ([likelihood and impact](likelihood-and-impact.md#confidence)) | fixed vocabulary |
 | `reasons_json` | the reasons for the likelihood, the impact, and the confidence ([reason codes](likelihood-and-impact.md#reason-codes)) | JSON list of at most 16 records, each a fixed code, a part, a true or false value, and at most one number (an EPSS probability or a CVSS score) |
+| `importance`, `base_impact` | the host's [asset importance](likelihood-and-impact.md#asset-importance) the row was scored with, and its impact before importance | fixed vocabulary and a number |
 | `raw_json` | the minimized evidence record (next section) | allowlisted keys, each typed or redacted |
 
 ### The minimized evidence record
@@ -370,6 +371,8 @@ A host of class `unverified` is scored like `owned`.
 - `credential` or `data` (a readable credential or personal data): impact at least 4 (at least 5 on a strict-SLA host), likelihood at least 4;
 - `source` (readable source code): impact at least 3;
 - `nothing` on a finding whose content check said `confirmed`: likelihood 1. This is the exception.
+
+**Asset importance** moves impact last, after every rule and floor above: low minus 1, high plus 1, critical plus 2, always within 1 to 5. Normal, the default, changes nothing. An admin sets it per host in the brain; findings follow it at the next scan ([likelihood and impact](likelihood-and-impact.md#asset-importance)).
 
 The EPSS and KEV feeds are downloaded at ingest, at most once a day. Lab runs use the newest cached copy if there is one and download nothing; without a copy, findings are scored without them.
 

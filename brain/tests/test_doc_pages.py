@@ -17,7 +17,7 @@ REPO = os.environ.get("MOMUS_REPO") or os.path.dirname(os.path.dirname(os.path.d
 DOCS = os.path.join(REPO, "docs")
 SOURCES = ("data-flows.md", "version-watch.md", "analyst.md", "likelihood-and-impact.md", "diagrams/README.md")
 PAGES = {"/docs/data-flows": ("data-flows.md", 7), "/docs/version-watch": ("version-watch.md", 4), "/docs/analyst": ("analyst.md", 3),
-         "/docs/likelihood-and-impact": ("likelihood-and-impact.md", 4)}
+         "/docs/likelihood-and-impact": ("likelihood-and-impact.md", 5)}
 
 # what the rendered documentation may contain: these tags, these attributes, nothing else
 TAGS = {"article", "h1", "h2", "h3", "h4", "p", "code", "pre", "strong", "em", "a", "ul", "ol", "li", "div", "table", "thead",

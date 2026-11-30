@@ -117,6 +117,33 @@ FINDING_COLS = ("f.finding_key, f.hostname, f.apex, f.source, f.check_id, f.port
 READABLE_COLS = ", o.impact, o.likelihood"
 REASON_COLS = ", o.confidence, o.reasons_json"
 FINDING_JOIN = "FROM findings f LEFT JOIN finding_observations o ON o.finding_key=f.finding_key AND o.run_id=f.last_seen_run"
+# A snapshot with the finding_scored table: an open finding whose numbers ingest scored again in a later run than its
+# last observation (asset importance) is read from that run's row. A copy of scanner/pipeline/ingest.py CURRENT_JOIN
+# (brain/tests/test_importance.py keeps them equal).
+CURRENT_JOIN = ("FROM findings f LEFT JOIN finding_scored s ON s.finding_key=f.finding_key LEFT JOIN finding_observations o "
+                "ON o.finding_key=f.finding_key AND o.run_id=COALESCE(s.run_id, f.last_seen_run)")
+
+
+def has_scored(db):
+    """Whether the snapshot has the finding_scored table (a snapshot written before it reads every finding at its last
+    observation)."""
+    try:
+        return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finding_scored'").fetchone() is not None
+    except sqlite3.Error:
+        return False
+
+
+def finding_join(db):
+    return CURRENT_JOIN if has_scored(db) else FINDING_JOIN
+
+
+def current_run(db, key, last_seen_run):
+    """The run whose observation holds a finding's current numbers."""
+    if has_scored(db):
+        r = _one(db, "SELECT run_id FROM finding_scored WHERE finding_key=?", (key,))
+        if r and isinstance(r.get("run_id"), str):
+            return r["run_id"]
+    return last_seen_run
 
 
 def has_reasons(db):
@@ -137,7 +164,7 @@ def finding_cols(db, readable=False):
 def band_counts(db):
     """Open findings by band from the snapshot alone (marks never enter this)."""
     out = {b: 0 for b in BANDS}
-    for r in _rows(db, f"SELECT o.band AS band, COUNT(*) AS n {FINDING_JOIN} WHERE f.status='open' GROUP BY o.band"):
+    for r in _rows(db, f"SELECT o.band AS band, COUNT(*) AS n {finding_join(db)} WHERE f.status='open' GROUP BY o.band"):
         if r["band"] in out:
             out[r["band"]] = r["n"]
     return out
@@ -172,9 +199,9 @@ def findings(db, band=None, state=None, domain=None, klass=None, source=None, ma
         where.append(("" if marked == "marked" else "NOT ") + "f.finding_key IN (SELECT value FROM json_each(?))")  # nosec B608 -- fixed SQL text; the keys are bound as one JSON parameter
         args.append(json.dumps(sorted(marked_keys)))
     order = SORTS.get(sort, SORTS["priority"])
-    sql = f"SELECT {cols} {FINDING_JOIN} WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ? OFFSET ?"
+    sql = f"SELECT {cols} {finding_join(db)} WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ? OFFSET ?"
     rows = _rows(db, sql, args + [max(1, min(int(limit), 1000)), max(0, int(offset))])
-    total = _one(db, f"SELECT COUNT(*) AS n {FINDING_JOIN} WHERE {' AND '.join(where)}", args)
+    total = _one(db, f"SELECT COUNT(*) AS n {finding_join(db)} WHERE {' AND '.join(where)}", args)
     return rows, (total or {}).get("n", 0)
 
 
@@ -184,15 +211,16 @@ def facets(db):
 
 
 def top_open(db, n=3, readable=False):
-    return _rows(db, f"SELECT {finding_cols(db, readable)} {FINDING_JOIN} WHERE f.status='open' ORDER BY {SORTS['priority']} LIMIT ?", (n,))
+    return _rows(db, f"SELECT {finding_cols(db, readable)} {finding_join(db)} WHERE f.status='open' ORDER BY {SORTS['priority']} LIMIT ?", (n,))
 
 
 def finding(db, key, hist_page=1, readable=False):
-    f = _one(db, f"SELECT {finding_cols(db, readable)} {FINDING_JOIN} WHERE f.finding_key=?", (key,))
+    f = _one(db, f"SELECT {finding_cols(db, readable)} {finding_join(db)} WHERE f.finding_key=?", (key,))
     if not f:
         return None
-    obs = _one(db, "SELECT * FROM finding_observations WHERE finding_key=? AND run_id=?", (key, f["last_seen_run"])) or {}
-    tri = _one(db, "SELECT * FROM finding_triage WHERE finding_key=? AND run_id=?", (key, f["last_seen_run"]))
+    run = current_run(db, key, f["last_seen_run"])
+    obs = _one(db, "SELECT * FROM finding_observations WHERE finding_key=? AND run_id=?", (key, run)) or {}
+    tri = _one(db, "SELECT * FROM finding_triage WHERE finding_key=? AND run_id=?", (key, run))
     hist, hist_more = _page(db, "SELECT o.run_id, r.seq, r.started, r.kind, o.state, o.band, o.score, o.verdict, o.exposure "
                                 "FROM finding_observations o LEFT JOIN runs r ON r.run_id=o.run_id WHERE o.finding_key=? "
                                 "ORDER BY r.seq DESC", (key,), hist_page)
@@ -344,7 +372,7 @@ def asset(db, host, cert_page=1, tls_page=1, readable=False):
         "ports": _rows(db, "SELECT ip, port, proto, service, product, risky FROM host_ports WHERE run_id=? AND hostname=? ORDER BY port LIMIT 500", (run_id, host)),
         "endpoints": endpoints,
         "dns": _rows(db, "SELECT rtype, name, value, ttl FROM dns_records WHERE run_id=? AND hostname=? ORDER BY rtype, value LIMIT 200", (run_id, host)),
-        "findings": _rows(db, f"SELECT {finding_cols(db, readable)} {FINDING_JOIN} WHERE f.hostname=? ORDER BY {SORTS['priority']} LIMIT 200", (host,)),
+        "findings": _rows(db, f"SELECT {finding_cols(db, readable)} {finding_join(db)} WHERE f.hostname=? ORDER BY {SORTS['priority']} LIMIT 200", (host,)),
     }
 
 

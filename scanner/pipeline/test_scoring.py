@@ -128,6 +128,14 @@ TABLE = [
     ({"severity": "low", "tags": ["exposure"]}, {"exposure": "source"}, 3, 4, "possible", {"triage_source"}, {"exposure_tag", "asset_owned"}),
     ({"severity": "high", "tags": ["exposure"]}, {"verdict": "confirmed", "exposure": "nothing"}, 4, 1, "confirmed", {"severity_high"}, {"triage_nothing"}),
     ({"severity": "high", "tags": ["exposure"]}, {"exposure": "nothing"}, 4, 4, "possible", {"severity_high"}, {"exposure_tag", "asset_owned"}),
+    # asset importance, applied last: deciding when it moved the number, a signal when the bounds kept it
+    ({"severity": "high"}, {"importance": "critical"}, 5, 3, "possible", {"severity_high", "importance_critical"}, {"severity_high", "asset_owned"}),
+    ({"severity": "medium"}, {"importance": "high"}, 4, 3, "possible", {"severity_medium", "importance_high"}, {"severity_medium", "asset_owned"}),
+    ({"severity": "medium"}, {"importance": "low"}, 2, 3, "possible", {"severity_medium", "importance_low"}, {"severity_medium", "asset_owned"}),
+    ({"severity": "critical"}, {"importance": "high"}, 5, 3, "possible", {"severity_critical"}, {"severity_critical", "asset_owned"}),
+    ({"severity": "info"}, {"importance": "low"}, 1, 1, "possible", {"severity_info"}, {"info_only"}),
+    ({"severity": "medium", "tags": ["exposure"]}, {"exposure": "credential", "importance": "low"}, 3, 4, "possible",
+     {"triage_credential", "importance_low"}, {"exposure_tag", "asset_owned"}),
     # confidence
     ({"severity": "high", "source": "nuclei", "basis": "template"}, {}, 4, 3, "confirmed", {"severity_high"}, {"severity_high", "asset_owned"}),
     ({"severity": "high", "source": "nuclei", "basis": "template_version"}, {}, 4, 3, "likely", {"severity_high"}, {"severity_high", "asset_owned"}),

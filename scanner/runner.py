@@ -80,6 +80,7 @@ import approve as A   # noqa: E402  inventory approval
 import version_watch as VW   # noqa: E402  the watch rules (validate_watches) and the state folder's file names
 import feeds as FD    # noqa: E402  the EPSS and KEV feeds: checked cached copies and the derived published files
 import template_index as TI   # noqa: E402  the template set's index and the derived published/templates/index.json
+import importance as IM   # noqa: E402  asset importance: the job field's rules and the scope file
 
 SCHEMA = "momus-job-v1"
 STATUS_SCHEMA = "momus-status-v1"
@@ -104,7 +105,7 @@ LIMITS = {"domains": 200, "exclude": 1000, "owned_ranges": 256, "approved_hosts"
           "strict_sla_hosts": 5000, "lab_targets": 64}
 TOP_KEYS = {"schema", "id", "type", "created_at", "scope", "lab", "options"}
 SCOPE_KEYS = {"domains", "exclude", "owned_ranges", "approved_hosts", "ownership", "approval", "check_profile",
-              "rate_profile", "evidence", "strict_sla_hosts"}
+              "rate_profile", "evidence", "strict_sla_hosts", "asset_importance"}
 OWNERSHIP_KEYS = {"apex", "statement", "attested_by", "attested_at"}
 APPROVAL_KEYS = {"approved_at", "inventory_run", "approved_by"}
 ABANDONED_SUFFIX = ".abandoned"         # <job id>.abandoned in the jobs folder: the brain abandoned that id; never run it
@@ -437,6 +438,12 @@ def validate_job(doc, file_id, lab_env=None):
         own.append({"apex": apex, "statement": S.OWNERSHIP_STATEMENT, "attested_by": _person(e["attested_by"], f"{w}.attested_by"),
                     "attested_at": _iso(e["attested_at"], f"{w}.attested_at")})
     o["ownership"] = own
+    # asset importance (importance.py): absent means every asset is normal
+    try:
+        imp = IM.validate(sc.get("asset_importance", []), "scope.asset_importance", name_check=_name)
+    except IM.ImportanceError as e:
+        raise Invalid(str(e))
+    o["asset_importance"] = [{"host": h, "importance": imp[h]} for h in sorted(imp)]
     appr = sc.get("approval")
     if appr is not None:
         _only(appr, APPROVAL_KEYS, "scope.approval")
@@ -986,6 +993,7 @@ class Runner:
         files = {"domains.txt": lines(sc["domains"]), "exclude.txt": lines(sc["exclude"]),
                  "owned_ranges.txt": lines(sc["owned_ranges"]), "approved_hosts.txt": lines(sc["approved_hosts"]),
                  STRICT_SLA_FILE: lines(sc["strict_sla_hosts"]),
+                 IM.FILE: IM.file_text({e["host"]: e["importance"] for e in sc["asset_importance"]}),
                  "profile.json": json.dumps({"check_profile": sc["check_profile"], "rate_profile": sc["rate_profile"]}) + "\n"}
         for name, text in files.items():
             with open(os.path.join(tmp, name), "w") as fh:

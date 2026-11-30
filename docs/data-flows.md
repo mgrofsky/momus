@@ -134,6 +134,13 @@ The seeder is a third container (`compose.yaml`, service `seeder`, Compose profi
 
 What it reads and writes: it can read three things only: the scanner's list of DNS-verified domains (`verified_domains.json` in the `seed_scope` volume, mounted read-only in the seeder; the scanner writes it whenever it publishes `scope_status.json`, and it holds the domain names only), its own settings (`seed.env` and its Docker secrets), and the zone-file folder (`./seed-zones`, read-only). It does not mount the scanner's `published` folder, so it cannot read snapshots, reports, or any other scan result. It seeds only the domains on that list. Route 53, zone transfer, and PowerDNS may each add names only under the zone they were asked for; names from zone files are kept when they are under any DNS-verified domain. The scanner's list also decides which Route 53 hosted zones the seeder lists, so give the seeder's AWS role access only to the zones meant to be seeded (on the AWS example host, `SeederHostedZoneIds` does this; see `deploy/aws/README.md`). It writes only to the `seed` volume: `seed_hosts.txt` (host names, one per line, sorted; no addresses, record values, or source details) and `status.json` (time, names per source, fixed-text error codes, and the sources that failed). If a run finds nothing, an earlier `seed_hosts.txt` stays. Credentials, exception messages, and DNS answer text are never logged or written there: an unusual name or answer is dropped or becomes a fixed error code for its source, and the log holds fixed lines only, never a traceback. The scanner mounts the volume read-only and treats the file as untrusted input (`scanner/pipeline/seed_input.py`: no symlink, size and line caps, host-name lines only), then passes every name through its name gate; the run manifest records how many were read and how many passed. The brain does not mount the volume. The seeder does not read cloud resource inventories (load balancers, distributions, accelerators): that would need broad read permissions.
 
+## Asset importance
+
+The asset importance settings stay on the machine. They go from the brain's database into each job file, from there
+into the scanner's scope folder, and back as the `asset_importance` table of the snapshot and an `importance` column of
+the report's spreadsheets. The analyst's tools do not return them; the scores a tool returns count them, as every score
+does.
+
 ## Never sent
 
 - Scan results, evidence, or the scan database, except what the analyst sends to the model provider you configure (above): they stay in the scanner's volumes, the `published` folder, and the brain. Vulnerability lookups send product versions and CVE ids only (above), never a host name; the version is the one value taken from a target.

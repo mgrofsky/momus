@@ -122,12 +122,12 @@
   "file": "brain/app/pages.py",
   "line": "return RedirectResponse(url, status_code=303)",
   "sources": [
+   "brain/app/pages.py: def asset_importance(host: str = HOST, importance: str = Form(\"\"), c: Ctx = Depends(get_ctx)):",
    "brain/app/pages.py: def finding_mark(key: str = KEY, kind: str = Form(\"\"), reason: str = Form(\"\"), evidence_fp: str = Form(\"\"),",
    "brain/app/pages.py: def finding_unmark(key: str = KEY, c: Ctx = Depends(get_ctx)):",
-   "brain/app/pages.py: def login_post(request: Request, username: str = Form(\"\"), password: str = Form(\"\"), next: str = Form(\"/\"),",
-   "brain/app/pages.py: def version_watch_save(request: Request, watch_id: str = Form(\"\"), name: str = Form(\"\"), product: str = Form(\"\"),"
+   "brain/app/pages.py: def login_post(request: Request, username: str = Form(\"\"), password: str = Form(\"\"), next: str = Form(\"/\"),"
   ],
-  "reason": "every target is a local path: login's next must match NEXT_RE (one leading slash, no //, no backslash), the others are fixed prefixes with ids checked by their route patterns"
+  "reason": "every target is a local path: login's next must match NEXT_RE (one leading slash, no //, no backslash), the others are fixed prefixes with ids checked by their route patterns (the asset importance form's host by HOST, ^[a-z0-9_.-]{1,253}$, so /assets/<host> has no slash or scheme)"
  },
  {
   "rule": "py/path-injection",

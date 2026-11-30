@@ -8,8 +8,10 @@ marked. Every candidate's confidence is "possible", with the one deciding reason
 
 Likelihood and impact (label) follow scanner/pipeline/scoring.py for a finding that has only CVE data: known
 exploited is likelihood 5; otherwise the EPSS bands (0.4 and above 4, 0.1 and above 3, else 2; no EPSS record counts
-as 0); impact from the CVSS score bands, else from the severity NVD gives. brain/tests/test_candidates.py runs both
-on the same inputs.
+as 0); impact from the CVSS score bands, else from the severity NVD gives, then moved by the host's asset importance
+(app/importance.py, the scanner's table). brain/tests/test_candidates.py and brain/tests/test_importance.py run both on
+the same inputs. The importance is applied when a page or the API reads the candidates, so a change counts at once: on
+an asset page the host's own, on the estate page the highest among the CVE's hosts.
 
 Known exploited: when the scanner's published KEV list is loaded (app/feeds.py) it decides, both ways, and the page
 shows the list's catalog version; only when no list is loaded does the NVD record's own known-exploited date count.
@@ -17,7 +19,7 @@ EPSS comes only from the published feed."""
 import datetime as dt
 import threading
 
-from . import db as dbm, feeds as feedsm, published, reasons, snapshot
+from . import db as dbm, feeds as feedsm, importance as importancem, published, reasons, snapshot
 from .nvd import parse, products, store
 
 # Caps on one computation.
@@ -50,9 +52,10 @@ def _num(v, lo, hi):
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi else None
 
 
-def label(cvss, severity, epss, known_exploited):
+def label(cvss, severity, epss, known_exploited, importance=importancem.DEFAULT):
     """{"likelihood", "impact", "confidence", "reasons"} for one candidate. cvss: the NVD base score or None; severity:
-    NVD's severity word or None; epss: the EPSS probability or None (no record); known_exploited: bool."""
+    NVD's severity word or None; epss: the EPSS probability or None (no record); known_exploited: bool; importance: the
+    host's asset importance, which moves impact last (as the scanner's scoring does)."""
     cvss, epss = _num(cvss, 0.0, 10.0), _num(epss, 0.0, 1.0)
     sev = severity.lower() if isinstance(severity, str) else "unknown"
     sev_code = SEVERITY_CODE.get(sev, "severity_info")
@@ -63,6 +66,11 @@ def label(cvss, severity, epss, known_exploited):
     else:
         impact = SEV_IMPACT.get(sev, 1)
         ir = [_r(sev_code, "impact", True)]
+    code = importancem.TABLE[importance][1] if importance in importancem.TABLE else None
+    if code:
+        moved = importancem.adjust(impact, importance)
+        ir.append(_r(code, "impact", moved != impact))
+        impact = moved
 
     def epss_reason(sets):
         if epss is None:
@@ -229,10 +237,20 @@ def _page(rows, page):
     return rows[(page - 1) * PAGE: page * PAGE], page, len(rows) > page * PAGE
 
 
+def with_importance(row, importance):
+    """A candidate row labelled again with an asset importance (the row as compute() made it, at normal)."""
+    out = dict(row, importance=importance)
+    if importance != importancem.DEFAULT:
+        out.update(words(label(row["score"], row["severity"], row["epss"], row["known_exploited"], importance)))
+    return out
+
+
 def for_host(c, host, recent=False, kev=False, page=1):
-    """The asset page's candidates for one host: {"rows", "count", "page", "more", "filters", "feeds", "truncated"}."""
+    """The asset page's candidates for one host: {"rows", "count", "page", "more", "filters", "feeds", "truncated"}.
+    Impact counts the host's asset importance."""
     got = current(c.settings, c.db)
-    mine = [{k: v for k, v in r.items() if k != "hosts"} for r in got["rows"] if host in r["hosts"]]
+    imp = importancem.get(c.db, host)
+    mine = [with_importance({k: v for k, v in r.items() if k != "hosts"}, imp) for r in got["rows"] if host in r["hosts"]]
     sel = keep(mine, recent, kev)
     rows, page, more = _page(sel, page)
     from . import checks
@@ -258,8 +276,12 @@ def estate(c, recent=False, kev=False, product=None, new=False, page=1):
                               "range": r["range"], "range_unclear": r["range_unclear"], "hosts": len(r["hosts"])})
         e["host_set"].update(r["hosts"])
     rows = []
+    settings_ = importancem.all_settings(c.db)
     for e in by.values():
         hosts = sorted(e.pop("host_set"))
+        # impact counts the highest asset importance among the CVE's hosts
+        top = max((settings_.get(h, importancem.DEFAULT) for h in hosts), key=importancem.rank, default=importancem.DEFAULT)
+        e.update(with_importance(e, top))
         e["host_count"], e["hosts"], e["hosts_more"] = len(hosts), hosts[:HOSTS_SHOWN], max(0, len(hosts) - HOSTS_SHOWN)
         e["all_hosts"] = hosts
         # a name the scanner wrote is linked only when it has the host-name form; any other name is plain text

@@ -52,6 +52,29 @@ When triage reads what a finding exposes, the result raises the numbers as floor
 
 A floor that changed a number is the reason that decided it; the earlier reasons are then shown as signals. A floor that changed nothing is shown as a signal.
 
+## Asset importance
+
+An admin sets each host's importance on its asset page or through the HTTP API: low, normal, high, or critical. Normal is the default. The importance moves impact after every rule above and every floor, so those still decide the starting number:
+
+| Importance | Impact |
+|---|---|
+| low | impact minus 1, never below 1 |
+| normal | unchanged |
+| high | impact plus 1, never above 5 |
+| critical | impact plus 2, never above 5 |
+
+The score, the band, and the fix-by days then follow from the new impact by the usual rules. Likelihood and confidence never change with importance. Because importance comes after the floors, it can take a floored number down: a readable credential on a strict-SLA host is floored at impact 5, and on a low host it scores impact 4, with the reason "asset importance: low" shown beside the floor's.
+
+Two worked examples. A finding of high severity with an exposure tag on a host you own has impact 4 and likelihood 4: score 16, High. On a critical host its impact is 5 (4 plus 2, held at 5): score 20, Critical. A finding of medium severity with an exposure tag has impact 3 and likelihood 4: score 12, High. On a low host its impact is 2: score 8, Medium.
+
+A host that is not normal adds one impact reason to each of its findings, "asset importance: low", "high", or "critical" (codes `importance_low`, `importance_high`, `importance_critical`). It decides the number when it changed it, and is a signal when the bounds of 1 and 5 kept the number where it was. The reasons that set the starting number stay as they were.
+
+**When it takes effect.** Findings follow the setting at the next scan: when a full run, a recheck, or a targeted check is ingested, every open finding of the host is scored with the importance in effect, so a host's open findings never mix two importances. A finding the run observed is scored as it is stored. An open finding the run did not observe (a host a recheck or a targeted check did not re-test, or a phase that did not run) whose importance changed gets a row in that run, copied from the row that held its numbers and scored again from its impact before importance, and the snapshot's `finding_scored` table names that run; the findings list, the band counts, the finding page, the asset page, the HTTP API, the report, and the spreadsheets all read that row. The pointer moves to each later run that carries the finding, and is removed when the finding is observed again or marked fixed. A fixed finding shows the numbers of its last observation. No earlier run's row is changed. With every host normal no pointer is written, and every finding reads from its last observation as before. Each observation stores the importance it was scored with and its impact before importance (`importance` and `base_impact` in `finding_observations`), so a later change starts from the same number. Candidate CVEs follow the setting at once (below). The asset page shows the setting and, when it differs, the importance its open findings were scored with.
+
+A setting never removes or hides a finding. Only the number moves, and the reason says why.
+
+**Where it is kept.** The brain stores the settings that are not normal (at most 1,000 hosts) and sends them in every job's scope ([job format](reference/job-format.md#scopeasset_importance)). The scanner writes them to `scope/asset_importance.txt`, reads them back as untrusted input at ingest, and records the settings in effect at each run's ingest in the snapshot's `asset_importance` table. The report shows them in the asset inventory and in an `importance` column of the `inventory` and `fixlist` spreadsheets, and the finding details name a non-normal importance beside impact and likelihood.
+
 ## Confidence
 
 | Confidence | What it proves |
@@ -73,9 +96,11 @@ A candidate CVE is a CVE whose NVD record lists a range that includes a product 
 **The label rule.** A candidate's likelihood and impact follow the same rules scoring uses for a finding that has only CVE data:
 
 - likelihood: known exploited is 5; otherwise from the CVE's EPSS score, 0.4 and above is 4, 0.1 and above is 3, otherwise 2 (no EPSS record counts as 0);
-- impact: from the CVSS score NVD gives, 9.0 and above is 5, 7.0 and above is 4, 4.0 and above is 3, above 0 is 2; with no score, from NVD's severity word (critical 5, high 4, medium 3, low 2, otherwise 1).
+- impact: from the CVSS score NVD gives, 9.0 and above is 5, 7.0 and above is 4, 4.0 and above is 3, above 0 is 2; with no score, from NVD's severity word (critical 5, high 4, medium 3, low 2, otherwise 1); then moved by the host's [asset importance](#asset-importance) with the same table.
 
-The reasons use the codes in the table below (`kev`, the `epss_` codes, `cvss`, the `severity_` codes). `brain/tests/test_candidates.py::test_the_label_rule_equals_the_scanners_scoring_for_cve_only_inputs` runs the brain's rule and the scanner's scoring on the same CVE-only inputs and compares the numbers and the reasons.
+The brain applies the importance when a page or the API reads the candidates, from its own setting, so a change counts at once. On an asset page a candidate counts that host's importance; on the Candidate CVEs page a row counts the highest importance among the hosts it affects, and the API's row says which (`importance`). A candidate is never above possible, whatever the importance.
+
+The reasons use the codes in the table below (`kev`, the `epss_` codes, `cvss`, the `severity_` codes, the `importance_` codes). `brain/tests/test_candidates.py::test_the_label_rule_equals_the_scanners_scoring_for_cve_only_inputs` runs the brain's rule and the scanner's scoring on the same CVE-only inputs and compares the numbers and the reasons; `brain/tests/test_importance.py::test_the_label_rule_equals_the_scanners_scoring_for_every_importance` does the same for each of the four importances.
 
 **Known exploited and EPSS.** The scanner publishes the EPSS scores and CISA's known exploited list it downloads ([published folder layout](reference/published-layout.md#feeds)), and the brain loads them. When the list is loaded it decides whether a candidate is known exploited, either way, and the pages show the list's catalog version (a listed CVE whose date the list does not give in a valid form is known exploited, shown with no date); only when no list is loaded does the known-exploited date in the CVE's NVD record count. EPSS comes only from the published scores. Both are as fresh as the last scan job that downloaded them.
 
@@ -172,6 +197,9 @@ Each reason is a record with a code, the part it explains (likelihood, impact, o
 | `triage_source` | impact | Triage found readable source code. |
 | `triage_nothing` | likelihood | Triage found nothing readable behind it. |
 | `strict_sla_host` | impact | The host is on the strict-SLA list, which raises the floor for exposed credentials and data. |
+| `importance_low` | impact | An admin set this host's importance to low, which lowers impact by 1 (never below 1). |
+| `importance_high` | impact | An admin set this host's importance to high, which raises impact by 1 (never above 5). |
+| `importance_critical` | impact | An admin set this host's importance to critical, which raises impact by 2 (never above 5). |
 | `check_matched` | confidence | A nuclei template's matchers observed it in the host's answer. |
 | `port_answered` | confidence | The port answered the scanner. |
 | `tls_observed` | confidence | The TLS scan observed it in the handshake or certificate. |
@@ -191,3 +219,5 @@ Ingest writes two columns of `finding_observations`: `confidence` (one of the th
 The brain treats both as untrusted input. It keeps a confidence only when it is one of the three words. It keeps a reason list only when it is at most 4 KiB of strict JSON (no `NaN`, no `Infinity`, no repeated key) holding at most 16 records, each with a code from the brain's own copy of the vocabulary, a part that code may explain, a true or false value, and an optional finite number in the range its code allows (0 to 1 for EPSS, 0 to 10 for CVSS). Anything else drops the whole list, and the page shows the numbers and labels alone. A snapshot without the two columns still loads.
 
 The tests that show it: `scanner/pipeline/test_scoring.py::TestNumbersUnchanged::test_the_whole_input_table_gives_the_same_numbers`, `scanner/pipeline/test_scoring.py::TestReasonsAndConfidence::test_the_scoring_table`, `scanner/pipeline/test_scoring.py::TestReasonsAndConfidence::test_every_reason_is_well_formed_and_every_code_is_reachable`, `scanner/pipeline/test_ingest_reasons.py::TestBasis::test_nuclei_basis_from_tags_and_the_template_file`, `brain/tests/test_reasons.py::test_any_malformed_list_is_dropped_whole`, `brain/tests/test_scanner_contract.py::test_reason_vocabulary_matches_the_scanner`, `brain/tests/test_finding_reasons_pages.py::test_a_snapshot_without_the_columns_still_lists_and_shows_findings`.
+
+The tests that show asset importance: `scanner/pipeline/test_importance.py::TestTable::test_every_importance_and_every_impact`, `scanner/pipeline/test_importance.py::TestScoring::test_normal_changes_nothing_over_the_whole_grid`, `scanner/pipeline/test_importance.py::TestScoring::test_importance_moves_impact_only_after_every_floor`, `scanner/pipeline/test_importance.py::TestScoring::test_worked_examples`, `scanner/pipeline/test_importance.py::TestJobField::test_refused`, `scanner/pipeline/test_importance.py::TestReadFile::test_anything_else_is_refused`, `scanner/pipeline/test_importance.py::TestIngest::test_carried_findings_follow_the_setting_and_fixed_ones_keep_their_numbers`, `scanner/pipeline/test_importance.py::TestIngest::test_without_settings_every_number_is_unchanged`, `brain/tests/test_importance.py::test_the_brain_and_scanner_tables_are_the_same_table`, `brain/tests/test_importance.py::test_a_setting_is_stored_exactly_when_the_scanner_would_accept_it`, `brain/tests/test_importance.py::test_candidates_follow_the_setting_at_once`.

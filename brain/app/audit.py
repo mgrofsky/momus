@@ -10,6 +10,8 @@ ACTIONS = (
     "host-approve", "host-unapprove", "inventory-approve", "inventory-withdraw", "profile-change",
     "schedule-change", "job-queue", "job-refused", "job-abandon", "mark-add", "mark-withdraw", "note-add",
     "watch-add", "watch-edit", "watch-remove",
+    # asset importance (app/importance.py), with the old and new value
+    "importance-change",
     # the analyst: consent and run requests by a signed-in person (or the scheduler); proposals stored by the
     # analyst itself under the fixed actor "analyst"; decisions by a signed-in person
     "analyst-consent", "analyst-run", "analyst-proposal", "proposal-accept", "proposal-reject",

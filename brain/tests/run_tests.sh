@@ -9,7 +9,7 @@ docker build -q -f brain/Dockerfile --target test -t momus-brain-test . >/dev/nu
 # nothing); the SDKs' standard credential variables are set to obvious dummies; the AWS config and credential files
 # point at nothing and the instance metadata service is off. No variable from the host's environment is passed in.
 # conftest.py adds a guard that fails any test that opens an outbound socket.
-exec docker run --rm --network none --read-only --tmpfs /tmp:size=512m,mode=1777 -e TMPDIR=/tmp -e MOMUS_REPO=/src \
+exec docker run --rm --network none --read-only --tmpfs /tmp:size=640m,mode=1777 -e TMPDIR=/tmp -e MOMUS_REPO=/src \
   -e MOMUS_TEST_CONTAINER=1 -e HOME=/nonexistent -e AWS_CONFIG_FILE=/nonexistent/aws-config \
   -e AWS_SHARED_CREDENTIALS_FILE=/nonexistent/aws-credentials -e AWS_EC2_METADATA_DISABLED=true \
   -e ANTHROPIC_API_KEY=dummy-not-a-key -e OPENAI_API_KEY=dummy-not-a-key -e GEMINI_API_KEY=dummy-not-a-key \
