@@ -128,40 +128,46 @@ def host_pairs(pairs):
 
 
 def component_hosts(settings):
-    """{(VERSION, product, version): {host names}} from the newest verified snapshot: for each host, the components of
-    its newest run whose name is exactly a mapped component name and whose version passes the strict form as stored
-    (and is not skipped), within the per-host limits (host_pairs). {} when there is no verified snapshot or it cannot
-    be read in time."""
+    """{(VERSION, product, version): {host names}} from the newest verified snapshot (component_hosts_in). {} when
+    there is no verified snapshot or it cannot be read in time."""
     st = snapshot.current(settings.published_dir, settings.snapshot_cache, settings.snapshot_max_mb * snapshot.MIB)
     if not st.ok:
         return {}
-    per_host = {}
     try:
         c = snapshot.connect(st, settings.snapshot_query_seconds)
     except (sqlite3.Error, OSError):
         return {}
     try:
-        newest = {}
-        for r in c.execute("SELECT a.hostname AS h, a.run_id AS run, r.seq AS seq FROM asset_observations a "
-                           "JOIN runs r ON r.run_id=a.run_id LIMIT ?", (MAX_SNAPSHOT_ROWS,)):
-            seq = r["seq"] if isinstance(r["seq"], int) and not isinstance(r["seq"], bool) else -1
-            if isinstance(r["h"], str) and isinstance(r["run"], str) and (r["h"] not in newest or seq > newest[r["h"]][0]):
-                newest[r["h"]] = (seq, r["run"])
-        names = sorted(products.BY_COMPONENT)
-        marks = ",".join("?" * len(names))
-        for r in c.execute(f"SELECT run_id, hostname, name, version FROM asset_components WHERE name IN ({marks}) LIMIT ?",  # nosec B608 -- marks is only "?" placeholders; every value is a bound parameter
-                           (*names, MAX_SNAPSHOT_ROWS)):
-            h, name, version = r["hostname"], r["name"], r["version"]
-            pid = products.product_of(name)                 # exact equality on a str, checked again here
-            if pid is None or not isinstance(h, str) or newest.get(h, (None, None))[1] != r["run_id"]:
-                continue
-            if not parse.valid_version(version) or skipped_version(pid, version):
-                continue
-            per_host.setdefault(h, set()).add((pid, version))
+        return component_hosts_in(c)
     except (snapshot.Timeout, sqlite3.Error):
         return {}
     finally:
         c.close()
+
+
+def component_hosts_in(c):
+    """{(VERSION, product, version): {host names}} from one open snapshot connection: for each host, the components of
+    its newest run whose name is exactly a mapped component name and whose version passes the strict form as stored
+    (and is not skipped), within the per-host limits (host_pairs). At most MAX_SNAPSHOT_ROWS rows of each table are
+    read. A query past the connection's deadline raises snapshot.Timeout (or sqlite3.Error)."""
+    per_host = {}
+    newest = {}
+    for r in c.execute("SELECT a.hostname AS h, a.run_id AS run, r.seq AS seq FROM asset_observations a "
+                       "JOIN runs r ON r.run_id=a.run_id LIMIT ?", (MAX_SNAPSHOT_ROWS,)):
+        seq = r["seq"] if isinstance(r["seq"], int) and not isinstance(r["seq"], bool) else -1
+        if isinstance(r["h"], str) and isinstance(r["run"], str) and (r["h"] not in newest or seq > newest[r["h"]][0]):
+            newest[r["h"]] = (seq, r["run"])
+    names = sorted(products.BY_COMPONENT)
+    marks = ",".join("?" * len(names))
+    for r in c.execute(f"SELECT run_id, hostname, name, version FROM asset_components WHERE name IN ({marks}) LIMIT ?",  # nosec B608 -- marks is only "?" placeholders; every value is a bound parameter
+                       (*names, MAX_SNAPSHOT_ROWS)):
+        h, name, version = r["hostname"], r["name"], r["version"]
+        pid = products.product_of(name)                 # exact equality on a str, checked again here
+        if pid is None or not isinstance(h, str) or newest.get(h, (None, None))[1] != r["run_id"]:
+            continue
+        if not parse.valid_version(version) or skipped_version(pid, version):
+            continue
+        per_host.setdefault(h, set()).add((pid, version))
     out = {}
     for h, pairs in per_host.items():
         for pid, version in host_pairs(pairs)[0]:
@@ -174,9 +180,10 @@ class Wanted(dict):
     watch = frozenset()
 
 
-def wanted_hosts(settings, db):
+def wanted_hosts(settings, db, components=None):
     """{(kind, product, ref): number of hosts} for the current watches, their newest published results, and the newest
-    snapshot's components. A version seen by both sources is one entry; its hosts are counted once."""
+    snapshot's components (or `components`, component_hosts_in() of a given snapshot). A version seen by both sources
+    is one entry; its hosts are counted once."""
     hosts, watch = {}, set()
     for w in watchesm.all_watches(db):
         for c in w["cves"]:
@@ -187,7 +194,7 @@ def wanted_hosts(settings, db):
             for k, hs in result_version_hosts(res).items():
                 hosts.setdefault(k, set()).update(hs)
                 watch.add(k)
-    for k, hs in component_hosts(settings).items():
+    for k, hs in (component_hosts(settings) if components is None else components).items():
         hosts.setdefault(k, set()).update(hs)
     out = Wanted({k: len(v) for k, v in hosts.items()})
     out.watch = frozenset(watch)

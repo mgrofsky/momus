@@ -22,10 +22,19 @@ def basis(settings):
     return b
 
 
+# What the stack tools (candidate_cves, stack_summary) add to every statement.
+STACK_PART = (", candidate CVE ids per host (with likelihood, impact and their reason codes, the host's asset importance, "
+              "CVSS, EPSS, whether each is known exploited, whether the pinned template set has a check for it, the outcome "
+              "of targeted checks, whether the person who started the run has seen each candidate, and dates: published, "
+              "added to the known exploited list, the EPSS score date, the targeted check, end of life), a summary of the "
+              "detected stack (product names and versions, component categories, host counts, lookup states, candidate CVE "
+              "counts, and end-of-life flags; no text from NVD)")
+
+
 def statement(settings):
     s = settings
     sent = ("identifiers (finding keys, host names, run ids, watch ids), severities, scores, versions, counts and fixed "
-            "vocabulary values (states, verdicts, classes), and the IP addresses of your hosts (sent in every mode, "
+            f"vocabulary values (states, verdicts, classes){STACK_PART}, and the IP addresses of your hosts (sent in every mode, "
             "metadata-only included)")
     if s.analyst_metadata_only:
         text_part = ("Metadata-only mode is on: text taken from scanned sites (titles, descriptions, evidence, banners, DNS values), "

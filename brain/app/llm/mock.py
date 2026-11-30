@@ -5,7 +5,8 @@
                               (raised), or a callable(system, user) returning one of those. When the script runs out,
                               the default agent below answers.
   MockProvider()              the default agent: a deterministic stand-in for a model, used by the lab end-to-end
-                              test. Step 1 searches open findings; then it reads each finding it saw (get_finding, at
+                              test. Step 1 searches open findings; step 2 reads the stack summary; step 3 reads the
+                              candidate CVEs of the first host it saw; then it reads each finding it saw (get_finding, at
                               most five, so stored evidence reaches the prompts the end-to-end test checks for canary
                               secrets); then it gives a final answer built from the finding keys it saw: the first three as the top items, one remediation group, and one
                               proposal (a false positive on the last finding it saw) so the proposal queue has
@@ -23,6 +24,7 @@ from .base import LLMError, Provider
 MAX_RECORD_BYTES = 16 * 1024 * 1024     # the record file stops growing here (the lab brain's /tmp is a 64 MiB tmpfs)
 KEY_RE = re.compile(r'"finding_key":"([0-9a-f]{8,64})"')
 RUN_RE = re.compile(r"latest scored run is ([a-z0-9][a-z0-9-]{0,62}[a-z0-9])")
+HOST_RE = re.compile(r'"hostname":"([a-z0-9][a-z0-9._-]{0,252})"')
 _lock = threading.Lock()
 
 
@@ -57,6 +59,12 @@ def default_agent(system, user):
     kind = kind_of(user)
     if "[step" not in user.split("TRANSCRIPT", 1)[-1]:
         return tool_answer(kind, "search_findings", {"state": "open", "limit": 10})
+    tx = user.split("TRANSCRIPT", 1)[-1]
+    if "you called stack_summary" not in tx:
+        return tool_answer(kind, "stack_summary", {})
+    hosts = HOST_RE.findall(tx)
+    if hosts and "you called candidate_cves" not in tx:
+        return tool_answer(kind, "candidate_cves", {"hostname": hosts[0]})
     keys = seen_keys(user)
     read = set(re.findall(r'you called get_finding with \{"finding_key":"([0-9a-f]{8,64})"\}', user))
     for k in keys[:5]:

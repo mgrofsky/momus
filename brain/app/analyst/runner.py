@@ -143,8 +143,11 @@ class _Run:
         self.s, self.id, self.kind, self.p, self.state, self.question, self.store = settings, run_id, kind, provider, state, question, store
         self.db = dbm.connect(settings.db_path)
         self.ro = toolsm.app_db_readonly(settings.db_path)
+        # a review state belongs to the person who asked for the run; a run the scheduler started has none
+        who = self.db.execute("SELECT requested_by, trigger FROM agent_runs WHERE id=?", (run_id,)).fetchone()
         self.ctx = toolsm.Ctx(state, self.ro, settings.published_dir, settings.analyst_metadata_only,
-                              query_seconds=max(5.0, settings.snapshot_query_seconds))
+                              query_seconds=max(5.0, settings.snapshot_query_seconds), settings=settings,
+                              requester=who[0] if who and who[1] == "request" else None)
         self.tin = self.tout = 0
         self.tools_called, self.transcript = [], []
         self.instruction_seen = False

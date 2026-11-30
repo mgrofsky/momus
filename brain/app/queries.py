@@ -407,6 +407,15 @@ def components(db, host=None, limit=200):
     return run_id, _rows(db, sql, args)
 
 
+def stack_components(db, limit=200000):
+    """Every host's components from that host's newest run (the run the asset page shows), by host, name and version."""
+    return _rows(db, "SELECT c.hostname AS hostname, c.category AS category, c.name AS name, c.version AS version, c.eol AS eol, "
+                     "c.eol_date AS eol_date FROM asset_components c JOIN (SELECT hostname, run_id FROM (SELECT a.hostname AS hostname, "
+                     "a.run_id AS run_id, ROW_NUMBER() OVER (PARTITION BY a.hostname ORDER BY r.seq DESC) AS n FROM asset_observations a "
+                     "JOIN runs r ON r.run_id=a.run_id) WHERE n=1) h ON h.hostname=c.hostname AND h.run_id=c.run_id "
+                     "ORDER BY c.hostname, c.name, c.version LIMIT ?", (int(limit),))
+
+
 def expiring_certificates(db, days=30, limit=200):
     """Certificates of the latest run that has them, expiring within `days` (or already expired), soonest first."""
     run_id = _latest_run_with(db, "certificates")

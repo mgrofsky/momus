@@ -181,12 +181,15 @@ _lock = threading.Lock()
 _cached = {"key": None, "value": None}
 
 
-def cache_key(settings, db):
-    st = snapshot.current(settings.published_dir, settings.snapshot_cache, settings.snapshot_max_mb * snapshot.MIB)
+def _db_key(db):
     gen = db.execute("SELECT n FROM nvd_generation WHERE id=1").fetchone()
     loaded = db.execute("SELECT loaded_at, epss_sha, kev_sha FROM feed_state WHERE id=1").fetchone()
-    return (settings.db_path, settings.published_dir, st.info.get("sha256") if st.ok else None, gen[0] if gen else None,
-            tuple(loaded) if loaded else None)
+    return gen[0] if gen else None, tuple(loaded) if loaded else None
+
+
+def cache_key(settings, db):
+    st = snapshot.current(settings.published_dir, settings.snapshot_cache, settings.snapshot_max_mb * snapshot.MIB)
+    return (settings.db_path, settings.published_dir, st.info.get("sha256") if st.ok else None, *_db_key(db))
 
 
 def current(settings, db):
@@ -204,9 +207,40 @@ def current(settings, db):
 
 
 def forget():
-    """Drop the kept result (tests)."""
+    """Drop the kept results (tests)."""
     with _lock:
         _cached.update(key=None, value=None)
+    with _pinned_lock:
+        _pinned.update(key=None, value=None)
+
+
+# ---------------------------------------------------------------- the candidates of one given snapshot (the analyst)
+# An analyst run reads the snapshot it pinned at its start. pinned() computes the candidates from that snapshot's
+# component rows, read through the run's own open connection: it never resolves the current snapshot, so it never
+# verifies, copies, or prunes a snapshot file. One result is kept, under a key holding that snapshot's SHA-256 with
+# the NVD generation and the loaded feeds. The work is compute()'s, with its caps (500 product versions, 2,000 CVEs
+# per version, 20,000 candidates), plus one read of at most 200,000 rows of each snapshot table
+# (store.component_hosts_in), under the connection's query deadline.
+_pinned_lock = threading.Lock()
+_pinned = {"key": None, "value": None}
+
+
+def pinned(settings, db, state, c):
+    """{"rows", "truncated", "feeds", "components"} for the snapshot `state` read through its open connection c.
+    "components" is store.component_hosts_in(c): {(kind, product, version): hosts} after the per-host limits. A query
+    past c's deadline raises snapshot.Timeout."""
+    key = (settings.db_path, state.info.get("sha256"), *_db_key(db))
+    with _pinned_lock:
+        if _pinned["key"] == key:
+            return _pinned["value"]
+        comps = store.component_hosts_in(c)
+        if db.execute("SELECT 1 FROM nvd_lookups WHERE answered_at IS NOT NULL LIMIT 1").fetchone():
+            value = compute(settings, db, comps)
+        else:
+            value = {"rows": [], "truncated": False, "feeds": feedsm.state(db)}
+        value["components"] = comps
+        _pinned.update(key=key, value=value)
+        return value
 
 
 def pct(v):
@@ -245,12 +279,19 @@ def with_importance(row, importance):
     return out
 
 
+def host_rows(settings, db, host, got=None):
+    """(the candidates of one host in the candidate order, labelled with its asset importance; the computed result).
+    got: a computed result (pinned() for an analyst run); by default the current snapshot's (current()). The asset page
+    and the analyst's candidate_cves tool both read them here."""
+    got = current(settings, db) if got is None else got
+    imp = importancem.get(db, host)
+    return [with_importance({k: v for k, v in r.items() if k != "hosts"}, imp) for r in got["rows"] if host in r["hosts"]], got
+
+
 def for_host(c, host, recent=False, kev=False, page=1):
     """The asset page's candidates for one host: {"rows", "count", "page", "more", "filters", "feeds", "truncated"}.
     Impact counts the host's asset importance."""
-    got = current(c.settings, c.db)
-    imp = importancem.get(c.db, host)
-    mine = [with_importance({k: v for k, v in r.items() if k != "hosts"}, imp) for r in got["rows"] if host in r["hosts"]]
+    mine, got = host_rows(c.settings, c.db, host)
     sel = keep(mine, recent, kev)
     rows, page, more = _page(sel, page)
     from . import checks

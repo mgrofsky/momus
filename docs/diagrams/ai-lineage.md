@@ -15,7 +15,7 @@ The diagram reads left to right, from where data starts to where it ends up:
    - Ingest minimizes the evidence and redacts secrets before anything reaches the scan database.
    - The scanner publishes a snapshot copy, and `latest.json` names its SHA-256.
    - The brain copies that file, checks its hash and schema, and opens it read-only. Version-watch results go through the brain's own bounded reader.
-   - The 13 fixed, read-only tools return two parts. The data part holds strict identifiers, numbers, and words from fixed lists. The untrusted part, labeled as such, holds the redacted and capped text that came from scanned sites.
+   - The 15 fixed, read-only tools return two parts. The data part holds strict identifiers, numbers, and words from fixed lists. The untrusted part, labeled as such, holds the redacted and capped text that came from scanned sites.
    - Accepted notes are read newest first, up to `MOMUS_ANALYST_MEMORY_CHARS` characters.
    - Metadata-only mode, when on, leaves out the notes and every untrusted part.
    - Outbound redaction runs on each free-text segment on its own: the question, each note, each untrusted part, and each corrective note.
@@ -98,6 +98,7 @@ All of this is in the app database, written by the code named:
 - The optional egress proxy `MOMUS_ANALYST_PROXY`, the AWS credential endpoints Bedrock's default credential chain may contact when no key is set, and Google's token endpoint `oauth2.googleapis.com`, which Vertex AI's model client asks for an access token with a request signed with the key file.
 - The provider check tool `brain/tools/smoke_provider.py`, and Check connection on the Settings page: one minimal request, no scan data (for Vertex AI, after the token request).
 - The `existing_marks` tool's reads of manual marks. A mark accepted from a proposal is not returned to later runs.
+- The app database records the `candidate_cves` and `stack_summary` tools read: the vulnerability lookups' stored answers, the loaded EPSS and known exploited lists, the template index, and the recorded targeted check outcomes. They reach the model as CVE ids, numbers, versions, and fixed words, never as text from NVD.
 
 ## Editing and re-exporting
 
