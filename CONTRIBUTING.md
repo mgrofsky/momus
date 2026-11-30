@@ -29,6 +29,7 @@ Run the suites one at a time. The three end-to-end scripts and the lab demo shar
 | Suite | Command | What it covers |
 |---|---|---|
 | Scanner unit tests | `cd scanner/pipeline && python3 -B -m unittest` | The pipeline, the job runner, scope controls, redaction, scoring, retention, version watch. Standard library only, no network. |
+| Template installer and bump script | `bash scanner/tests/test_install_templates.sh`, `bash scanner/tests/test_bump_templates.sh` | The pinned template installer, and `scanner/bump-templates.sh` with local fixture archives: every refusal changes no file, and a good archive rewrites the pin in `scanner/Dockerfile` and `THIRD-PARTY-TOOLS.md`. No network. |
 | Scanner shim test | `scanner/tests/run_shim_tests.sh` | `scanner/recon.sh` inside the scanner image with no network, every scan tool replaced by a stand-in that records how it was called. Build `momus-scanner` first. |
 | Brain tests | `brain/tests/run_tests.sh` | The web application, sign-in, jobs, the analyst with test providers. Runs in the brain's test image with no network, the repository mounted read-only. |
 | Seeder unit tests | `seeder/tests/run_tests.sh` | The seeder's sources and limits. Runs in the seeder image with no network. |

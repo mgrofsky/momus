@@ -44,7 +44,7 @@ SKIP_TEXT = {
 }
 
 TOOL_NAMES = {"crtsh": "crt.sh", "hold-back": "hold-back check", "classify": "classifier", "enrich": "enrichment",
-              "seed": "seed list"}
+              "seed": "seed list", "nuclei-stack": "nuclei, stack pass"}
 
 LIVE_STATES = ("written", "queued", "running")      # the job is not final: the view refreshes itself
 

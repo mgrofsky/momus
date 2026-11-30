@@ -122,7 +122,7 @@ elif tool == "httpx-toolkit":
         if h in canned.get("http", []):
             ip = (dns.get(h, {}).get("a") or [""])[0]
             out.append(json.dumps({"input": h, "host": h, "host_ip": ip, "url": f"https://{h}", "status_code": 200,
-                                   "title": "canned", "webserver": "canned"}))
+                                   "title": "canned", "webserver": canned.get("server", {}).get(h, "canned")}))
     write(opt("-o"), "".join(l + "\n" for l in out))
 elif tool == "whatweb":
     write(opt("--log-json"), "[]\n")

@@ -20,6 +20,10 @@ One process on port 80; the Host header picks the site (both names point at this
             /               the same product versions in its headers, and a page without that marker
 
   python3 -I -B server.py [--canaries FILE] [--port 80] [--access-log]
+
+With --access-log, one line per request: "access", the time (UTC, HH:MM:SS), the time in milliseconds since the epoch,
+the client address, the site, the method, the path, and the status. The end-to-end tests read the milliseconds to
+count the requests a scan step sent between two moments the scanner records.
 """
 import argparse
 import html
@@ -28,7 +32,7 @@ import os
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-SERVER = "Tidewater-httpd/1.4.2"   # an invented product and version
+SERVER = "Tidewater-web/1.4.2"   # an invented product and version (no word a technology detector reads as a real server)
 # The one real product named here, on purpose: the version watch reads versions only in the formats of real products,
 # so the demo serves an old PHP version for the example watch (docs/version-watch.md) to fail: 8.2.20 is below 8.2.35.
 # Nothing here runs PHP; it is only this header.
@@ -138,8 +142,9 @@ def handler_for(sites, doc, s):
                 headers = getattr(self, "headers", None)      # absent when the request line itself was malformed
                 site = site_of(headers.get("Host")) if headers is not None else "-"
                 path = getattr(self, "path", "") or ""
-                print(f"access {time.strftime('%H:%M:%S')} {self.client_address[0]} {site} {getattr(self, 'command', None) or '-'} "
-                      f"{path.split('?', 1)[0][:200]!r} {code}", flush=True)
+                now = time.time()
+                print(f"access {time.strftime('%H:%M:%S', time.gmtime(now))} {int(now * 1000)} {self.client_address[0]} {site} "
+                      f"{getattr(self, 'command', None) or '-'} {path.split('?', 1)[0][:200]!r} {code}", flush=True)
 
     return H
 

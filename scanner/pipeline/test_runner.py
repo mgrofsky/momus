@@ -1484,6 +1484,34 @@ class Feeds(Base):
                 self.assertEqual(self.r.job_scan("lab-3", job, {}, "full"), "failed")
             self.assertTrue(calls and all("--lab-feeds" not in argv for _, argv, _ in calls))
 
+    def test_the_lab_template_reaches_recon_only_for_a_lab_scan_job_in_lab_mode(self):
+        lab_dir = os.path.join(self.tmp, "lab-templates")
+        os.makedirs(lab_dir)
+        lab = {"targets": ["target.demo.test"], "cidr": "10.89.47.0/24"}
+        r = R.Runner(self.root, self.jobs, self.pub, lab_env=LAB, keep_snapshots=2, app=self.tmp, log=self.logs.append, trace=self.traces.append)
+        with mock.patch.object(R, "LAB_TEMPLATES", lab_dir):
+            self.put("lab-1.json", good_job(jid="lab-1", lab=lab))
+            calls, fake = self.fake_steps({})
+            with mock.patch.object(R.Runner, "run_step", fake):
+                r.step()
+            self.assertEqual((calls[0][0], calls[0][2].get("SCAN_LAB_TEMPLATES")), ("recon", lab_dir))
+            self.put("full-2.json", good_job(jid="full-2"))                       # lab mode, not a lab job
+            calls, fake = self.fake_steps({})
+            with mock.patch.object(R.Runner, "run_step", fake):
+                r.step()
+            self.assertNotIn("SCAN_LAB_TEMPLATES", calls[0][2] or {})
+            self.put("inv-1.json", good_job(jid="inv-1", jtype="inventory", lab=lab))   # an inventory runs no template
+            calls, fake = self.fake_steps({})
+            with mock.patch.object(R.Runner, "run_step", fake):
+                r.step()
+            self.assertNotIn("SCAN_LAB_TEMPLATES", calls[0][2] or {})
+            # a job carrying lab fields given to a runner not started in lab mode: no lab template
+            calls, fake = self.fake_steps({"recon": 1})
+            job = R.validate_job(good_job(jid="lab-3", lab=lab), "lab-3", LAB)
+            with mock.patch.object(R.Runner, "run_step", fake), mock.patch.object(R.Runner, "publish_held_back"):
+                self.r.job_scan("lab-3", job, {}, "full")
+            self.assertTrue(calls and all("SCAN_LAB_TEMPLATES" not in (env or {}) for _, _, env in calls))
+
     def test_fixture_feeds_are_published_only_by_a_lab_job(self):
         self.cache(n_epss=3)                                      # the real cache: 3 EPSS rows
         lab_root = os.path.join(self.root, "data", "lab-feeds")
@@ -1691,11 +1719,16 @@ class TemplateIndexPublished(Base):
 
         def rename(a, b):
             if b.endswith(os.path.join("templates", "current")):
-                renamed.append(os.path.exists(os.path.join(a, R.TI.INDEX_FILE)))
+                renamed.append(os.path.exists(os.path.join(a, R.TI.INDEX_FILE)) and os.path.exists(os.path.join(a, R.TI.PRODUCTS_FILE)))
             return real_rename(a, b)
         self.put("upd-1.json", good_job(jid="upd-1", jtype="update-templates"))
         with mock.patch.object(R.Runner, "run_step", run_step), mock.patch.object(R.os, "rename", rename):
             self.r.step()
         self.assertEqual(self.status("upd-1")["state"], "done")
         self.assertEqual(renamed, [True])
+        # the downloaded set carries its own products file: every indexed template's SHA-256, bound to its index
+        cur = os.path.join(self.root, "templates", "current")
+        prods = R.TI.load_products(cur, R.TI.load_index(cur))
+        self.assertEqual(set(prods), {"http/c.yaml"})
+        self.assertRegex(prods["http/c.yaml"]["sha256"], r"^[0-9a-f]{64}$")
         self.assertIn("CVE-2099-0003", rd(os.path.join(self.pub, "templates", "index.json")))

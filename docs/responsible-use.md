@@ -31,7 +31,7 @@ Content delivery networks, web application firewalls, and software-as-a-service 
 
 - An address in your owned ranges, or a host in your approved-hosts list, takes precedence over a provider CNAME: such a host is classed as owned and gets the full set of checks, including a port scan.
 - The provider address-range list (`scanner/config/third_party_ranges.txt`) ships empty, so a provider host reached by a plain address record, with no CNAME, is not recognized by its address (only a CDN or WAF edge that the HTTP probe reports is).
-- A provider host whose CNAME is not on the shipped lists is classed `unverified`. After approval it gets the same web checks as an owned host (TLS scan and the generic, technology, DNS, and fingerprint template passes), never a port scan.
+- A provider host whose CNAME is not on the shipped lists is classed `unverified`. After approval it gets the same web checks as an owned host (TLS scan and the generic, technology, stack, DNS, and fingerprint template passes), never a port scan.
 
 If a provider's terms forbid this traffic, exclude those names from the scope.
 

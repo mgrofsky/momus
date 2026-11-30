@@ -1,9 +1,11 @@
 # Tests on every push to main and on every pull request. Other branches are tested through their pull request, so a
 # branch pushed to this repository runs once, not twice.
 #
-# What it runs, the same commands CONTRIBUTING.md lists: the scanner unit tests, the documentation checks, the brain
-# tests, the seeder unit tests, the scanner shim test, the AWS template checks, the Google Cloud script checks, and the
-# three end-to-end scripts (each in its own job, so each has its own machine and the fixed lab range is never shared).
+# What it runs, the same commands CONTRIBUTING.md lists: the scanner unit tests, the template installer and bump script
+# tests, the documentation checks, the brain tests, the seeder unit tests, the scanner shim test, the AWS template
+# checks, the Google Cloud script checks, and the three end-to-end scripts (each in its own job, so each has its own
+# machine and the fixed lab range is never shared). Every job builds the scanner image from scanner/Dockerfile with no
+# cache, so a change to the pinned template version and SHA-256 is downloaded, checked, indexed, and run in the lab.
 # The browser test builds a test-only image from the official Playwright image, pinned by digest, and runs Chromium in
 # a container on the lab brain's internal network only.
 # seeder/tests/run_container_test.sh runs locally only (CONTRIBUTING.md): it bind-mounts a temporary folder owned by the
@@ -40,6 +42,9 @@ jobs:
 
       - name: Pinned scanner template installer
         run: bash scanner/tests/test_install_templates.sh
+
+      - name: Pinned template bump script
+        run: bash scanner/tests/test_bump_templates.sh
 
       - name: Documentation checks
         run: python3 -B -m unittest discover -s tests/docs

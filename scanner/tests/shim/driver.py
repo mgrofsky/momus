@@ -210,7 +210,7 @@ check("A progress.json records phases 0 to 9, each with start, end and exit code
       sorted(pg["phases"]) == [str(n) for n in range(10)] and all(len(v) == 3 and all(ints(x) for x in v) and v[2] == 0
                                                                   and v[0] <= v[1] for v in pg["phases"].values()), json.dumps(pg["phases"]))
 check("A progress.json counts every nuclei pass and port-scan burst, and the hosts of the target lists",
-      pg["counts"]["passes_total"] == 5 and pg["counts"]["passes_done"] == 5 and pg["counts"]["bursts_done"] == pg["counts"]["bursts_total"] >= 1
+      pg["counts"]["passes_total"] == 6 and pg["counts"]["passes_done"] == 6 and pg["counts"]["bursts_done"] == pg["counts"]["bursts_total"] >= 1
       and pg["counts"]["hosts_found"] >= pg["counts"]["hosts_resolved"] >= 1, json.dumps(pg["counts"]))
 # a manual run that leaves out phase 6 (--phases): no lane may be left started without an end
 A6 = Run("full").run("--run-id", "r-no-portscan", "--phases", "1,2,3,4,5,7,8")
@@ -222,6 +222,12 @@ check("A --phases without 6: the run completes, phase 6 is not in progress.json,
 check("A control: www.example.test reaches dnsx, httpx, whatweb, sslscan and nuclei",
       {"dnsx", "httpx-toolkit", "whatweb", "sslscan", "nuclei"} <= set(reached(A, "www.example.test")), str(reached(A, "www.example.test")))
 check("A control: the owned-range address reaches nmap", reached(A, "94.140.14.14", {"nmap"}) == ["nmap"])
+# no host reports a component the stack map names: the stack pass plans nothing and starts no nuclei call
+sp = json.load(open(os.path.join(A.root, "runs", "r-full", "stack_plan.json")))
+check("A no mapped component on any host: the stack pass makes no nuclei call, and the run records it ran with none",
+      sp["calls"] == [] and sp["hosts"] == {} and not [c for c in A.of("nuclei") if (argval(c, "-o") or "").startswith("stack_calls/")]
+      and (man.get("stack") or {}).get("calls") == 0 and "stack" in man.get("nuclei_passes", "")
+      and "stack" not in man.get("nuclei_failed_passes", []), json.dumps(man.get("stack")) + json.dumps(sp)[:300])
 # 1. excluded names
 for n in ("excluded.example.test", "deep.excluded.example.test"):
     check(f"1 excluded name {n} reaches no tool, not even the resolver", reached(A, n) == [], str(reached(A, n)))
@@ -811,6 +817,60 @@ for label, hosts, extra, code, before_lookup in (
     for h in hosts:
         if h != "www.example.test":
             check(f"K {label}: {h} reached no tool but the resolver lookup", set(reached(X, h)) <= {"dnsx"}, str(reached(X, h)))
+
+# ================================================================ ST: the stack pass of a full run
+print("== ST: the stack pass: templates chosen per host from the components detected on it")
+STPL = tempfile.mkdtemp(prefix="shim-stack-templates-")
+
+
+def stpl(name, product, severity="high", tags="cve", cve="CVE-2099-0201"):
+    v, p = product.split(":")
+    path = os.path.join(STPL, "http", "cves", name + ".yaml")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write(f"id: {name}\ninfo:\n  name: shim\n  severity: {severity}\n  tags: {tags}\n  classification:\n"
+                 f"    cve-id: {cve}\n    cpe: cpe:2.3:a:{v}:{p}:*:*:*:*:*:*:*:*\nhttp:\n  - method: GET\n    path:\n      - \"{{{{BaseURL}}}}/\"\n")
+    return os.path.realpath(path)
+
+
+S_RUN = stpl("nginx-high", "f5:nginx")
+S_SKIP = [stpl("nginx-rce", "f5:nginx", tags="cve,rce"), stpl("nginx-low", "f5:nginx", severity="low", cve="CVE-2099-0202"),
+          stpl("nginx-dos", "f5:nginx", tags="cve,dos"), stpl("php-high", "php:php")]
+prods = {}
+six = TIX.build(STPL, products=prods)
+TIX.write_index(STPL, six)
+TIX.write_products(STPL, six, prods)
+Srun = Run("stack")
+c = json.load(open(Srun.canned))
+c["server"] = {"www.example.test": "nginx/1.25.3", "range.example.test": "Tidewater-web/1.4.2"}
+json.dump(c, open(Srun.canned, "w"))
+Srun.run("--run-id", "r-stack", env={"SCAN_NUCLEI_TEMPLATES": STPL})
+check("ST runs to completion (rc 0)", Srun.rc == 0, Srun.out[-1500:] + Srun.recon_log("r-stack")[-2500:])
+sc = [c for c in Srun.of("nuclei") if (argval(c, "-o") or "").startswith("stack_calls/")]
+check("ST one stack call, naming only the selected template file by -t, with -pt http and no automatic selection",
+      len(sc) == 1 and [a for i, a in enumerate(sc[0]["argv"]) if i and sc[0]["argv"][i - 1] == "-t"] == [S_RUN]
+      and argval(sc[0], "-pt") == "http" and not {"-as", "-tags", "-id", "-tl", "-u", "-severity"} & set(sc[0]["argv"]),
+      str([c["argv"] for c in sc])[:900])
+check("ST the safe profile and the excluded tags hold, with the technology pass's rates (normal: -rl 150 -c 25 -bs 25)",
+      sc and all(t in (argval(sc[0], "-etags") or "").split(",") for t in SEVEN + ["intrusive", "dos"])
+      and (argval(sc[0], "-rl"), argval(sc[0], "-c"), argval(sc[0], "-bs")) == ("150", "25", "25")
+      and "-lna" in sc[0]["argv"] and "-fhr" in sc[0]["argv"] and "-duc" in sc[0]["argv"], str(sc[0]["argv"] if sc else ""))
+targets = (sc[0]["files"].get(argval(sc[0], "-l"), sc[0]["files"].get(os.path.join(Srun.root, "runs", "r-stack", argval(sc[0], "-l")), ""))
+           if sc else "").split()
+check("ST only the host whose component is mapped is a target (range.example.test reports an unmapped server)",
+      targets == ["https://www.example.test"], str(targets))
+for h in ("range.example.test", "excluded.example.test", "mixed.example.test", "moved.example.test"):
+    check(f"ST {h} is never handed to the stack call", h not in text_of(sc[0]) if sc else False)
+sres = json.load(open(os.path.join(Srun.root, "runs", "r-stack", "stack_result.json")))
+smf = Srun.manifest("r-stack").get("stack") or {}
+check("ST the call is complete (exit 0, every template loaded) and the manifest records the pass, its caps, and no cut list",
+      [c["complete"] for c in sres["calls"]] == [True] and smf.get("calls") == 1 and smf.get("calls_complete") == 1
+      and smf.get("template_files") == 1 and smf.get("template_cap") == 100 and smf.get("call_cap") == 20
+      and smf.get("hosts_cut_by_template_cap") == 0 and smf.get("hosts_dropped_by_call_cap") == 0, json.dumps(smf))
+spg = json.load(open(os.path.join(Srun.root, "runs", "r-stack", "progress.json")))
+check("ST progress.json counts the stack pass among the template passes", spg["counts"]["passes_total"] == 6 == spg["counts"]["passes_done"],
+      json.dumps(spg["counts"]))
+check("ST control: the same run's technology pass ran as before (-as)", any("-as" in c["argv"] for c in Srun.of("nuclei")))
 
 # ================================================================ U: no update check by any tool of the one publisher
 print("== U: every subfinder, dnsx, httpx-toolkit and nuclei call in every scenario carries -duc")

@@ -147,7 +147,7 @@ PROGRESS_PHASE_KEYS = ("scope", "dns-proof", "recheck-targets") + RECON_LANES + 
 LANE_STATES = ("waiting", "running", "done", "skipped", "failed")
 SKIP_REASONS = ("inventory", "no-approval", "lab", "not-run")
 PROGRESS_TOOLS = ("dig", "seed", "subfinder", "assetfinder", "crtsh", "dnsrecon", "dnsx", "httpx", "classify", "whatweb",
-                  "wafw00f", "enrich", "hold-back", "nmap", "sslscan", "nuclei", "curl")
+                  "wafw00f", "enrich", "hold-back", "nmap", "sslscan", "nuclei", "nuclei-stack", "curl")
 LANE_TOOLS = {"dns-proof": "dig", "version-watch": "curl", "update-templates": "nuclei"}   # runner lanes: one tool each
 PROGRESS_COUNT_KEYS = ("hosts_found", "hosts_resolved", "hosts_answering", "bursts_done", "bursts_total", "passes_done",
                        "passes_total")
@@ -1361,7 +1361,10 @@ class Runner:
             with open(tf, "w") as fh:
                 fh.write("".join(t + "\n" for t in job["lab"]["targets"]))
             argv += ["--targets-file", tf, "--lab-cidr", job["lab"]["cidr"]]
-        rc = self.run_step(key, job, "recon", argv, "recon")
+        extra = {}
+        if "lab" in job and mode != "inventory" and self.lab_env is not None and os.path.isdir(LAB_TEMPLATES):
+            extra["SCAN_LAB_TEMPLATES"] = LAB_TEMPLATES   # a lab job in lab mode only: the stack pass may run the lab's template
+        rc = self.run_step(key, job, "recon", argv, "recon", extra_env=extra)
         codes["recon"] = rc
         if mode != "inventory":
             self.publish_held_back(key, jid)
@@ -1665,8 +1668,10 @@ class Runner:
             shutil.rmtree(new, ignore_errors=True)
             return "failed"
         # the new set's index, before the rename: a set never becomes current without it
-        ix = TI.build(new, TI.version_from(os.path.join(home, ".config", "nuclei", ".templates-config.json")))
+        prods = {}
+        ix = TI.build(new, TI.version_from(os.path.join(home, ".config", "nuclei", ".templates-config.json")), products=prods)
         TI.write_index(new, ix)
+        TI.write_products(new, ix, prods)
         self.set_status(key, counts={"templates": count, "templates_indexed": ix["read"], "templates_skipped": ix["skipped"]})
         with open(os.path.join(new, ".momus-ok"), "w") as fh:
             fh.write(iso() + "\n")
