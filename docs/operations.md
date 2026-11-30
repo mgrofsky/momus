@@ -96,13 +96,25 @@ The scanner's `FROM` line pins the Kali base image by digest. Kali is a rolling 
 A scan never updates the templates. There are two ways to get newer ones:
 
 - **An `update-templates` job.** On the Runs page, "Update the scanner's templates" queues one. The scanner downloads the template set from the internet through its egress firewall into its data volume, and switches to it only when the download finished and holds more than 1,000 templates; otherwise the job fails and the earlier set stays in use. Once such a job has succeeded, that downloaded set is used in preference to the set baked into the image, also after you rebuild the image; queue another `update-templates` job to refresh it. The Overview page shows the template count, the source ("update-templates job" or "baked into the image"), and the date.
-- **A rebuild of the scanner image** without cache (`docker build --no-cache -t momus-scanner scanner/`) bakes in the version pinned in `scanner/Dockerfile`. To bake in a newer set, update both the version and SHA-256 there from the [ProjectDiscovery release](https://github.com/projectdiscovery/nuclei-templates/releases) and its checksum file before rebuilding.
+- **A rebuild of the scanner image** without cache (`docker build --no-cache -t momus-scanner scanner/`) bakes in the version pinned in `scanner/Dockerfile`. To bake in a newer set, move the pin first (below).
 
 `scanner/update-templates.sh` updates the image's own copy inside a throwaway container with a writable filesystem and network access:
 
     docker run --rm -it --user 10001 --entrypoint /app/scanner/update-templates.sh momus-scanner
 
 With `--rm`, that update is discarded when the container exits: it changes neither the image nor any volume. It is useful to check that an update works; to keep newer templates, use one of the two ways above.
+
+### Moving the pinned template set
+
+`scanner/bump-templates.sh` moves the pin in `scanner/Dockerfile` to another [ProjectDiscovery release](https://github.com/projectdiscovery/nuclei-templates/releases):
+
+    scanner/bump-templates.sh VERSION
+
+It downloads, into a temporary folder, the tagged archive and the release's own checksum file, `nuclei-templates-VERSION_checksums.txt` (`--archive FILE` with `--checksums FILE` uses local copies instead; one needs the other). It refuses the bump, and changes no file, when either download fails, when the checksum file does not list the archive's name, `nuclei-templates-VERSION.tar.gz`, with exactly one digest, or when the archive's SHA-256 is not that digest. It also refuses when the archive is smaller than 1 MiB, holds more than 60,000 entries or more than 512 MiB uncompressed, is not a gzip-compressed tar whose entries are only regular files and folders under the one top folder `nuclei-templates-VERSION` (no absolute path, no `..`, no link) holding more than 1,000 `.yaml` files, when the version is not of the form `N.N.N`, or when that version is already pinned. The digest is read apart from any message and must be 64 lower-case hex characters. The script then builds the template index of the archive pinned now (checked against the pinned SHA-256; `--current-archive FILE` uses a local copy) and of the new one, and prints both counts. When the pinned archive cannot be fetched or does not match its SHA-256, the "index before" line says so, no index before is built, and the bump goes on. Only then does it rewrite the version and SHA-256 in the install line of `scanner/Dockerfile` and in the nuclei templates entry of `THIRD-PARTY-TOOLS.md`: both new texts are checked in full, written to new temporary files beside their targets, and only then renamed into place, so a failure before the renames leaves both files as they were. Last, it lists the other files that still name the old version, such as the diagrams' versions line and examples in the docs; it does not rewrite them.
+
+Review the diff and the two counts, then rebuild the image. Its test is `bash scanner/tests/test_bump_templates.sh` (local fixture archives and a `curl` stand-in that always fails, so it uses no network).
+
+In continuous integration every job builds the scanner image from `scanner/Dockerfile` with no cache, so a pull request that moves the pin downloads the new archive, checks its SHA-256, builds its index and products file, and runs it in the lab. `tests/e2e/run_demo.sh` checks that the full job's manifest names the pinned version (`nuclei_templates_version`).
 
 ## Retention
 
@@ -230,6 +242,14 @@ The scanner publishes its template index at start-up and after an `update-templa
 Settings shows when the brain loaded it, how many CVE ids have a check, the template set's version, and a fixed reason
 when the newest published file was refused (the index loaded before stays in use). The update-templates job's counts
 include how many of the new set's templates were indexed and how many the strict reader skipped.
+
+## The stack pass
+
+The last nuclei pass of a full run or a recheck runs, on each `owned`, `cdn_fronted`, or `unverified` host, the indexed templates whose declared product is mapped from a component detected on that host in the same run ([scope and authorization](scope-and-authorization.md#9-host-classes-and-what-each-receives)). The job's page shows it as "nuclei, stack pass" in the nuclei lane, whose pass counter counts six passes. The products come from a second file in the template set's folder, `.momus-template-products`, written with the index at image build and by an `update-templates` job; a set without a valid products file gives none of its templates a product.
+
+In the run folder, `stack_plan.json` lists the hosts with their products, the calls with their hosts and templates, the hosts whose list was cut at the 100-template cap, the hosts left out by the 20-call cap, and the version of the known exploited list used. `stack_result.json` gives each call's exit code, the templates given and loaded, and whether it completed. The run's `manifest.json` has the counts under `stack` (`null` when no plan could be made), and a call that did not complete, or a missing plan, adds `stack` to `nuclei_failed_passes`. A stack-pass finding is fixed only by a later complete call that ran its template on its host ([findings and evidence](findings-and-evidence.md#the-stack-pass)).
+
+To change which components select templates, edit `scanner/config/stack_products.txt` and `brain/app/nvd/products.py` together; `brain/tests/test_stack_products.py` keeps them equal.
 
 ## The seeder and the cloud examples
 

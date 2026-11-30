@@ -22,6 +22,8 @@ A "domain" below is an apex domain in scope. "DNS-verified" means its DNS proof 
 | Address and CNAME lookups for a targeted check | The local resolver (dnsx, as in phase 2 of a scan) | Each host a `cve-check` job names, after it passed the name gate | Every `cve-check` job, before any request reaches a host | There is no setting to turn this off: the lookup is what the CNAME and address gates check. A host refused by the name gate is never looked up, and its refusal ends the job. |
 | Nuclei template updates | ProjectDiscovery's template release (GitHub) | That an update happened | Only an `update-templates` job | Do not submit one. Scans never update templates. |
 
+The stack pass of phase 8 (templates chosen per host from the components the run detected) sends requests only to the URLs the technology pass already targets, at the technology pass's rates, and reads the scanner's cached copy of the known exploited list; it downloads nothing and adds no destination.
+
 Tool update checks: subfinder, dnsx, httpx, and nuclei each check for a newer release at start unless told not to. `scanner/recon.sh` passes `-duc` (disable update check) on the calls that enumerate, resolve, probe, and run templates; the check would go to ProjectDiscovery's update service (`api.pdtm.sh`). The calls that read each tool's version for the run manifest (`-version`) and the `update-templates` job's nuclei call do not pass `-duc`. The image's tools are fixed; a newer version comes only with a new image.
 
 ### subfinder's sources and keys

@@ -30,7 +30,9 @@ ENV HOME=/home/scanner
 WORKDIR /home/scanner
 # Templates are part of the image; a scan never updates them. Update with an update-templates job or a rebuild.
 # The tagged archive uses GitHub's static download path instead of nuclei's rate-limited release lookup.
-# SHA-256 comes from ProjectDiscovery's v10.5.3 release checksum file. Update the version and hash together.
+# The version and the archive's SHA-256 change together, with scanner/bump-templates.sh VERSION (docs/operations.md):
+# it refuses unless the archive's SHA-256 is the digest the release's nuclei-templates-VERSION_checksums.txt lists for
+# nuclei-templates-VERSION.tar.gz, checks the archive's form, prints the index counts before and after, and rewrites both.
 COPY --chown=root:root --chmod=0755 install-templates.sh /usr/local/bin/momus-install-templates
 RUN momus-install-templates 10.5.3 6a4b0670b52c5186391ed41bbe26de5f14a682aa7dc37aa9bec6e896accf2be5
 # The production scanner is read-only. Let nuclei create its local config files during the build, without network,
@@ -74,11 +76,13 @@ RUN find /app/scanner -type d -exec chmod 0755 {} + \
  && chmod 0755 /app/scanner/entrypoint.sh /app/scanner/recon.sh /app/scanner/update-templates.sh \
  && rm -f /app/scanner/pipeline/test_*.py \
  && date -u +%Y-%m-%dT%H:%M:%SZ > /app/scanner/BUILD_DATE
-# The baked set's index (pipeline/template_index.py: id, CVE ids, tags, severity and path of every template), built
-# with no network. A cve-check job runs only templates this index names; a set without a valid index has no CVE checks.
+# The baked set's index (pipeline/template_index.py: id, CVE ids, tags, severity and path of every template) and its
+# products file (the product each indexed template declares), built with no network. A cve-check job and the stack
+# pass run only templates this index names; a set without a valid index has no CVE checks, and without a valid
+# products file no template has a product.
 RUN --network=none python3 -I -B /app/scanner/pipeline/template_index.py build --templates /home/scanner/.local/nuclei-templates \
       --version-from /home/scanner/.config/nuclei/.templates-config.json \
- && chmod 0644 /home/scanner/.local/nuclei-templates/.momus-template-index
+ && chmod 0644 /home/scanner/.local/nuclei-templates/.momus-template-index /home/scanner/.local/nuclei-templates/.momus-template-products
 
 # The entrypoint must start as root to install the firewall; it never runs anything else as root.
 WORKDIR /var/lib/scan

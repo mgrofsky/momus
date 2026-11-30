@@ -23,6 +23,15 @@ with one exception: a finding no full run or recheck has ever observed (scan_obs
 not marked fixed (those runs choose their templates themselves) and is carried forward as persistent; it closes when
 a later targeted check re-runs its template on the host and does not match, or is no longer carried once its host
 leaves the inventory.
+
+A finding the stack pass raised (nuclei_stack.jsonl; no other pass of that run raised it) is recorded in
+stack_observed until another pass of a full run or a recheck observes it. Such a finding is marked fixed only by a
+full run or a recheck whose stack pass ran its template on its host in a complete call (stack_plan.json and
+stack_result.json: exit code 0 and every template given loaded), under the coverage and request-error rules of every
+run; otherwise it is carried forward as persistent. A failed or absent stack pass fixes none of them. The stack pass
+re-tests such a finding on its host whatever is detected there now; when the plan finds its template no longer in the
+current set, or no longer passing the excluded-tag and profile rules (stack_plan.json retest_gone), the finding follows
+the usual rule, as a technology-pass finding whose template left the set does.
 """
 import argparse, datetime as dt, glob, json, os, re, shutil, sqlite3, sys
 import xml.etree.ElementTree as ET  # nosec B405 -- XML written by nmap or sslscan in this container; ElementTree resolves no external entity and expat >= 2.4.1 limits entity expansion
@@ -118,6 +127,8 @@ CREATE TABLE IF NOT EXISTS run_summary(run_id TEXT PRIMARY KEY, json TEXT);
 -- findings a full run or a recheck has observed at least once (the first such run): a finding not listed here has
 -- only ever been observed by targeted checks (cve-check runs)
 CREATE TABLE IF NOT EXISTS scan_observed(finding_key TEXT PRIMARY KEY, run_id TEXT);
+-- findings the stack pass raised and no other pass of a full run or a recheck has observed since (the latest such run)
+CREATE TABLE IF NOT EXISTS stack_observed(finding_key TEXT PRIMARY KEY, run_id TEXT);
 """
 EVIDENCE_TABLES = ("certificates", "tls_endpoints", "dns_records", "domain_posture", "host_ports", "asset_sources", "app_groups", "endpoints")
 # Per-host, per-run tables a recheck carries forward from the previous snapshot for the hosts it did not re-test.
@@ -166,7 +177,8 @@ NUCLEI_PASS_SOURCES = ("nuclei_tp", "nuclei_dns", "nuclei_fp")
 ACTIVE_COVERAGE_SOURCES = ("nmap", "sslscan", "nuclei") + NUCLEI_PASS_SOURCES   # phases 6-8: held-back hosts never reach them
 NUCLEI_KIND_COVERAGE = {"http": "nuclei", "tp": "nuclei_tp", "dns": "nuclei_dns"}
 NUCLEI_PASS_KIND = {"generic": "http", "tech": "http", "tp": "tp", "dns": "dns", "cve": "http"}   # fp yields technology only
-NUCLEI_ERROR_FILES = {"http": ("nuclei_errors_generic.jsonl", "nuclei_errors_tech.jsonl", "nuclei_errors_cve.jsonl"), "tp": ("nuclei_errors_tp.jsonl",),
+NUCLEI_ERROR_FILES = {"http": ("nuclei_errors_generic.jsonl", "nuclei_errors_tech.jsonl", "nuclei_errors_cve.jsonl",
+                               "nuclei_errors_stack.jsonl"), "tp": ("nuclei_errors_tp.jsonl",),
                       "dns": ("nuclei_errors_dns.jsonl",)}
 # -elog "kind" values that mean no answer came back (nuclei v3.11.1; the four kinds its binary holds are these three
 # and "unknown-error"): a timeout, deadline, refused, reset or closed port. Only such a line puts its URL path in the
@@ -543,6 +555,37 @@ def load_eol(run_dir, cache_dir, run_day):
         print(f"warn: no eol/ files in the run directory (older run, or enrich.py did not run); using cached copies for {len(out)} product(s)", file=sys.stderr)
     return out
 
+def load_whatweb(run_dir):
+    """whatweb plugins per host (names, versions and the informative string values; merged across the host's URLs)."""
+    whatweb = {}
+    ww = os.path.join(run_dir, "whatweb.json")
+    if os.path.exists(ww):
+        try:
+            for e in json.load(open(ww, errors="ignore")):
+                h = hostname_of(e.get("target"))
+                for k, v in (e.get("plugins") or {}).items():
+                    slot = whatweb.setdefault(h, {}).setdefault(k, {"string": [], "version": []})
+                    for kk in ("string", "version"):
+                        for x in (v or {}).get(kk) or []:
+                            if x not in slot[kk]:
+                                slot[kk].append(x)
+        except Exception as e:
+            print(f"warn: whatweb.json: {e}", file=sys.stderr)
+    return whatweb
+
+def load_waf(run_dir):
+    """{host: firewall} for every host wafw00f detected a firewall on."""
+    waf = {}
+    wf = os.path.join(run_dir, "waf.json")
+    if os.path.exists(wf):
+        try:
+            for e in json.load(open(wf, errors="ignore")):
+                if e.get("detected"):
+                    waf[hostname_of(e.get("url"))] = e.get("firewall")
+        except Exception as e:
+            print(f"warn: waf.json: {e}", file=sys.stderr)
+    return waf
+
 def load_asn(run_dir):
     """{ip: {asn, as_name, prefix, cc}} as written by the enrich step (runs/<id>/asn.json); empty for older runs."""
     p = os.path.join(run_dir, "asn.json")
@@ -556,6 +599,33 @@ def load_asn(run_dir):
         return {}
 
 # ------------------------------------------------------------------ normalizers
+NUCLEI_FINDING_FILES = ("nuclei_owned.jsonl", "nuclei_tech.jsonl", "nuclei_stack.jsonl", "nuclei_tp.jsonl", "nuclei_dns.jsonl",
+                        "nuclei_fp.jsonl", "nuclei_cve.jsonl")
+STACK_FILE = "nuclei_stack.jsonl"
+
+def stack_ran(run_dir, manifest):
+    """(ran, gone). ran: {(host, template id)} the stack pass ran in a complete call this run (stack_plan.json and
+    stack_result.json: exit code 0 and every template given loaded). gone: {(host, template id)} of open stack-pass
+    findings whose template the plan found no longer in the current set, or no longer passing the excluded-tag and
+    profile rules (stack_plan.json retest_gone). Both empty when the pass was not among the run's passes or its files
+    are missing or unreadable."""
+    passes = {p.strip() for p in (manifest.get("nuclei_passes") or "").split(",")}
+    if "stack" not in passes:
+        return set(), set()
+    try:
+        with open(os.path.join(run_dir, "stack_plan.json")) as fh:
+            plan = json.load(fh)
+        with open(os.path.join(run_dir, "stack_result.json")) as fh:
+            res = json.load(fh)
+        complete = {c["call"] for c in res["calls"] if c.get("complete") is True}
+        ran = {(h, t) for c in plan["calls"] if c["call"] in complete for h in c["hosts"] for t in c["template_ids"]
+               if isinstance(h, str) and isinstance(t, str)}
+        gone = {(g[0], g[1]) for g in plan.get("retest_gone") or [] if isinstance(g, list) and len(g) == 2
+                and all(isinstance(x, str) for x in g)}
+        return ran, gone
+    except (OSError, ValueError, KeyError, TypeError):
+        return set(), set()
+
 def norm_nuclei(run_dir, asset_class, templates_dir=None):
     # representative URL -> every sibling URL that is the same app (see dedupe.py)
     gp = os.path.join(run_dir, "nuclei_groups.json")
@@ -564,7 +634,7 @@ def norm_nuclei(run_dir, asset_class, templates_dir=None):
     for rep, urls in groups.items():
         sib_by_host[hostname_of(rep)] = sorted({hostname_of(u) for u in urls} - {hostname_of(rep)})
     template_cache = {}
-    for fn in ("nuclei_owned.jsonl", "nuclei_tech.jsonl", "nuclei_tp.jsonl", "nuclei_dns.jsonl", "nuclei_fp.jsonl", "nuclei_cve.jsonl"):
+    for fn in NUCLEI_FINDING_FILES:
         for d in jsonl(os.path.join(run_dir, fn)):
             info = d.get("info") or {}
             # template id and matcher name become part of the finding key: cleaned deterministically (minimize.ident)
@@ -601,6 +671,7 @@ def norm_nuclei(run_dir, asset_class, templates_dir=None):
                 "reference": info.get("reference") or [], "raw": {**d, "siblings": sibs},
                 "basis": nuclei_basis(d, tags, cves, templates_dir, template_cache),
                 "cvss_vector": classification.get("cvss-metrics"), "reached": d.get("type") != "dns",
+                "nuclei_file": fn,
             })
 
 def norm_nmap(run_dir, ip_to_host, asset_class):
@@ -924,29 +995,7 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
     cur.execute("DELETE FROM recheck_hosts WHERE run_id=?", (a.run_id,))
     cur.executemany("INSERT OR IGNORE INTO recheck_hosts VALUES(?,?)", [(a.run_id, h) for h in sorted(retested)])
 
-    # whatweb plugins per host (names, versions and the informative string values; merged across the host's URLs)
-    whatweb, waf = {}, {}
-    ww = os.path.join(run_dir, "whatweb.json")
-    if os.path.exists(ww):
-        try:
-            for e in json.load(open(ww, errors="ignore")):
-                h = hostname_of(e.get("target"))
-                for k, v in (e.get("plugins") or {}).items():
-                    slot = whatweb.setdefault(h, {}).setdefault(k, {"string": [], "version": []})
-                    for kk in ("string", "version"):
-                        for x in (v or {}).get(kk) or []:
-                            if x not in slot[kk]:
-                                slot[kk].append(x)
-        except Exception as e:
-            print(f"warn: whatweb.json: {e}", file=sys.stderr)
-    wf = os.path.join(run_dir, "waf.json")
-    if os.path.exists(wf):
-        try:
-            for e in json.load(open(wf, errors="ignore")):
-                if e.get("detected"):
-                    waf[hostname_of(e.get("url"))] = e.get("firewall")
-        except Exception as e:
-            print(f"warn: waf.json: {e}", file=sys.stderr)
+    whatweb, waf = load_whatweb(run_dir), load_waf(run_dir)
 
     nuclei_tech = {}
     findings = []
@@ -1199,6 +1248,10 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
         if may_touch(host):
             return None
         return offline_probe if (a.offline and offline_probe) else no_probe
+    # which nuclei files observed each finding key: a key only the stack pass observed is a stack-pass finding
+    observed_by = {}
+    for host, f in findings:
+        observed_by.setdefault(S.finding_key(host, f["source"], f["check_id"], f.get("port")), set()).add(f.get("nuclei_file"))
     t_start = dt.datetime.now()
     for host, f in findings:
         key = S.finding_key(host, f["source"], f["check_id"], f.get("port"))
@@ -1245,6 +1298,10 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
                      sc["confidence"], S.reasons_json(sc["reasons"])))
         if run_kind in ("full", "recheck"):
             cur.execute("INSERT OR IGNORE INTO scan_observed VALUES(?, ?)", (key, a.run_id))
+            if observed_by.get(key) == {STACK_FILE}:
+                cur.execute("INSERT OR REPLACE INTO stack_observed VALUES(?, ?)", (key, a.run_id))
+            else:
+                cur.execute("DELETE FROM stack_observed WHERE finding_key=?", (key,))
         if tri:
             st = M.triage_record(tri)   # summary, fix, items and secrets as stored: redacted per field, secrets masked
             cur.execute("INSERT OR REPLACE INTO finding_triage VALUES(?,?,?,?,?,?,?,?,?)",
@@ -1273,6 +1330,9 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
     protected = []      # covered, would be fixed, but only ever observed by targeted checks: carried forward instead
     run_kinds = dict(cur.execute("SELECT run_id, kind FROM runs").fetchall())
     scan_observed = {r[0] for r in cur.execute("SELECT finding_key FROM scan_observed").fetchall()}
+    stack_observed = {r[0] for r in cur.execute("SELECT finding_key FROM stack_observed").fetchall()}
+    ran_stack, gone_stack = stack_ran(run_dir, manifest) if not cve_check else (set(), set())
+    stack_kept = []     # covered, would be fixed, but the stack pass did not re-run its template there: carried forward
     for (k, apex, host, src, check_id, last) in cur.execute("SELECT finding_key, apex, hostname, source, check_id, last_seen_run FROM findings WHERE status='open'").fetchall():
         if k in seen_keys:
             continue
@@ -1300,6 +1360,12 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
         if not ok:
             gated[why] = gated.get(why, 0) + 1
             continue
+        if not cve_check and k in stack_observed and (host, (check_id or "").split(":", 1)[0]) not in ran_stack \
+                and (host, (check_id or "").split(":", 1)[0]) not in gone_stack:
+            # raised by the stack pass: only a complete stack-pass call that ran its template on its host is evidence;
+            # a template that left the current set (or its rules) follows the usual rule, as for the technology pass
+            stack_kept.append((k, last))
+            continue
         if not cve_check and k not in scan_observed and run_kinds.get(last) == "cve-check":
             # the host was looked at, but no full run or recheck ever observed this finding: this run's passes may not
             # include its template, so it is no evidence either way
@@ -1323,15 +1389,19 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
     if recheck or cve_check:
         stats["carried"] = carry_findings(cur, a.run_id, carry_from)
         carry_triage(cur, a.run_id, carry_from, seen_keys)
-    elif protected:
-        # a full run: a covered finding only targeted checks observed stays open and visible, from its newest observation
+    elif protected or stack_kept:
+        # a full run: a covered finding only targeted checks observed, or one the stack pass raised and did not re-run
+        # this time, stays open and visible, from its newest observation
         cols = [r[1] for r in cur.execute("PRAGMA table_info(finding_observations)").fetchall() if r[1] != "run_id"]
         sel = ", ".join("'persistent'" if c == "state" else c for c in cols)
-        for k, last in protected:
+        for k, last in protected + stack_kept:
             cur.execute(f"INSERT OR IGNORE INTO finding_observations(run_id, {', '.join(cols)}) SELECT ?, {sel} FROM finding_observations "  # nosec B608 -- the columns come from PRAGMA table_info of the scanner's own database; values are bound
                         "WHERE run_id=? AND finding_key=?", (a.run_id, last, k))
             carry_triage(cur, a.run_id, last, seen_keys)
-        print(f"kept open: {len(protected)} finding(s) only ever observed by targeted checks, on hosts this run covered")
+        if protected:
+            print(f"kept open: {len(protected)} finding(s) only ever observed by targeted checks, on hosts this run covered")
+    if stack_kept:
+        print(f"kept open: {len(stack_kept)} stack-pass finding(s) whose template the stack pass did not complete on their host this run")
     db.commit()
     summary = write_summary(cur, a.run_id, {"kind": run_kind, "base_run": base_run, "rechecked_hosts": len(retested)} if recheck
                             else ({"kind": run_kind, "base_run": base_run, "checked_hosts": len(check_hosts)} if cve_check else {"kind": run_kind}))

@@ -423,26 +423,67 @@ What each class receives after classification:
 
 | Class | whatweb, wafw00f | Port scan (nmap) | TLS scan (sslscan) | nuclei |
 |---|---|---|---|---|
-| `owned` | yes | yes, IPv4 addresses that pass the port-scan rule | yes | generic, technology, DNS-template, and fingerprint passes |
-| `cdn_fronted` | yes | no | yes | generic, technology, DNS-template, and fingerprint passes |
-| `unverified` | yes | no | yes | generic, technology, DNS-template, and fingerprint passes |
+| `owned` | yes | yes, IPv4 addresses that pass the port-scan rule | yes | generic, technology, stack, DNS-template, and fingerprint passes |
+| `cdn_fronted` | yes | no | yes | generic, technology, stack, DNS-template, and fingerprint passes |
+| `unverified` | yes | no | yes | generic, technology, stack, DNS-template, and fingerprint passes |
 | `third_party` | yes | no | yes | third-party pass (takeover, misconfiguration, and DNS tags, without CVE or exposure templates), DNS-template and fingerprint passes |
 | `internal` | no | no | no | no |
 | `dead` | no | no | no | no |
 | `excluded` | no | no | no | no |
 
 Port scans happen only for `owned` hosts, and each address must still pass the port-scan rule in section 4. The
-generic and technology passes target one representative URL per distinct application. The DNS-template pass runs
+generic and technology passes target one representative URL per distinct application. The stack pass targets the
+technology pass's URLs again, through the URL gate once more, and runs on a host only the templates its detected
+components select (below). The DNS-template pass runs
 nuclei's DNS templates against the name. The fingerprint pass runs only when at least one `owned`, `cdn_fronted`, or
 `unverified` host has a live URL; a scope with only `third_party` hosts gets none. An `internal` host is reported as a finding (a
 private address published in public DNS) and is never probed. The approved-hosts list is the way to allow port scans
 on an `unverified` host.
 
+**The stack pass.** It runs last in phase 8 of a full run or a recheck, and only on hosts whose class in this run is
+`owned`, `cdn_fronted`, or `unverified`. A host's products are those `scanner/config/stack_products.txt` maps from a
+component the fingerprint rules recorded for the host in this run (from httpx, whatweb, wafw00f, nuclei detections,
+nmap, and sslscan). Names are compared exactly, with case folded; there is no substring or fuzzy match. The map holds
+exactly the components and products of the brain's product map for vulnerability lookups, and a bad line refuses the
+whole map, so no stack pass runs. The pass uses the current template set: the set baked into the image, or the set an
+`update-templates` job downloaded in its place. A host's templates are, first, the template of every open finding only
+the stack pass raised on that host (the re-test templates, whatever is detected there now), then the indexed templates
+of the current set whose declared product is one of the host's products, whatever version was detected. Every one of
+them:
+
+- carry no always-excluded tag and, under the safe profile, no active tag;
+- is in the current set's index, under `http/`;
+- has a file whose SHA-256 is still the one recorded when the set was indexed, and that still carries the same id and
+  product, the keys of a plain HTTP template, and passing tags when read again.
+
+A product match also needs severity medium, high, or critical, or severity low or info with a CVE id in the scanner's
+newest checked copy of CISA's known exploited list (no download is made for it). A re-test template needs no severity:
+its finding exists.
+
+Each host's list holds its re-test templates first, then its product matches ordered by severity, known exploited
+first, then path, and is cut at 100 templates, so the cap cuts product matches before any re-test template. When a
+host has more than 100 re-test templates, those past the cap do not run that run, their findings stay open and are
+carried forward, and the plan lists them (`retest_cut`). Hosts with the same list share one nuclei call, and a run
+makes at most 20 calls; calls that hold a re-test template come first, so the call cap leaves out product-only calls
+before them. Each call names its template files one by one
+(`-t`) with `-pt http`, the excluded tags, and the technology pass's rates; nuclei selects nothing itself. A host with
+no mapped component and no open finding only the stack pass raised gets no stack-pass request.
+
 The tests that show it:
 `scanner/pipeline/test_classify.py::ClassifyTest::test_classes`,
 `scanner/pipeline/test_classify.py::ClassifyTest::test_owned_ips_public_only`,
 `scanner/pipeline/test_scope.py::PortScan::test_filter_portscan_and_coverage`,
-`scanner/tests/shim/driver.py` check "5 www.example.test (no owned range, not approved) never reaches nmap".
+`scanner/tests/shim/driver.py` check "5 www.example.test (no owned range, not approved) never reaches nmap",
+`scanner/pipeline/test_stack.py::Map::test_exact_names_case_folded`,
+`scanner/pipeline/test_stack.py::Map::test_a_bad_line_refuses_the_whole_map`,
+`scanner/pipeline/test_stack.py::Select::test_severity_and_known_exploited_rule`,
+`scanner/pipeline/test_stack.py::Select::test_template_cap_keeps_the_most_severe_and_says_so`,
+`scanner/pipeline/test_stack.py::Select::test_grouping_and_call_cap`,
+`scanner/pipeline/test_stack.py::Plan::test_hosts_classes_gates_and_files`,
+`scanner/pipeline/test_stack.py::Plan::test_a_changed_template_is_not_run`,
+`brain/tests/test_stack_products.py::test_the_scanner_map_equals_the_brains_product_map`,
+`scanner/tests/shim/driver.py` check "ST one stack call, naming only the selected template file by -t, with -pt http and no automatic selection",
+`scanner/tests/shim/driver.py` check "ST only the host whose component is mapped is a target (range.example.test reports an unmapped server)".
 
 ## 10. Check profiles: `safe` and `active`
 
@@ -458,7 +499,7 @@ with no `profile.json`; the job runner does not pass it.
 
 - Under `safe`, those seven tags are excluded from every nuclei pass.
 - Under `active`, they are added to the generic pass's tag list and removed from the excluded tags of every pass
-  (generic, technology, third-party, DNS-template, and fingerprint).
+  (generic, technology, stack, third-party, DNS-template, and fingerprint).
 - Under `safe`, a finding from a template with one of those tags is never marked fixed, because a `safe` run did not
   look for it.
 
@@ -470,6 +511,7 @@ with no `profile.json`; the job runner does not pass it.
 - Interactsh (out-of-band callbacks to a third-party server) is off.
 - The technology pass runs in both profiles. It detects each application's technology, then runs the matching
   templates of medium severity and above, which include CVE templates.
+- The stack pass runs in both profiles; under `safe` it leaves out every template with an active tag.
 
 The tests that show it:
 `scanner/pipeline/test_profiles.py::Profiles::test_defaults_are_safe_and_low`,
@@ -479,7 +521,9 @@ The tests that show it:
 `scanner/pipeline/test_ingest.py::TestFixedEndToEnd::test_skipped_host_and_active_tags`,
 `scanner/tests/shim/driver.py` check "7 safe: every nuclei invocation excludes all seven active-only tags",
 `scanner/tests/shim/driver.py` check "7 active: no nuclei invocation excludes any of the seven tags",
-`scanner/tests/shim/driver.py` check "7 active: the excluded-tags file still applies".
+`scanner/tests/shim/driver.py` check "7 active: the excluded-tags file still applies",
+`scanner/pipeline/test_stack.py::Select::test_profile_and_excluded_tags`,
+`scanner/tests/shim/driver.py` check "ST the safe profile and the excluded tags hold, with the technology pass's rates (normal: -rl 150 -c 25 -bs 25)".
 
 ## 11. Rate profiles
 
@@ -499,6 +543,7 @@ on the Scope page ("Rate"), carried in each job, and written to `profile.json` l
 | sslscan processes in parallel | 5 | 16 | 24 |
 | nuclei generic pass: rate, concurrency, bulk size (`-rl`, `-c`, `-bs`) | 100, 16, 16 | 300, 50, 50 | 450, 75, 75 |
 | nuclei technology pass: rate, concurrency, bulk size | 50, 8, 8 | 150, 25, 25 | 225, 37, 37 |
+| nuclei stack pass: rate, concurrency, bulk size (each call) | 50, 8, 8 | 150, 25, 25 | 225, 37, 37 |
 | nuclei third-party pass: rate, concurrency, bulk size | 33, 7, 7 | 100, 20, 20 | 150, 30, 30 |
 | nuclei DNS-template pass: rate, concurrency | 50, 10 | 150, 30 | 225, 45 |
 | nuclei fingerprint pass: rate, concurrency, bulk size | 50, 10, 10 | 150, 30, 30 | 225, 45, 45 |
@@ -526,7 +571,7 @@ That file is never loaded by a plain `docker compose up`. It uses its own projec
 from real scan data.
 
 **The fixed lab subnet** is 10.89.47.0/24. The scanner is at 10.89.47.2 and the demo target at 10.89.47.10, with the
-names `target.demo.test` and `notice.demo.test`. The scanner, brain, and demo target use internal networks with no route
+names `target.demo.test`, `notice.demo.test`, `vulnerable.demo.test`, and `patched.demo.test`. The scanner, brain, and demo target use internal networks with no route
 off the machine. The browser bridge is the only lab service on a host-facing network; it publishes to `127.0.0.1`
 and forwards requests only to the brain. Docker's resolver in the scanner answers the lab names itself and sends every other question to
 10.89.47.53, an unused lab address, where nothing answers. Any lab range must be private and no larger than a /24.
@@ -541,6 +586,8 @@ and forwards requests only to the brain. Docker's resolver in the scanner answer
 - httpx-toolkit runs without `-e private-ips` and nuclei without `-lna`, because the lab target has a private address.
 - dnsx, httpx-toolkit, and nuclei ask the container's own resolver.
 - The vulnerability feeds are not fetched after a lab run.
+- The stack pass of a lab full job also selects from the lab's one detection template (`/opt/lab-templates`), and
+  reads the lab's own known exploited list (`data/lab-feeds/` in the scanner's data volume).
 - An approval must cover every lab target, and only an inventory made in lab mode can approve a lab job.
 
 **What stays enforced:** exclusions, the address gate for every name that is not a lab target, the ownership

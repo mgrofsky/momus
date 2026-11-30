@@ -171,6 +171,37 @@ printf '%s\n' "$out"
 PASS=$((PASS + $(printf '%s\n' "$out" | grep -c '^PASS'))); FAIL=$((FAIL + $(printf '%s\n' "$out" | grep -c '^FAIL')))
 printf '%s\n' "$out" | grep -qE '^(PASS|FAIL)' || { FAIL=$((FAIL+1)); echo "FAIL 2c the progress check did not run"; }
 
+echo "== 2d. the stack pass of the full job; the pinned template set the image was built with"
+# the window from the first stack-pass call's start to the last one's end (stack_result.json, milliseconds), and the
+# demo target's access lines in it per site: every other pass had ended before the window opened
+stack=$(docker exec -u 10001 "$SCN" python3 -I -B -c '
+import json, sys
+d = "/var/lib/scan/runs/e2e-full/"
+p, r = json.load(open(d + "stack_plan.json")), json.load(open(d + "stack_result.json"))
+calls = r["calls"]
+print(json.dumps({"hosts": p["hosts"], "ids": sorted({t for c in p["calls"] for t in c["template_ids"]}),
+                  "complete": all(c["complete"] for c in calls) and len(calls) == len(p["calls"]) > 0,
+                  "start": min(c["start_ms"] for c in calls), "end": max(c["end_ms"] for c in calls)}))' 2>&1)
+in_window(){ # in_window SITE -> access lines of SITE between the stack window's start and end
+  docker logs "$PROJECT-demo-target-1" 2>&1 | python3 -I -B -c '
+import json, sys
+w = json.loads(sys.argv[1]); site = sys.argv[2]
+n = 0
+for line in sys.stdin:
+    f = line.split()
+    if len(f) >= 6 and f[0] == "access" and f[2].isdigit() and f[4] == site and w["start"] <= int(f[2]) <= w["end"]:
+        n += 1
+print(n)' "$stack" "$1"
+}
+check "2d the stack pass planned target.demo.test (it reports PHP) and not notice.demo.test (no mapped component), and every call completed ($stack)" \
+  "$(printf '%s' "$stack" | python3 -I -B -c 'import json,sys; d=json.loads(sys.stdin.read()); assert d["hosts"] == {"target.demo.test": ["php:php"]} and d["complete"] and "CVE-2099-109618" in d["ids"]'; echo $?)"
+n_target=$(in_window shop); n_notice=$(in_window notice)
+check "2d in the stack pass's window the demo target logged requests for target.demo.test ($n_target) and none for notice.demo.test ($n_notice)" \
+  "$([ "${n_target:-0}" -gt 0 ] && [ "$n_notice" = 0 ]; echo $?)"
+pin=$(sed -n 's/^RUN momus-install-templates \([0-9.]*\) [0-9a-f]\{64\}$/\1/p' "$ROOT/scanner/Dockerfile")
+tv=$(docker exec -u 10001 "$SCN" python3 -I -B -c 'import json; print(json.load(open("/var/lib/scan/runs/e2e-full/manifest.json"))["nuclei_templates_version"])' 2>&1)
+check "2d the full job ran the template set pinned in scanner/Dockerfile (pin $pin, run v${tv#v})" "$([ -n "$pin" ] && [ "$tv" = "v$pin" ]; echo $?)"
+
 echo "== 3 and 5. snapshot, latest.json, findings with verdicts, escaped title"
 py_check results --job e2e-full --expect generic-env,git-config,configuration-listing
 
@@ -361,6 +392,22 @@ jc wait e2e-chk-inv --timeout 900 --quiet >/dev/null; check "11 an inventory of 
 jc approve e2e-chk-inv --by "Demo Operator" >/dev/null
 jc submit full --id e2e-chk-full "${LAB2[@]}" >/dev/null
 jc wait e2e-chk-full --timeout 2400 --quiet >"$WORK/chk-full.json"; check "11 a full run of the two check sites ends done" $? "$(grep -E '"state"|reason' "$WORK/chk-full.json")"
+# the full run's stack pass ran the lab's template on both sites (both report PHP): a finding on the vulnerable site only
+f=$(snap_query "SELECT f.status, r.kind, f.last_seen_run FROM findings f JOIN runs r ON r.run_id=f.last_seen_run WHERE f.hostname=? AND (','||f.cve_ids||',') LIKE ?" vulnerable.demo.test '%,CVE-2099-109618,%')
+n=$(snap_query "SELECT COUNT(*) FROM findings WHERE hostname=? AND (','||cve_ids||',') LIKE ?" patched.demo.test '%,CVE-2099-109618,%')
+st=$(docker exec -u 10001 "$SCN" python3 -I -B -c '
+import json
+d = "/var/lib/scan/runs/e2e-chk-full/"
+p = json.load(open(d + "stack_plan.json"))
+lab = [c["hosts"] for c in p["calls"] if "CVE-2099-109618" in c["template_ids"]]
+host = lambda r: str(r.get("host") or "").split("://")[-1].split("/")[0].split(":")[0]
+recs = [json.loads(l) for l in open(d + "nuclei_stack.jsonl") if l.strip()]
+hits = sorted({host(r) for r in recs if r.get("template-id") == "CVE-2099-109618"})
+print(json.dumps({"ran_on": sorted(h for hs in lab for h in hs), "matched": hits}))' 2>&1)
+check "11 the full run's stack pass ran the lab template on both sites and it matched on the vulnerable one only ($st)" \
+  "$([ "$st" = '{"ran_on": ["patched.demo.test", "vulnerable.demo.test"], "matched": ["vulnerable.demo.test"]}' ]; echo $?)"
+check "11 with no cve-check yet, the snapshot holds an open finding for CVE-2099-109618 on vulnerable.demo.test from the full run, none on patched.demo.test ($f; patched $n)" \
+  "$([ "$f" = "open|full|e2e-chk-full" ] && [ "$n" = 0 ]; echo $?)"
 check "11 the scanner published its template index with the lab's invented CVE id (lab mode)" \
   "$(docker exec -u 10001 "$SCN" python3 -I -B -c 'import json; d=json.load(open("/srv/published/templates/index.json")); assert {"id": "CVE-2099-109618", "checks": 1, "profile": "safe"} in d["cves"]'; echo $?)"
 # the lab's ids are invented: no template of the pinned set baked into the image declares one

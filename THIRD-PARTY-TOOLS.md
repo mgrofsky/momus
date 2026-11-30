@@ -118,7 +118,10 @@ The nuclei templates are not part of this repository. The scanner image build do
 SHA-256 against `6a4b0670b52c5186391ed41bbe26de5f14a682aa7dc37aa9bec6e896accf2be5` from the release's
 `nuclei-templates-10.5.3_checksums.txt`, and installs it into `/home/scanner/.local/nuclei-templates` in the image.
 The version and digest are pinned in `scanner/Dockerfile`; a rebuild uses those same bytes, or fails if the download
-changes. To bake in a newer set, update both values from a newer ProjectDiscovery release and rebuild the image.
+changes. `scanner/bump-templates.sh VERSION` moves the pin to a newer release: it downloads the release's
+`nuclei-templates-VERSION_checksums.txt` and refuses unless the tagged archive's SHA-256 is the digest that file lists
+for `nuclei-templates-VERSION.tar.gz`, checks the archive's form, prints the template index counts before and after,
+and rewrites the version and digest here and in `scanner/Dockerfile`.
 A scan never updates templates. An `update-templates` job can download a newer set into the scanner's data volume
 (`$SCAN_ROOT/templates`), and `scanner/update-templates.sh` can update the image's own copy in an interactive
 container. Those optional updates still use nuclei's updater and are not pinned to the image's version. The download

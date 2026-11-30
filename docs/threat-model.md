@@ -334,13 +334,85 @@ What it can still do:
 
 - A person with the brain can send the pinned set's plain HTTP templates for any indexed CVE id to the URLs the scan
   found on hosts of the classes above, at the rate profile of the scope. A targeted check runs a CVE's templates of
-  every severity, including low and informational ones a full run's passes do not send, and without the automatic
-  technology match a full run uses; the always-excluded tags, and under the safe profile the active tags, still
+  every severity, including low and informational ones a full run's passes send only for a known exploited CVE,
+  and without the technology match or the stack pass's product match a full run uses; the always-excluded tags, and under the safe profile the active tags, still
   apply.
 - A compromised scanner can publish an index that claims checks the set does not have, or hides ones it has. The brain
   then offers or withholds "Check this"; the scanner checks every id against its own index again before it runs.
 - A template's own matchers decide a match. A detection template can miss a weakness (a fix backported without a
   version change, a changed banner) or report one a site imitates.
+
+## The stack pass (templates chosen by the detected stack)
+
+The last nuclei pass of a full run or a recheck runs, on each host, the pinned set's indexed templates whose declared
+product is mapped from a component detected on that host in the same run. Its inputs are the run's own fingerprint
+results (untrusted answers of the scanned hosts), the template set's products file, the curated map
+`scanner/config/stack_products.txt`, and the scanner's cached known exploited list. It adds no destination: its
+requests go only to URLs the technology pass already targets, and it downloads nothing.
+
+What a hostile scanned site, or a hostile template set, can make it do, and what not, with the test that shows it:
+
+- Its targets are the technology pass's URLs, passed through the URL gate again immediately before the pass (stage
+  `nuclei-stack`), and only hosts whose class in this run is `owned`, `cdn_fronted`, or `unverified`. A third-party or
+  held-back host gets no stack-pass request. Tests:
+  `scanner/pipeline/test_stack.py::Plan::test_hosts_classes_gates_and_files`,
+  `scanner/tests/shim/driver.py` check "ST only the host whose component is mapped is a target (range.example.test reports an unmapped server)".
+- A site chooses which templates it gets only through the components the fingerprint rules record for it, and a
+  component selects templates only when its name is exactly in the map, with case folded; no substring or fuzzy match.
+  Besides those, a host gets only the templates of its own open findings that the stack pass raised (re-tests).
+  A site can claim a mapped component to draw that product's templates, at most 100 per host, the most severe first;
+  a run makes at most 20 nuclei calls. A bad line in the map refuses the whole map. Tests:
+  `scanner/pipeline/test_stack.py::Map::test_exact_names_case_folded`,
+  `scanner/pipeline/test_stack.py::Map::test_a_bad_line_refuses_the_whole_map`,
+  `scanner/pipeline/test_stack.py::Select::test_product_match_only`,
+  `scanner/pipeline/test_stack.py::Select::test_template_cap_keeps_the_most_severe_and_says_so`,
+  `scanner/pipeline/test_stack.py::Select::test_grouping_and_call_cap`,
+  `scanner/pipeline/test_stack.py::Plan::test_no_mapped_component_means_no_call`,
+  `scanner/tests/shim/driver.py` check "A no mapped component on any host: the stack pass makes no nuclei call, and the run records it ran with none".
+- nuclei gets only the selected template files, each named with `-t`, with `-pt http`, the always-excluded tags (and,
+  under the safe profile, the active tags) as `-etags`, the technology pass's rates, the options every pass uses, and
+  `-lna` outside lab mode; no automatic selection. Only medium, high, and critical templates run, and low or info ones
+  only for a CVE id in the known exploited list. Tests:
+  `scanner/pipeline/test_stack.py::Select::test_severity_and_known_exploited_rule`,
+  `scanner/pipeline/test_stack.py::Select::test_profile_and_excluded_tags`,
+  `scanner/tests/shim/driver.py` check "ST one stack call, naming only the selected template file by -t, with -pt http and no automatic selection",
+  `scanner/tests/shim/driver.py` check "ST the safe profile and the excluded tags hold, with the technology pass's rates (normal: -rl 150 -c 25 -bs 25)".
+- A template's product is read by the index's strict line reader: an application CPE 2.3 name in
+  `info.classification.cpe`, or the two plain scalars `info.metadata.vendor` and `info.metadata.product`. A value
+  outside its strict form, a list, only one of vendor and product, a CPE and metadata that disagree, or a file the
+  reader refuses gives no product. The products file is bound to the index it was written with and read strictly; a set
+  without a valid one gives no template a product. The products file records the SHA-256 of every indexed template
+  file when the set is indexed. Before a selected template runs, its file is read again and its SHA-256 is compared
+  with the recorded one first; any change to the file, a comment or a byte, means it does not run. The id, product,
+  plain HTTP keys, and tags are then checked again too. The baked set gets its products file when the image is built,
+  and a set from an `update-templates` job gets its own before it is renamed into place. The lab's template folder is
+  mounted read-only and has none: a lab job's plan builds its index and SHA-256 values in memory from that folder. Tests:
+  `scanner/pipeline/test_stack.py::Retest::test_a_changed_file_is_not_run_for_any_change`,
+  `scanner/pipeline/test_stack.py::Retest::test_the_lab_folder_gets_its_hashes_when_the_plan_builds_it`,
+  `scanner/pipeline/test_runner.py::TemplateIndexPublished::test_update_templates_writes_the_index_before_the_rename`,
+  `scanner/pipeline/test_template_index.py::ProductsFile::test_build_records_hash_and_product_of_every_indexed_template`,
+  `scanner/pipeline/test_template_index.py::ProductReader::test_reads_the_cpe_and_the_metadata_pair`,
+  `scanner/pipeline/test_template_index.py::ProductReader::test_more_than_the_reader_can_state_exactly`,
+  `scanner/pipeline/test_template_index.py::ProductReader::test_description_and_nested_keys_never_set_a_product`,
+  `scanner/pipeline/test_template_index.py::ProductsFile::test_strict_reader_and_binding`,
+  `scanner/pipeline/test_stack.py::Plan::test_fail_closed`,
+  `scanner/pipeline/test_stack.py::Plan::test_a_changed_template_is_not_run`.
+- A stack-pass finding is marked fixed only when a complete call (exit 0, every template loaded) ran its template on
+  its host; a failed or absent stack pass fixes none ([findings and evidence](findings-and-evidence.md#the-stack-pass)).
+  Tests: `scanner/pipeline/test_stack.py::Result::test_complete_only_with_exit_0_and_every_template_loaded`,
+  `scanner/pipeline/test_ingest.py::TestStackPass::test_a_failed_or_absent_stack_pass_fixes_nothing_it_raised`.
+- The lab's detection template is offered to the stack pass only for a lab full job in lab mode. Tests:
+  `scanner/pipeline/test_stack.py::Plan::test_lab_templates_only_in_lab_mode`,
+  `scanner/pipeline/test_runner.py::Feeds::test_the_lab_template_reaches_recon_only_for_a_lab_scan_job_in_lab_mode`.
+- Nothing new is published: the plan and result stay in the run folder, and the status file gains only the tool key
+  `nuclei-stack`.
+
+What it can still do:
+
+- A host gets the templates of every product mapped from its detected components, whatever version was detected, so
+  a host running a patched version still receives that product's templates, up to the cap.
+- The technology pass records nothing of which templates it ran, so the stack pass may send a template the technology
+  pass already sent to the same host.
 
 ## A hostile or careless job writer
 

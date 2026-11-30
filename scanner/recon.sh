@@ -2,7 +2,7 @@
 # recon.sh - runs in the scanner image as a non-root user. Non-intrusive external attack-surface scan of domains the
 # person running it owns. All output goes to $RUN_DIR as JSON/JSONL/XML.
 #
-# Usage: recon.sh --run-id ID [--inventory-only] [--from-phase N] [--phases 6,8] [--nuclei-passes generic,tech,tp,dns,fp]
+# Usage: recon.sh --run-id ID [--inventory-only] [--from-phase N] [--phases 6,8] [--nuclei-passes generic,tech,tp,dns,fp,stack]
 #        recon.sh --run-id ID-recheck --recheck BASE_RUN_ID                 daily recheck (see below)
 #        SCAN_LAB=1 recon.sh --run-id ID --targets-file FILE --lab-cidr CIDR  lab run against a local target only
 #        recon.sh --run-id ID --cve-check JOB_FILE                           targeted check (see below)
@@ -44,7 +44,9 @@
 #   6 portscan    nmap on addresses that pass scope.portscan_allowed only
 #   7 tls         sslscan on every https host
 #   8 nuclei      owned+cdn_fronted+unverified: non-intrusive set ; third_party: takeover/misconfig/dns ;
-#                 fp: info-level technology-detect templates (inventory only, never a finding)
+#                 fp: info-level technology-detect templates (inventory only, never a finding) ;
+#                 stack: per host, the indexed templates whose product is mapped from a component detected on that
+#                 host in this run (pipeline/stack.py, config/stack_products.txt)
 #   9 manifest    tool versions, profiles, coverage, counts, phase exit codes -> manifest.json ; touch .done
 # Critical (abort the run, non-zero exit, before any later tool): scope loading, DNS proof, excluded-tags file,
 # enumerate, resolve, classify. Later phases depend on their output, and a half-built target list must never be
@@ -126,7 +128,7 @@ INVENTORY_ONLY=0
 INVENTORY_REASON=""
 FROM_PHASE=1
 PHASES=""           # comma-separated subset to run; empty = all from FROM_PHASE
-NUCLEI_PASSES="generic,tech,tp,dns,fp"   # --nuclei-passes: which nuclei passes phase 8 runs
+NUCLEI_PASSES="generic,tech,tp,dns,fp,stack"   # --nuclei-passes: which nuclei passes phase 8 runs
 RECHECK_BASE=""     # --recheck BASE: daily recheck on top of runs/BASE (see header)
 TARGETS_FILE=""     # --targets-file: lab mode
 CVE_JOB=""          # --cve-check JOB_FILE: targeted check (see header)
@@ -782,8 +784,8 @@ phase_cve_check(){
 phase_nuclei(){
   if [ -n "$CVE_JOB" ]; then phase_cve_check; return $?; fi
   # coverage per pass: a finding is only marked fixed by a pass that could have observed it (ingest.py)
-  cover_reset nuclei nuclei_tp nuclei_dns nuclei_fp
-  rm -f nuclei_errors_*.jsonl nuclei_failed_passes.txt
+  cover_reset nuclei nuclei_tp nuclei_dns nuclei_fp nuclei_stack
+  rm -f nuclei_errors_*.jsonl nuclei_failed_passes.txt nuclei_stack.jsonl stack_targets.txt stack_plan.json stack_result.json
   approval_ok || { echo "no valid scope/approval.json: nuclei refused"; return 1; }
   local etags
   etags=$(exclude_tags) || return 1
@@ -833,7 +835,7 @@ with open(os.path.join(run,"coverage","nuclei.txt"),"a") as f:
 PY
   local n; n=$(count nuclei_targets.txt)
   want(){ printf ',%s,' "$NUCLEI_PASSES" | grep -q ",$1,"; }
-  local pt=0 p; for p in generic tech tp dns fp; do want "$p" && pt=$((pt+1)); done
+  local pt=0 p; for p in generic tech tp dns fp stack; do want "$p" && pt=$((pt+1)); done
   pg_tool nuclei; pg_count passes_total "$pt"
   # PG_C_passes_done is set with printf -v (the PG_KEYS loop and pg_count), which shellcheck cannot follow
   # shellcheck disable=SC2154
@@ -879,10 +881,43 @@ PY
       "${common[@]}" -elog nuclei_errors_fp.jsonl -o nuclei_fp.jsonl >/dev/null || { rc=$?; echo "nuclei fp rc=$rc"; echo "fp $rc" >> nuclei_failed_passes.txt; }
   fi
   pass_done fp
-  for f in nuclei_owned nuclei_tech nuclei_tp nuclei_dns nuclei_fp; do [ -f "$f.jsonl" ] || : > "$f.jsonl"; echo "$f: $(count "$f.jsonl")"; done
+  if want stack; then
+    # stack pass: per host of class owned, cdn_fronted or unverified, the indexed templates whose declared product
+    # config/stack_products.txt maps from a component detected on that host in this run (pipeline/stack.py). Template
+    # files are named one by one (-t), plain HTTP templates only (-pt http), the excluded tags and the profile's as in
+    # every pass; hosts with the same list share one call; the tech pass's rates. Each call's -stats lines give the
+    # number of templates nuclei loaded, which stack.py result compares with the number it was given.
+    pg_tool nuclei-stack
+    gate nuclei-stack urls nuclei_targets.txt stack_targets.txt nuclei_stack || return 1
+    local lab_tpl=() calls=0 i t s0 s1 tpl
+    [ "$LAB" -eq 1 ] && [ -n "${SCAN_LAB_TEMPLATES:-}" ] && lab_tpl=(--lab-templates "$SCAN_LAB_TEMPLATES")
+    if python3 -I -B "$PIPE/stack.py" plan --root "$BASE" --run-dir "$RUN_DIR" --templates "$templates" --config "$CONF" \
+        --check-profile "$CHECK_PROFILE" "${lab_tpl[@]}"; then
+      calls=$(python3 -I -B -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["calls"]))' stack_plan.json) || calls=0
+      for ((i = 1; i <= calls; i++)); do
+        tpl=()
+        while IFS= read -r t; do [ -n "$t" ] && tpl+=(-t "$t"); done < "stack_calls/call-$i.templates"
+        s0=$(date +%s%3N)
+        nuclei -l "stack_calls/call-$i.targets" "${tpl[@]}" -pt http -etags "$etags" -rl "$NUC_TECH_RL" -c "$NUC_TECH_C" -bs "$NUC_TECH_BS" \
+          -timeout "$NUC_TIMEOUT" "${common[@]}" -elog "stack_calls/call-$i.errors" -o "stack_calls/call-$i.jsonl" >/dev/null \
+          2>"stack_calls/call-$i.stats"; rc=$?
+        s1=$(date +%s%3N)
+        printf '%d %s %s\n' "$rc" "$s0" "$s1" > "stack_calls/call-$i.rc"
+        echo "nuclei stack call $i: rc=$rc"
+        cat "stack_calls/call-$i.stats"
+      done
+      cat stack_calls/call-*.jsonl > nuclei_stack.jsonl 2>/dev/null || : > nuclei_stack.jsonl
+      if [ "$calls" -gt 0 ]; then cat stack_calls/call-*.errors > nuclei_errors_stack.jsonl 2>/dev/null || : > nuclei_errors_stack.jsonl; fi
+      python3 -I -B "$PIPE/stack.py" result --run-dir "$RUN_DIR" || echo "stack 1" >> nuclei_failed_passes.txt
+    else
+      echo "stack pass: no plan; no template ran"; echo "stack 1" >> nuclei_failed_passes.txt
+    fi
+  fi
+  pass_done stack
+  for f in nuclei_owned nuclei_tech nuclei_tp nuclei_dns nuclei_fp nuclei_stack; do [ -f "$f.jsonl" ] || : > "$f.jsonl"; echo "$f: $(count "$f.jsonl")"; done
   # -elog: one line per request nuclei could not complete (timeout, reset, ...), with its host. ingest.py does not
   # mark a nuclei finding fixed on a host that had such an error in the pass that would have observed it.
-  for p in generic tech tp dns fp; do [ -f "nuclei_errors_$p.jsonl" ] && echo "nuclei $p errors: $(count "nuclei_errors_$p.jsonl") request(s)"; done
+  for p in generic tech tp dns fp stack; do [ -f "nuclei_errors_$p.jsonl" ] && echo "nuclei $p errors: $(count "nuclei_errors_$p.jsonl") request(s)"; done
   return 0
 }
 
@@ -963,6 +998,18 @@ try: sr=json.load(open(os.path.join(run,"seed_read.json")))
 except Exception: sr={}
 try: src=json.load(open(os.path.join(run,"sources.json")))
 except Exception: src={}
+# the stack pass (pipeline/stack.py): counts only; the caps, the lists a cap cut, and the calls that did not complete
+stack=None
+try:
+    sp=json.load(open(os.path.join(run,"stack_plan.json")))
+    try: sres=json.load(open(os.path.join(run,"stack_result.json")))
+    except Exception: sres={"calls":[]}
+    stack={"template_cap":sp["template_cap"],"call_cap":sp["call_cap"],"hosts_considered":sp["hosts_considered"],
+           "hosts_with_products":sp["hosts_with_products"],"calls":len(sp["calls"]),
+           "template_files":sum(c["templates"] for c in sp["calls"]),
+           "hosts_cut_by_template_cap":len(sp["cut_by_template_cap"]),"hosts_dropped_by_call_cap":len(sp["dropped_by_call_cap"]),
+           "calls_complete":sum(1 for c in sres.get("calls",[]) if c.get("complete") is True),"kev_version":sp.get("kev_version")}
+except Exception: stack=None
 seed={"status":sr.get("status","not-read") if isinstance(sr.get("status"),str) else "not-read",
       "lines":int(sr.get("lines") or 0),"read":int(sr.get("kept") or 0),
       "passed_gate":sum(1 for v in src.values() if isinstance(v,list) and "seed" in v) if sr.get("status")=="read" else 0}
@@ -987,10 +1034,11 @@ m={
  "nuclei_templates_dir":tdir,"nuclei_template_count":tcount,
  "counts":{k:cnt(k+".txt") for k in ("subdomains","resolved_hosts","owned_hosts","cdn_hosts","unverified_hosts","tp_hosts","internal_hosts","dead_hosts","owned_ips","https_hosts","all_urls","nuclei_targets")},
  "coverage":{s:len(lines(os.path.join("coverage",s+".txt"))) for s in ("dns","http","nmap","sslscan","nuclei","nuclei_tp","nuclei_dns","nuclei_fp")},
- "nuclei_errors":{p:cnt(f"nuclei_errors_{p}.jsonl") for p in ("generic","tech","tp","dns","fp","cve") if os.path.exists(os.path.join(run,f"nuclei_errors_{p}.jsonl"))},
+ "nuclei_errors":{p:cnt(f"nuclei_errors_{p}.jsonl") for p in ("generic","tech","tp","dns","fp","stack","cve") if os.path.exists(os.path.join(run,f"nuclei_errors_{p}.jsonl"))},
  "nuclei_failed_passes":sorted({l.split()[0] for l in lines("nuclei_failed_passes.txt") if l.split()}),
  "scope_rejected":cnt("scope_rejected.jsonl"),
- "findings_raw":{k:cnt(k+".jsonl") for k in ("nuclei_owned","nuclei_tech","nuclei_tp","nuclei_dns","nuclei_fp")+(("nuclei_cve",) if cve=="1" else ())},
+ "findings_raw":{k:cnt(k+".jsonl") for k in ("nuclei_owned","nuclei_tech","nuclei_tp","nuclei_dns","nuclei_fp")+(("nuclei_cve",) if cve=="1" else ("nuclei_stack",))},
+ "stack":stack,
  "fingerprint_raw":{"whatweb":cnt("whatweb.json"),"waf_targets":cnt("waf_targets.txt"),"fp_targets":cnt("fp_targets.txt")},
  "phases":phases,
 }

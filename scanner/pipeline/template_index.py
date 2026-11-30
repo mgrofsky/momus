@@ -35,6 +35,9 @@ import sys
 
 INDEX_FILE = ".momus-template-index"
 INDEX_SCHEMA = "momus-template-set-index-v1"
+PRODUCTS_FILE = ".momus-template-products"
+PRODUCTS_SCHEMA = "momus-template-products-v2"
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 PUBLISHED_SCHEMA = "momus-template-index-v1"
 PUBLISHED_DIR, PUBLISHED_FILE = "templates", "index.json"
 MAX_TEMPLATE_BYTES = 1 << 20
@@ -135,8 +138,15 @@ def read_template(text):
 
 
 def _read(text):
+    found, seen = _scan(text, WANTED, CONTAINERS)
+    return _fields(found, seen)
+
+
+def _scan(text, wanted, containers):
+    """(found, seen): the raw values of the wanted paths and the keys seen in each container, read with the strict
+    rules above; Unreadable otherwise."""
     found = {}          # path -> the raw value after "key:" (a string), or the list of its block items
-    seen = {c: set() for c in CONTAINERS}
+    seen = {c: set() for c in containers}
     child_indent = {(): 0}   # container -> the indentation of its keys (the first key sets it)
     stack = []          # [(indent, key)]: the open block-mapping keys
     block = None        # indent of a key whose block scalar is being skipped
@@ -166,11 +176,11 @@ def _read(text):
                 stack.pop()
             path = tuple(k for _, k in stack)
         if item:
-            if path in WANTED:
+            if path in wanted:
                 if not isinstance(found.get(path), list):
                     raise Unreadable("list items after a value")
                 found[path].append(_scalar(body[1:]))
-            elif path in CONTAINERS:
+            elif path in containers:
                 raise Unreadable("a list item where keys are expected")
             else:
                 content = body[1:].strip()
@@ -178,10 +188,10 @@ def _read(text):
                 if BLOCK_SCALAR_RE.match(content) or (km and BLOCK_SCALAR_RE.match((km.group(2) or "").strip())):
                     block = indent              # "- |" or "- key: |": the block's lines are deeper than the dash
             continue
-        if path in WANTED:
+        if path in wanted:
             raise Unreadable("a line inside a value that is read")
         m = KEY_RE.match(body.rstrip())
-        if path in CONTAINERS:
+        if path in containers:
             if not m:
                 raise Unreadable("a line that is not a plain key where keys are expected")
             if child_indent.setdefault(path, indent) != indent:
@@ -192,14 +202,14 @@ def _read(text):
         if value.startswith("#"):
             value = ""
         full = path + (key,)
-        if path in CONTAINERS:
+        if path in containers:
             if key in seen[path] or key == "<<":
                 raise Unreadable("a duplicate or merge key")
             seen[path].add(key)
-        if full in CONTAINERS and value:
+        if full in containers and value:
             raise Unreadable("a mapping read as a value")
         if BLOCK_SCALAR_RE.match(value):
-            if full in WANTED:
+            if full in wanted:
                 raise Unreadable("a block scalar where a value is read")
             block = indent
             continue
@@ -207,10 +217,14 @@ def _read(text):
             _strip_comment(value)                   # refuses a quote that does not close on its line
         elif value[:1] in ("[", "{") and not _strip_comment(value).endswith(("]", "}")):
             raise Unreadable("a flow collection that does not close on its line")
-        if full in WANTED:
+        if full in wanted:
             found[full] = value if value else []
         if not value:
             stack.append((indent, key))
+    return found, seen
+
+
+def _fields(found, seen):
     if not isinstance(found.get(("id",)), str) or "info" not in seen[()]:
         raise Unreadable("no id or no info block")
     tid = _scalar(found[("id",)])
@@ -238,6 +252,49 @@ def _read(text):
             raise Unreadable(f"more than 64 values of {name}")
         out[name] = sorted(clean)
     return out
+
+
+# ---------------------------------------------------------------- the product a template declares
+# Read apart from the index fields, with the same strict line reader: a template whose product cannot be read is still
+# indexed, with no product. info.metadata is a container here only, so a template the index reads is never skipped
+# because of its metadata.
+PRODUCT_CONTAINERS = CONTAINERS + (("info", "metadata"),)
+PRODUCT_WANTED = {("info", "classification", "cpe"): "cpe", ("info", "metadata", "vendor"): "vendor",
+                  ("info", "metadata", "product"): "product"}
+VENDOR_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+PRODUCT_FIELD_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}(?:\\!)?$")
+# a CPE 2.3 name of an application: cpe:2.3:a:VENDOR:PRODUCT and eight more fields with no colon, escape or space
+CPE_RE = re.compile(r"^cpe:2\.3:a:([a-z0-9][a-z0-9_.-]{0,63}):([a-z0-9][a-z0-9_.-]{0,63}(?:\\!)?)(?::[^:\\\s]+){8}$")
+PRODUCT_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}:[a-z0-9][a-z0-9_.-]{0,63}(?:\\!)?$")   # vendor:product
+
+
+def read_product(text):
+    """The product a template declares, as "vendor:product" (lower case), or None. From info.classification.cpe (an
+    application CPE 2.3 name) and info.metadata vendor and product (two plain scalars). None when the template
+    declares neither, when a declared value is outside its strict form or is a list, when only one of vendor and
+    product is given, when the CPE and the metadata name different products, or when the reader refuses the file."""
+    try:
+        found, _ = _scan(text, PRODUCT_WANTED, PRODUCT_CONTAINERS)
+        cpe, vendor, product = (found.get(("info", "classification", "cpe")), found.get(("info", "metadata", "vendor")),
+                                found.get(("info", "metadata", "product")))
+        pairs = set()
+        if cpe is not None:
+            if not isinstance(cpe, str):
+                return None
+            m = CPE_RE.fullmatch(_scalar(cpe).lower())
+            if not m:
+                return None
+            pairs.add(f"{m.group(1)}:{m.group(2)}")
+        if vendor is not None and product is not None:
+            if not isinstance(vendor, str) or not isinstance(product, str):
+                return None
+            v, p = _scalar(vendor).lower(), _scalar(product).lower()
+            if not VENDOR_RE.fullmatch(v) or not PRODUCT_FIELD_RE.fullmatch(p):
+                return None
+            pairs.add(f"{v}:{p}")
+        return pairs.pop() if len(pairs) == 1 else None
+    except Unreadable:
+        return None
 
 
 # ---------------------------------------------------------------- reading a set
@@ -295,10 +352,12 @@ def walk(root):
     return out
 
 
-def build(root, version=None, now=None):
+def build(root, version=None, now=None, products=None):
     """The index of the set in root: {"schema", "version", "created_at", "files", "read", "skipped", "not_checks",
     "templates"}. Only plain HTTP templates under http/ are indexed (is_check_template); a template the reader cannot
-    read is counted in skipped, a readable one that is no plain HTTP template in not_checks."""
+    read is counted in skipped, a readable one that is no plain HTTP template in not_checks. products: a dict filled
+    with {path: {"sha256": the file's SHA-256 as read, "product": "vendor:product" or None (read_product)}} for every
+    indexed template."""
     base = os.path.realpath(root)
     rows, skipped, files, other = [], 0, 0, 0
     for rel in walk(root):
@@ -321,6 +380,8 @@ def build(root, version=None, now=None):
             other += 1
             continue
         rows.append({"path": rel, **{k: v for k, v in t.items() if k != "keys"}})
+        if products is not None:
+            products[rel] = {"sha256": hashlib.sha256(raw).hexdigest(), "product": read_product(raw.decode("utf-8"))}
     return {"schema": INDEX_SCHEMA, "version": version if isinstance(version, str) and VERSION_RE.fullmatch(version) else None,
             "created_at": (now or dt.datetime.now(dt.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "files": files, "read": len(rows), "skipped": skipped, "not_checks": other, "templates": rows}
@@ -412,6 +473,60 @@ def load_index(root):
     except (ValueError, UnicodeDecodeError, RecursionError):
         return None
     return check_index(doc)
+
+
+# ---------------------------------------------------------------- the products file
+def write_products(root, index, products):
+    """PRODUCTS_FILE in root: every indexed template's SHA-256 at build and its product (or null), bound to the index
+    written with it (its created_at and version): a dot-named temporary file, then one rename. Returns its path."""
+    doc = {"schema": PRODUCTS_SCHEMA, "index_created_at": index["created_at"], "version": index["version"],
+           "templates": {k: {"sha256": products[k]["sha256"], "product": products[k]["product"]} for k in sorted(products)}}
+    path = os.path.join(root, PRODUCTS_FILE)
+    tmp = os.path.join(root, f".{PRODUCTS_FILE}.tmp-{os.getpid()}")
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    _write_new(tmp, json.dumps(doc, separators=(",", ":"), sort_keys=True) + "\n")
+    os.replace(tmp, path)
+    return path
+
+
+def check_products(doc, index):
+    """{path: {"sha256", "product"}} when doc is a products file in its strict form, bound to this index (the same
+    created_at and version) and naming exactly the paths the index holds, each with a SHA-256 (64 lower-case hex) and
+    a product (vendor:product) or null; else None (the set then has no products and no template runs by product)."""
+    if not isinstance(doc, dict) or not isinstance(index, dict) or set(doc) != {"schema", "index_created_at", "version", "templates"}:
+        return None
+    if doc["schema"] != PRODUCTS_SCHEMA or doc["index_created_at"] != index.get("created_at") or doc["version"] != index.get("version"):
+        return None
+    rows = doc["templates"]
+    paths = {t["path"] for t in index.get("templates") or []}
+    if not isinstance(rows, dict) or set(rows) != paths:
+        return None
+    out = {}
+    for k, v in rows.items():
+        if not isinstance(v, dict) or set(v) != {"sha256", "product"}:
+            return None
+        if not isinstance(v["sha256"], str) or not SHA256_RE.fullmatch(v["sha256"]):
+            return None
+        if v["product"] is not None and not (isinstance(v["product"], str) and PRODUCT_RE.fullmatch(v["product"])):
+            return None
+        out[k] = {"sha256": v["sha256"], "product": v["product"]}
+    return out
+
+
+def load_products(root, index):
+    """The checked products file of the set in root for its loaded index, or None (no file, a link, too large, not
+    strict JSON, not bound to this index, or a bad row)."""
+    if not root or not os.path.isdir(root) or index is None:
+        return None
+    raw = _read_regular(os.path.join(root, PRODUCTS_FILE), MAX_INDEX_BYTES)
+    if raw is None:
+        return None
+    try:
+        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dup)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    return check_products(doc, index)
 
 
 # ---------------------------------------------------------------- what a cve-check job may run
@@ -519,11 +634,15 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd == "build":
         version = a.version if a.version else (version_from(a.version_from) if a.version_from else None)
-        ix = build(a.templates, version)
+        prods = {}
+        ix = build(a.templates, version, products=prods)
         write_index(a.templates, ix)
+        write_products(a.templates, ix, prods)
         n = sum(1 for t in ix["templates"] if t["cves"])
-        print(f"template index: {ix['files']} files; {ix['read']} plain HTTP templates indexed ({n} declaring a CVE id); "
-              f"{ix['not_checks']} not plain HTTP templates; {ix['skipped']} skipped (not read unambiguously)")
+        np = sum(1 for v in prods.values() if v["product"])
+        print(f"template index: {ix['files']} files; {ix['read']} plain HTTP templates indexed ({n} declaring a CVE id, "
+              f"{np} declaring a product); {ix['not_checks']} not plain HTTP templates; {ix['skipped']} skipped "
+              "(not read unambiguously)")
         return 0
     return 2
 

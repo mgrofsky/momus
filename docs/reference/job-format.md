@@ -168,7 +168,8 @@ Lab mode is for testing against a private lab network. The scanner accepts `lab`
 
 Both keys are required. `lab` is refused on any type other than `inventory`, `full`, `version-watch`, and `cve-check`
 (`lab: only inventory and full jobs, version-watch jobs and cve-check jobs can be lab runs`). A lab job may have an
-empty `scope.domains`.
+empty `scope.domains`. The lab's detection template (`/opt/lab-templates`) is run only for a lab `full` or `cve-check`
+job, never for an inventory.
 
 ## `options`
 
@@ -247,7 +248,7 @@ whole job (`host-gate`). A host with no known URL is reported `no known endpoint
 |---|---|---|---|---|
 | `scope-sync` | Writes the scope, checks the DNS proof of every domain that has an ownership entry (DNS lookups only), and publishes `scope_status.json`. Runs no scan tool. | yes | no | no |
 | `inventory` | Discovery only: enumerate, resolve, probe, classify, fingerprint; then ingest, snapshot, and report. Records the inventory an approval can name. | yes | yes | no |
-| `full` | The inventory phases for every DNS-verified domain; with a valid approval, also port scan, TLS scan, and templates on approved hosts; then ingest, snapshot, report, and `held_back.json`. | yes | yes | yes |
+| `full` | The inventory phases for every DNS-verified domain; with a valid approval, also port scan, TLS scan, and templates on approved hosts (six nuclei passes, the last the stack pass: per host, the templates its detected components select); then ingest, snapshot, report, and `held_back.json`. | yes | yes | yes |
 | `recheck` | Re-tests the hosts with open findings, without discovery. Needs a valid approval. Same hold-back rules as `full`. | yes | no | yes |
 | `version-watch` | Checks this job's DNS proof first (skipped in lab mode; if the check cannot run, the job fails and nothing is probed), then reads product versions from response headers for each watch and publishes the results. Held-back hosts are still watched. | yes | yes | no |
 | `update-templates` | Downloads a new template set and switches to it only when it holds more than 1,000 templates. Needs outbound network. | no | no | no |
@@ -349,7 +350,7 @@ Each lane:
 | `state` | string | always | `waiting`, `running`, `done`, `skipped`, `failed` |
 | `started_at` | string | once the lane ran | the start, UTC, `YYYY-MM-DDTHH:MM:SSZ` |
 | `ended_at` | string | `done` and `failed` | the end |
-| `tool` | string | `running` only, when a tool is known | `dig`, `seed`, `subfinder`, `assetfinder`, `crtsh`, `dnsrecon`, `dnsx`, `httpx`, `classify`, `whatweb`, `wafw00f`, `enrich`, `hold-back`, `nmap`, `sslscan`, `nuclei`, `curl` |
+| `tool` | string | `running` only, when a tool is known | `dig`, `seed`, `subfinder`, `assetfinder`, `crtsh`, `dnsrecon`, `dnsx`, `httpx`, `classify`, `whatweb`, `wafw00f`, `enrich`, `hold-back`, `nmap`, `sslscan`, `nuclei`, `nuclei-stack` (the stack pass of phase 8), `curl` |
 | `counts` | object | recon lanes with a counter | `recon:1-enumerate`: `hosts_found`; `recon:2-resolve`: `hosts_resolved`; `recon:3-probe`: `hosts_answering`; `recon:6-portscan`: `bursts_done`, `bursts_total`; `recon:8-nuclei`: `passes_done`, `passes_total` |
 | `skip` | string | `skipped` only | `inventory` (an inventory job runs no active phase), `no-approval` (a `full` or `recheck` job without a valid approval ran as an inventory), `lab` (a lab job checks no DNS proof), `not-run` (the job ended before this phase) |
 
@@ -375,7 +376,8 @@ critical (only 1, 2 and 4 stop the run), so a `done` job can hold a `failed` lan
 **Counters** (`progress.counts` and lane `counts`): `hosts_found` (names that passed the scope gate after
 enumeration), `hosts_resolved` (hosts with an address that passed the address gate), `hosts_answering` (hosts that
 answered over HTTP), `bursts_done` and `bursts_total` (port-scan bursts), `passes_done` and `passes_total` (the
-template passes this run asked for; a pass with no target counts as done).
+template passes this run asked for, at most six in a full run or a recheck: generic, technology, third-party,
+DNS-template, fingerprint, and stack; a pass with no target counts as done).
 
 **Where the values come from.** recon writes `progress.json` in its run folder (the phase number, a tool key and
 integers only). The runner copies from it only through its own fixed tuples: phase numbers 0 to 9, a tool key from

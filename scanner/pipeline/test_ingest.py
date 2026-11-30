@@ -584,6 +584,137 @@ class TestTargetedOnlyFindings(unittest.TestCase):
         self.assertEqual(self.status(), {"a.example.test cve-2099-0001-check": "fixed"})
 
 
+class TestStackPass(unittest.TestCase):
+    """A finding the stack pass raised is marked fixed only by a full run or recheck whose stack pass ran its template
+    on its host in a complete call; a failed or absent stack pass fixes nothing; other findings are untouched."""
+    HOSTS = TestFixedEndToEnd.HOSTS
+    setUp, tearDown = TestFixedEndToEnd.setUp, TestFixedEndToEnd.tearDown
+    ingest, status = TestFixedEndToEnd.ingest, TestFixedEndToEnd.status
+    rows = TestTargetedCheck.rows
+    TPL = "CVE-2099-0002"
+
+    def make_run(self, run_id, generic=(), stack=(), plan=None, result=None, passes="generic,tech,tp,dns,fp,stack",
+                 errors=(), gone=()):
+        """generic, stack: [(host, template id)] observed by the generic pass and by the stack pass. plan: {host:
+        [template ids]} the stack pass ran, one call per host; result: {host: (rc, loaded)} per call (default: complete)."""
+        TestFixedEndToEnd.make_run(self, run_id, [(h, t, ("exposure",)) for h, t in generic], coverage={"nuclei": self.HOSTS})
+        d = os.path.join(self.root, "runs", run_id)
+        m = json.load(open(os.path.join(d, "manifest.json")))
+        m["nuclei_passes"] = passes
+        json.dump(m, open(os.path.join(d, "manifest.json"), "w"))
+        with open(os.path.join(d, "nuclei_stack.jsonl"), "w") as f:
+            for h, t in stack:
+                f.write(json.dumps(rec(t, h, "high", tags=("cve",), matched=f"https://{h}/", cves=[self.TPL])) + "\n")
+        with open(os.path.join(d, "nuclei_errors_stack.jsonl"), "w") as f:
+            for h, t in errors:
+                f.write(json.dumps({"template": t, "input": f"https://{h}/x", "address": f"{h}:443", "kind": "unknown-error"}) + "\n")
+        if plan is not None:
+            calls, res = [], []
+            for n, (h, tids) in enumerate(sorted(plan.items()), 1):
+                calls.append({"call": n, "hosts": [h], "template_ids": tids, "templates": len(tids)})
+                rc, loaded = (result or {}).get(h, (0, len(tids)))
+                res.append({"call": n, "rc": rc, "templates_given": len(tids), "templates_loaded": loaded,
+                            "complete": rc == 0 and loaded == len(tids)})
+            json.dump({"calls": calls, "retest_gone": [list(g) for g in gone]}, open(os.path.join(d, "stack_plan.json"), "w"))
+            json.dump({"calls": res}, open(os.path.join(d, "stack_result.json"), "w"))
+
+    def base(self):
+        # a: raised by the stack pass; b: the same template raised by the generic pass; a exposed-panel: generic
+        self.make_run("2030-01-01", generic=[("b.example.test", self.TPL), ("a.example.test", "exposed-panel")],
+                      stack=[("a.example.test", self.TPL)], plan={"a.example.test": [self.TPL]})
+        self.ingest("2030-01-01")
+        self.assertEqual(self.rows("SELECT f.hostname FROM stack_observed s JOIN findings f USING(finding_key)"), [("a.example.test",)])
+
+    def test_a_complete_stack_call_that_ran_the_template_fixes_it(self):
+        self.base()
+        self.make_run("2030-01-02", plan={"a.example.test": [self.TPL]})
+        self.ingest("2030-01-02")
+        self.assertEqual(self.status(), {"a.example.test " + self.TPL: "fixed", "b.example.test " + self.TPL: "fixed",
+                                         "a.example.test exposed-panel": "fixed"})
+
+    def test_a_failed_or_absent_stack_pass_fixes_nothing_it_raised(self):
+        self.base()
+        cases = [("absent: no stack in the passes", dict(passes="generic,tech,tp,dns,fp")),
+                 ("no plan or result files", dict()),
+                 ("the call exited non-zero", dict(plan={"a.example.test": [self.TPL]}, result={"a.example.test": (1, 1)})),
+                 ("nuclei loaded fewer templates", dict(plan={"a.example.test": [self.TPL]}, result={"a.example.test": (0, 0)})),
+                 ("the template was not in the host's list", dict(plan={"a.example.test": ["other-template"]})),
+                 ("the host was not in the plan", dict(plan={"b.example.test": [self.TPL]}))]
+        for n, (why, kw) in enumerate(cases, 2):
+            run = f"2030-01-{n:02}"
+            self.make_run(run, **kw)
+            self.ingest(run)
+            st = self.status()
+            self.assertEqual(st["a.example.test " + self.TPL], "open", why)
+            # the stack-pass finding stays visible in the run, as persistent; the other findings follow the usual rule
+            self.assertEqual(self.rows("SELECT o.state FROM finding_observations o JOIN findings f USING(finding_key) "
+                                       "WHERE o.run_id=? AND f.hostname='a.example.test' AND f.check_id=?", run, self.TPL),
+                             [("persistent",)], why)
+        self.assertEqual(st["b.example.test " + self.TPL], "fixed")         # raised by the generic pass: the usual rule
+        self.assertEqual(st["a.example.test exposed-panel"], "fixed")
+
+    def test_product_gone_the_finding_is_retested_and_fixed_on_a_clean_complete_call(self):
+        self.base()
+        # the product is no longer detected on a; the plan re-tests the finding's template there anyway
+        self.make_run("2030-01-02", plan={"a.example.test": [self.TPL]})
+        self.ingest("2030-01-02")
+        self.assertEqual(self.status()["a.example.test " + self.TPL], "fixed")
+
+    def test_retested_and_still_matched_stays_open(self):
+        self.base()
+        self.make_run("2030-01-02", stack=[("a.example.test", self.TPL)], plan={"a.example.test": [self.TPL]})
+        self.ingest("2030-01-02")
+        self.assertEqual(self.status()["a.example.test " + self.TPL], "open")
+        self.assertEqual(self.rows("SELECT o.state FROM finding_observations o JOIN findings f USING(finding_key) "
+                                   "WHERE o.run_id='2030-01-02' AND f.hostname='a.example.test' AND f.check_id=?", self.TPL),
+                         [("persistent",)])
+
+    def test_a_template_gone_from_the_set_follows_the_usual_rule(self):
+        self.base()
+        self.make_run("2030-01-02", plan={})                                     # not listed as gone: stays open
+        self.ingest("2030-01-02")
+        self.assertEqual(self.status()["a.example.test " + self.TPL], "open")
+        # the plan found the template no longer in the current set: like a technology-pass finding whose template left
+        # the set, a covered host and a pass that ran mark it fixed
+        self.make_run("2030-01-03", plan={}, gone=[("a.example.test", self.TPL)])
+        self.ingest("2030-01-03")
+        self.assertEqual(self.status()["a.example.test " + self.TPL], "fixed")
+
+    def test_a_template_gone_from_the_set_still_needs_the_pass_to_have_run(self):
+        self.base()
+        self.make_run("2030-01-02", plan={}, gone=[("a.example.test", self.TPL)], passes="generic,tech,tp,dns,fp")
+        self.ingest("2030-01-02")
+        self.assertEqual(self.status()["a.example.test " + self.TPL], "open")
+
+    def test_a_request_error_in_the_stack_call_keeps_it_open(self):
+        self.base()
+        self.make_run("2030-01-02", plan={"a.example.test": [self.TPL]}, errors=[("a.example.test", self.TPL)])
+        self.ingest("2030-01-02")
+        self.assertEqual(self.status()["a.example.test " + self.TPL], "open")
+
+    def test_once_another_pass_observes_it_the_usual_rule_applies(self):
+        self.base()
+        self.make_run("2030-01-02", generic=[("a.example.test", self.TPL)])
+        self.ingest("2030-01-02")
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM stack_observed"), [(0,)])
+        self.make_run("2030-01-03", passes="generic,tech,tp,dns,fp")
+        self.ingest("2030-01-03")
+        self.assertEqual(self.status()["a.example.test " + self.TPL], "fixed")
+
+    def test_observed_by_both_passes_is_one_finding_and_not_a_stack_finding(self):
+        self.make_run("2030-01-01", generic=[("a.example.test", self.TPL)], stack=[("a.example.test", self.TPL)],
+                      plan={"a.example.test": [self.TPL]})
+        self.ingest("2030-01-01")
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM findings WHERE check_id=?", self.TPL), [(1,)])
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM stack_observed"), [(0,)])
+
+    def test_a_targeted_check_is_unchanged(self):
+        self.base()
+        TestTargetedCheck.make_check(self, "2030-01-02", [], templates=(self.TPL,))
+        self.ingest("2030-01-02")
+        self.assertEqual(self.status()["a.example.test " + self.TPL], "fixed")    # the check re-ran it: its own rule
+
+
 class TestLabTemplateRead(unittest.TestCase):
     """A template file is read from the run's templates folder, and from the lab's only for a lab run in lab mode."""
     def test_roots(self):

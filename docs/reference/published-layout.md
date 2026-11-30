@@ -312,13 +312,23 @@ the new set is renamed into place, so a set never becomes current without its in
 no CVE checks. The scanner has no YAML library: a strict line reader takes only the fields it can read unambiguously
 and skips a template it cannot, and the job's status counts the skipped ones.
 
+Beside it, `.momus-template-products` (schema `momus-template-products-v1`) gives the product each indexed template
+declares, as `vendor:product` in lower case, keyed by path: from `info.classification.cpe` (an application CPE 2.3
+name) and from `info.metadata.vendor` with `info.metadata.product`, read by the same strict line reader. A template
+declares no product when it names neither, when a value is outside its strict form or is a list, when it gives only
+one of vendor and product, or when the CPE and the metadata name different products. The file carries the index's
+`created_at` and version and is read only with the index it was written with; a set without a valid products file has
+no template with a product. Both files are written together, at image build and by an `update-templates` job. The
+stack pass of a full run or a recheck reads the products; `index.json` holds none of them and is unchanged by them.
+
 The brain reads `index.json` as untrusted input (`brain/app/checks.py`), from its background tick only, with the rules
 of the feed files: the fixed name, a regular file opened without following a link, its cap checked on the open handle,
 strict JSON (no repeated key, no NaN), these exact keys, strict ids, no repeated id, and the row cap. One bad row
 refuses the file: the brain keeps the rows it loaded before and shows a fixed reason on Settings.
 
 In lab mode, `compose.lab.yaml` mounts the lab's one detection template, `demo/templates/`, read-only at
-`/opt/lab-templates`. A scanner in lab mode adds it to `index.json`, and only a lab `cve-check` job may run it.
+`/opt/lab-templates`. A scanner in lab mode adds it to `index.json`, and only a lab `cve-check` job or the stack pass
+of a lab `full` job may run it. It declares the product PHP, which three of the demo target's sites report.
 
 ## What is never published
 
@@ -335,4 +345,4 @@ brain has no access to them.
 | `data/scan.sqlite` | The live scan database. Only snapshot copies are published. |
 | `reports/` | The report files before they are copied to the published folder |
 | `version-watch/` | The version-watch state folder that `published/version-watch/` mirrors |
-| `templates/` | Template sets downloaded by `update-templates` jobs, each with its own index file |
+| `templates/` | Template sets downloaded by `update-templates` jobs, each with its own index and products files |

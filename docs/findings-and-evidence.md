@@ -255,12 +255,55 @@ The tests that show it: `scanner/pipeline/test_ingest.py::TestTargetedCheck::tes
 `scanner/pipeline/test_ingest.py::TestTargetedOnlyFindings::test_a_host_that_is_gone_is_not_carried`,
 `scanner/pipeline/test_ingest.py::TestTargetedOnlyFindings::test_a_targeted_only_finding_closes_by_a_check_that_does_not_match`.
 
+### The stack pass
+
+The stack pass of a full run or a recheck runs on each host only the templates its detected components select
+([scope and authorization](scope-and-authorization.md#9-host-classes-and-what-each-receives)). Ingest reads its
+results like the technology pass's, with the same finding key rule, so a finding both passes raise is one finding,
+stored once. The technology pass picks its templates inside nuclei and records nothing of which ran, so the stack pass
+may request a template the technology pass already ran on a host.
+
+A finding that only the stack pass raised in a full run or a recheck is recorded as a stack-pass finding (table
+`stack_observed`) until another pass of a full run or a recheck observes it. Such a finding is marked fixed only by a
+full run or a recheck whose stack pass ran its template on its host in a complete call: the call exited 0 and nuclei
+loaded every template it was given (`stack_plan.json` and `stack_result.json` in the run folder). The coverage and
+failed-request rules of every run still apply. Otherwise it is carried forward as persistent. A failed or absent stack
+pass fixes none of them. Once another pass has observed the finding, the usual rules apply. A targeted check handles
+these findings as it handles any other.
+
+Every later stack pass re-tests such a finding: its template goes first in its host's list, whatever is detected on
+the host now, so a finding stays open only while it still matches, or while no complete call could re-run it. The
+re-test template must still be in the current template set's index as a plain HTTP template, carry no always-excluded
+tag, and, under the safe profile, no active tag; no severity rule applies. When it no longer is in the current set or
+no longer passes those rules, the plan lists the finding (`retest_gone` in `stack_plan.json`) and ingest handles it as
+it handles a technology-pass finding whose template left the set: with no observation, it is marked fixed when the
+pass ran on a covered host, under the coverage, request-error, and profile rules of every run. When a host has more
+re-test templates than the cap of 100 templates per host, those past the cap do not run that run, are listed
+(`retest_cut`), and their findings stay open and are carried forward.
+
+The tests that show it: `scanner/pipeline/test_ingest.py::TestStackPass::test_a_complete_stack_call_that_ran_the_template_fixes_it`,
+`scanner/pipeline/test_ingest.py::TestStackPass::test_product_gone_the_finding_is_retested_and_fixed_on_a_clean_complete_call`,
+`scanner/pipeline/test_ingest.py::TestStackPass::test_retested_and_still_matched_stays_open`,
+`scanner/pipeline/test_ingest.py::TestStackPass::test_a_template_gone_from_the_set_follows_the_usual_rule`,
+`scanner/pipeline/test_ingest.py::TestStackPass::test_a_template_gone_from_the_set_still_needs_the_pass_to_have_run`,
+`scanner/pipeline/test_stack.py::Retest::test_a_host_with_no_product_now_gets_its_open_findings_templates`,
+`scanner/pipeline/test_stack.py::Retest::test_retest_goes_first_and_skips_the_severity_rule_not_the_tag_rules`,
+`scanner/pipeline/test_stack.py::Retest::test_caps_cut_product_matches_first_then_retests`,
+`scanner/pipeline/test_stack.py::Retest::test_the_call_cap_keeps_calls_with_retests_first`,
+`scanner/pipeline/test_ingest.py::TestStackPass::test_a_failed_or_absent_stack_pass_fixes_nothing_it_raised`,
+`scanner/pipeline/test_ingest.py::TestStackPass::test_a_request_error_in_the_stack_call_keeps_it_open`,
+`scanner/pipeline/test_ingest.py::TestStackPass::test_once_another_pass_observes_it_the_usual_rule_applies`,
+`scanner/pipeline/test_ingest.py::TestStackPass::test_observed_by_both_passes_is_one_finding_and_not_a_stack_finding`,
+`scanner/pipeline/test_ingest.py::TestStackPass::test_a_targeted_check_is_unchanged`.
+
 ### The failed-request rule
 
 This rule applies to nuclei findings only. A nuclei check whose request timed out looks to nuclei the same as a check that ran and did not match. So each nuclei pass writes an error log: one line for each request it could not complete, with the template, the URL, the host, and an error kind. A nuclei finding is not marked fixed when, in the pass that observes it, its host had:
 
 - a failed request under the finding's own template id (read from the template file in the run's template folder, or else taken from the file name); or
 - a request that got **no answer at all** at the same URL path the finding matched at. "No answer" means one of the error kinds `network-temporary-error`, `network-permanent-error`, or `deadline-error`: a timeout, a refused or closed port, or a failed name lookup.
+
+The stack pass's error log counts with those of the generic and technology passes: all three observe HTTP findings.
 
 The path rule exists because nuclei often sends one request for several templates that ask for the same thing, and logs a failure under only one of them. Errors of other kinds (`unknown-error`, or a line with no kind) count only against their own template. Those cover requests that did get an answer the template could not read, and non-HTTP probes, so an unrelated check's error does not hold every finding on the host open.
 

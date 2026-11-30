@@ -1,0 +1,52 @@
+# Component names, as the fingerprint phase records them (pipeline/fingerprint.py CATALOG), mapped to the product a
+# nuclei template declares (vendor:product, as in its classification CPE or its metadata vendor and product). The full
+# scan's stack pass runs on a host the indexed templates whose product is mapped here from a component detected on
+# that host in the same run. Names are compared exactly, with case folded; there is no substring or fuzzy match.
+# One line per component and product, separated by one tab. The products are the curated product map of vulnerability
+# lookups (brain/app/nvd/products.py); brain/tests/test_stack_products.py keeps the two lists equal.
+PHP	php:php
+nginx	f5:nginx
+Apache	apache:http_server
+OpenSSL	openssl:openssl
+OpenSSH	openbsd:openssh
+Node.js	nodejs:node.js
+WordPress	wordpress:wordpress
+Drupal	drupal:drupal
+Joomla	joomla:joomla\!
+IIS	microsoft:internet_information_services
+IIS	microsoft:internet_information_server
+Express	openjsf:express
+Next.js	vercel:next.js
+Laravel	laravel:laravel
+Laravel	laravel:framework
+Django	djangoproject:django
+jQuery	jquery:jquery
+jQuery UI	jqueryui:jquery_ui
+Bootstrap	getbootstrap:bootstrap
+Ruby on Rails	rubyonrails:rails
+Ruby on Rails	rubyonrails:ruby_on_rails
+OpenResty	openresty:openresty
+lighttpd	lighttpd:lighttpd
+LiteSpeed	litespeedtech:openlitespeed
+LiteSpeed	litespeedtech:litespeed_web_server
+Jetty	eclipse:jetty
+HAProxy	haproxy:haproxy
+MySQL	oracle:mysql
+MariaDB	mariadb:mariadb
+PostgreSQL	postgresql:postgresql
+Redis	redis:redis
+Exim	exim:exim
+Postfix	postfix:postfix
+Dovecot	dovecot:dovecot
+ProFTPD	proftpd:proftpd
+vsftpd	vsftpd_project:vsftpd
+phpMyAdmin	phpmyadmin:phpmyadmin
+Grafana	grafana:grafana
+Jenkins	jenkins:jenkins
+GitLab	gitlab:gitlab
+Magento	magento:magento
+Magento	adobe:magento
+Moodle	moodle:moodle
+Struts	apache:struts
+Kibana	elastic:kibana
+Elasticsearch	elastic:elasticsearch
