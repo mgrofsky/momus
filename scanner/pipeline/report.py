@@ -23,7 +23,7 @@ EXPOSURE_ORDER = ["credential", "data", "source", "config", "internal", "names",
 EXPOSURE_LABEL = {"credential": "Credentials readable", "data": "Customer or personal data readable", "source": "Source code readable",
                   "config": "Configuration readable", "internal": "Internal names and versions", "names": "File names only",
                   "nothing": "Nothing readable", "unknown": "Not triaged"}
-FIXLIST_COLS = ["apex", "hostname", "port", "band", "score", "exposure", "summary", "fix", "due", "finding_key", "check_id", "title", "matched", "items"]
+FIXLIST_COLS = ["apex", "hostname", "port", "band", "score", "importance", "exposure", "summary", "fix", "due", "finding_key", "check_id", "title", "matched", "items"]
 CLASS_LABEL = {"owned": "Owned", "unverified": "Unverified", "cdn_fronted": "CDN-fronted", "third_party": "Third-party", "internal": "Internal IP", "dead": "Unresolved", "excluded": "Excluded"}
 
 def sla_text(policy):
@@ -157,6 +157,11 @@ def main():
     has_exposure = any(r["name"] == "exposure" for r in q(db, "PRAGMA table_info(finding_observations)"))
     has_triage = bool(q(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='finding_triage'"))
     vcols += ", o.exposure" if has_exposure else ", NULL exposure"
+    # asset importance (importance.py): the importance each row was scored with, and the settings in effect at ingest
+    fo_cols = {r["name"] for r in q(db, "PRAGMA table_info(finding_observations)")}
+    vcols += ", COALESCE(o.importance, 'normal') importance" if "importance" in fo_cols else ", 'normal' importance"
+    importance = ({r["hostname"]: r["importance"] for r in q(db, "SELECT hostname, importance FROM asset_importance WHERE run_id=?", a.run_id)}
+                  if q(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='asset_importance'") else {})
     tcols, tjoin = ((", t.summary triage_summary, t.fix triage_fix, t.items_json triage_items, t.secrets_json triage_secrets",
                      " LEFT JOIN finding_triage t ON t.run_id=o.run_id AND t.finding_key=o.finding_key") if has_triage else
                     (", NULL triage_summary, NULL triage_fix, NULL triage_items, NULL triage_secrets", ""))
@@ -250,6 +255,7 @@ def main():
             if f["triage_summary"]: det.append(contains_block(f))
             if f["remediation"]: det.append(f"<p><b>Remediation:</b> {esc(f['remediation'])}</p>")
             det.append(f"<p class='muted'>Matched: <code>{esc(f['matched'])}</code> &middot; Source: {esc(f['source'])} / <code>{esc(f['check_id'])}</code> &middot; Tags: {esc(', '.join(tags))} &middot; Impact {esc(f['impact'])} &times; Likelihood {esc(f['likelihood'])}"
+                       + (f" &middot; Asset importance {esc(f['importance'])}" if f["importance"] != "normal" else "")
                        + (f" &middot; CVSS {esc(f['cvss'])}" if f["cvss"] else "") + f" &middot; First seen {esc(f['first_seen_run'])}</p>")
             if f["verdict"]: det.append(f"<p class='muted'>Verified: <b>{esc(f['verdict'].replace('_', ' '))}</b> &middot; {esc(f['verification'] or '')}</p>")
             if refs: det.append("<p class='muted'>Refs: " + " ".join((f"<a href='{safe_href(r)}' target='_blank' rel='noopener noreferrer'>[{j+1}]</a>" if safe_href(r) else f"[{j+1}] <code>{esc(r)}</code>") for j, r in enumerate(refs[:6])) + "</p>")
@@ -552,6 +558,7 @@ details summary{{cursor:pointer}}details p{{margin:6px 0}}.apex{{margin:10px 0;p
 <p class='muted'>Owned = direct A record, fully scanned. CDN-fronted = behind Cloudflare/Akamai/etc.; web checks only, edge IPs not port-scanned. Third-party = CNAME to a SaaS/hosting vendor; passive + takeover/misconfig checks only. Unresolved names are tracked for trend but never probed.</p>
 <div class='filters'><select id='aclass'><option value=''>All classes</option>{''.join(f"<option value='{k}'>{v}</option>" for k,v in CLASS_LABEL.items())}</select>
 <select id='aapex'><option value=''>All domains</option>{''.join(f"<option>{esc(x)}</option>" for x in apexes)}</select><input id='aq' placeholder='search' type='search'></div>
+<p class='muted'>Asset importance (set by an admin in the brain, counted in impact: low &minus;1, high +1, critical +2, within 1 to 5): {(", ".join(f"<code>{esc(h)}</code>: {esc(v)}" for h, v in sorted(importance.items()))) or "every asset is normal"}. Spreadsheet column: <code>importance</code> in <code>reports/{esc(a.run_id)}-inventory.csv</code> and <code>reports/{esc(a.run_id)}-fixlist.csv</code>.</p>
 <table id='assets'><thead><tr><th>Host</th><th>Class</th><th>IPs / CNAME</th><th>HTTP</th><th>Title</th><th>Hosting</th><th>CDN / WAF</th><th>Stack</th><th>TLS</th><th>Cert exp.</th></tr></thead><tbody>{''.join(asset_rows)}</tbody></table>
 
 <h2>Trends</h2>
@@ -595,11 +602,11 @@ details summary{{cursor:pointer}}details p{{margin:6px 0}}.apex{{margin:10px 0;p
         fh.write(page)
     inv_csv = os.path.join(a.root, "reports", f"{a.run_id}-inventory.csv")
     with open(inv_csv, "w", newline="") as f:
-        w = SafeWriter(f); w.writerow(PROFILE_COLS)
+        w = SafeWriter(f); w.writerow(PROFILE_COLS + ["importance"])
         for x in assets:
             pr = profiles.get(x["hostname"])
             if not pr: continue
-            w.writerow([x["hostname"], x["apex"], x["class"]] + [pr.get(k) for k in PROFILE_COLS[3:]])
+            w.writerow([x["hostname"], x["apex"], x["class"]] + [pr.get(k) for k in PROFILE_COLS[3:]] + [importance.get(x["hostname"], "normal")])
     comp_csv = os.path.join(a.root, "reports", f"{a.run_id}-components.csv")
     with open(comp_csv, "w", newline="") as f:
         w = SafeWriter(f); w.writerow(["hostname", "apex", "class", "category", "name", "version", "source", "evidence", "eol", "eol_date", "first_seen_run", "last_seen_run"])
@@ -626,7 +633,7 @@ details summary{{cursor:pointer}}details p{{margin:6px 0}}.apex{{margin:10px 0;p
     with open(fixlist_csv, "w", newline="") as fh:
         w = SafeWriter(fh); w.writerow(FIXLIST_COLS)
         for f in fixrows:
-            w.writerow([f["apex"], f["hostname"], f["port"], f["band"], f["score"], f["exposure"] or "", fix_summary(f), fix_text(f), due(f),
+            w.writerow([f["apex"], f["hostname"], f["port"], f["band"], f["score"], f["importance"], f["exposure"] or "", fix_summary(f), fix_text(f), due(f),
                         f["finding_key"], f["check_id"], f["title"], f["matched"], f["triage_items"] or "[]"])
     for link, target in (("latest.html", f"{a.run_id}.html"), ("latest-fixlist.csv", f"{a.run_id}-fixlist.csv"), ("latest-inventory.csv", f"{a.run_id}-inventory.csv"), ("latest-components.csv", f"{a.run_id}-components.csv"),
                          ("latest-certificates.csv", f"{a.run_id}-certificates.csv"), ("latest-ports.csv", f"{a.run_id}-ports.csv"), ("latest-domains.csv", f"{a.run_id}-domains.csv"), ("latest-endpoints.csv", f"{a.run_id}-endpoints.csv")):

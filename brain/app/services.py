@@ -3,7 +3,7 @@ import datetime as dt
 import os
 import re
 
-from . import audit, live, marks as marksm, published, queries, reasons, scheduler, scope as scopem, watches as watchesm
+from . import audit, importance as importancem, live, marks as marksm, published, queries, reasons, scheduler, scope as scopem, watches as watchesm
 
 KEY_RE = re.compile(r"[0-9a-f]{8,64}")           # always used with fullmatch
 COUNT_NAME_RE = re.compile(r"[a-z][a-z0-9_.-]{0,39}")   # a count or exit-code name shown on a job page; fullmatch
@@ -111,15 +111,17 @@ def asset_filters(q):
     host = q.get("host")
     host = host.strip().lower() if isinstance(host, str) else ""
     klass = q.get("class")
+    imp = q.get("importance")
     return {"host": host if ASSET_HOST_RE.fullmatch(host) else "",
             "klass": klass if isinstance(klass, str) and 0 < len(klass) <= 40 else "",
-            "open": q.get("open") == "1"}
+            "open": q.get("open") == "1",
+            "importance": imp if isinstance(imp, str) and imp in importancem.VALUES else ""}
 
 
 def assets(c, f=None):
     """The latest inventory's hosts, each with its count of open findings, and the classes present. f: the checked
     filters of asset_filters(); none by default (the API's list)."""
-    f = f or {"host": "", "klass": "", "open": False}
+    f = {"host": "", "klass": "", "open": False, "importance": "", **(f or {})}
     out = {"snapshot": snap_info(c), "run_id": None, "rows": [], "classes": [], "filters": dict(f), "filtered": False}
     if c.snap is not None:
         run_id = queries.latest_asset_run(c.snap)
@@ -128,12 +130,16 @@ def assets(c, f=None):
             if f["klass"] not in out["classes"]:
                 out["filters"]["klass"] = ""
             flt = out["filters"]
-            out["filtered"] = bool(flt["host"] or flt["klass"] or flt["open"])
+            out["filtered"] = bool(flt["host"] or flt["klass"] or flt["open"] or flt["importance"])
             out["run_id"], out["rows"] = queries.assets(c.snap, run_id, host=flt["host"] or None, klass=flt["klass"] or None,
                                                         with_open=flt["open"])
             counts = queries.open_counts(c.snap)
+            imp = importancem.all_settings(c.db)
             for r in out["rows"]:
                 r["open_findings"] = counts.get(r["hostname"], 0)
+                r["importance"] = imp.get(r["hostname"], importancem.DEFAULT)
+            if flt["importance"]:
+                out["rows"] = [r for r in out["rows"] if r["importance"] == flt["importance"]]
     return out
 
 
@@ -149,6 +155,8 @@ def asset(c, host, cert_page=1, tls_page=1, cand=None):
         from .nvd import views as nvd_views          # each component's vulnerability lookup state, in words
         nvd_views.component_lookups(c.settings, c.db, d["components"])
         d["candidates"] = candidates.for_host(c, host, **(cand or {}))     # kept apart from the findings
+        # the brain's setting (candidates count it at once) and what the newest scored run applied to the findings
+        d["importance"] = {"setting": importancem.get(c.db, host), "scored_with": importancem.scored_with(c.snap, host)}
     return d
 
 

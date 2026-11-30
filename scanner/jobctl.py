@@ -13,7 +13,8 @@ network and never runs a scan itself. Its own state (the scope it hands to every
   jobctl.py submit TYPE [options]        write one job file (TYPE: scope-sync, inventory, full, recheck,
                                          version-watch, update-templates, retention, cve-check); prints the job id.
                                          version-watch needs --watches-file FILE (a JSON list of watches);
-                                         cve-check needs --cve ID and --check-host NAME (each repeatable)
+                                         cve-check needs --cve ID and --check-host NAME (each repeatable);
+                                         --importance HOST=LEVEL sets an asset's importance (repeatable)
   jobctl.py status [JOB_ID]              print one job's status, or every job's state and the scope status
   jobctl.py wait JOB_ID [--timeout S]    wait until the job has a final state; exit 0 only for "done"
 
@@ -124,11 +125,21 @@ def cmd_approve(a, st):
     return 0
 
 
+def importance_entries(values):
+    """--importance HOST=LEVEL values as the job's asset_importance list, sorted by host (the runner checks them)."""
+    out = {}
+    for v in values or []:
+        host, _, level = v.partition("=")
+        out[host] = level
+    return [{"host": h, "importance": out[h]} for h in sorted(out)]
+
+
 def build_job(a, st):
     jid = a.id or f"{a.type}-{dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
     scope = {"domains": sorted(set(st.doc.get("domains", [])) | set(a.domain or [])),
              "exclude": a.exclude or [], "owned_ranges": a.owned_range or [], "approved_hosts": a.approved_host or [],
              "strict_sla_hosts": a.strict_sla_host or [], "ownership": st.ownership(),
+             "asset_importance": importance_entries(a.importance),
              "approval": st.doc.get("approval"), "check_profile": a.check_profile, "rate_profile": a.rate_profile,
              "evidence": a.evidence}
     job = {"schema": SCHEMA, "id": jid, "type": a.type, "created_at": iso(), "scope": scope}
@@ -230,6 +241,7 @@ def main(argv=None):
     p.add_argument("--domain", action="append"); p.add_argument("--exclude", action="append")
     p.add_argument("--owned-range", action="append"); p.add_argument("--approved-host", action="append")
     p.add_argument("--strict-sla-host", action="append")
+    p.add_argument("--importance", action="append", help="HOST=LEVEL: an asset's importance (low, normal, high, critical)")
     p.add_argument("--check-profile", default="safe", choices=("safe", "active"))
     p.add_argument("--rate-profile", default="low", choices=("low", "normal", "fast"))
     p.add_argument("--evidence", default="minimal", choices=("minimal", "excerpt"))

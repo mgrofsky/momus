@@ -53,6 +53,7 @@ import safefetch as SF
 import redact as R
 import minimize as M
 import feeds as FD
+import importance as IM
 CONFIG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config")
 
 # nuclei templates that describe what is there rather than what is wrong -> stored as asset tech, not findings
@@ -129,7 +130,16 @@ CREATE TABLE IF NOT EXISTS run_summary(run_id TEXT PRIMARY KEY, json TEXT);
 CREATE TABLE IF NOT EXISTS scan_observed(finding_key TEXT PRIMARY KEY, run_id TEXT);
 -- findings the stack pass raised and no other pass of a full run or a recheck has observed since (the latest such run)
 CREATE TABLE IF NOT EXISTS stack_observed(finding_key TEXT PRIMARY KEY, run_id TEXT);
+-- asset importance in effect at each run's ingest (scope/asset_importance.txt): the hosts that are not normal
+CREATE TABLE IF NOT EXISTS asset_importance(run_id TEXT, hostname TEXT, importance TEXT, PRIMARY KEY(run_id, hostname));
+-- open findings whose current numbers are in a later run than their last observation: the run whose row ingest scored
+-- again with the asset importance in effect (CURRENT_JOIN). No row: the last observation holds the current numbers.
+CREATE TABLE IF NOT EXISTS finding_scored(finding_key TEXT PRIMARY KEY, run_id TEXT);
 """
+# The row that holds each finding's current numbers: its finding_scored run when it has one, else its last observation.
+# brain/app/queries.py CURRENT_JOIN is a copy (brain/tests/test_importance.py keeps the two equal).
+CURRENT_JOIN = ("FROM findings f LEFT JOIN finding_scored s ON s.finding_key=f.finding_key LEFT JOIN finding_observations o "
+                "ON o.finding_key=f.finding_key AND o.run_id=COALESCE(s.run_id, f.last_seen_run)")
 EVIDENCE_TABLES = ("certificates", "tls_endpoints", "dns_records", "domain_posture", "host_ports", "asset_sources", "app_groups", "endpoints")
 # Per-host, per-run tables a recheck carries forward from the previous snapshot for the hosts it did not re-test.
 CARRY_TABLES = ("asset_observations", "asset_profiles", "asset_components", "certificates", "tls_endpoints", "host_ports",
@@ -160,6 +170,11 @@ def migrate(cur):
     for col in ("verdict", "verification", "exposure", "confidence", "reasons_json"):
         if col not in have:
             cur.execute(f"ALTER TABLE finding_observations ADD COLUMN {col} TEXT")
+    # importance: the asset's importance the row was scored with; base_impact: its impact before importance (rows
+    # ingested before the columns existed keep NULL, read as normal and as their impact)
+    for col, typ in (("importance", "TEXT"), ("base_impact", "INTEGER")):
+        if col not in have:
+            cur.execute(f"ALTER TABLE finding_observations ADD COLUMN {col} {typ}")
 
 def phases_ok(manifest):
     """Phase numbers that ran and exited 0 this run, or None when the manifest carries no phase records (older runs:
@@ -428,11 +443,73 @@ def prune_snapshots(cur, run_id):
         for t in CARRY_TABLES:
             cur.execute(f"DELETE FROM {t} WHERE run_id=? AND hostname NOT IN (SELECT hostname FROM recheck_hosts WHERE run_id=?)", (old, old))  # nosec B608 -- t is from the fixed CARRY_TABLES list; values are bound
         cur.execute("DELETE FROM finding_observations WHERE run_id=? AND finding_key IN (SELECT finding_key FROM findings WHERE hostname NOT IN "
-                    "(SELECT hostname FROM recheck_hosts WHERE run_id=?))", (old, old))
+                    "(SELECT hostname FROM recheck_hosts WHERE run_id=?)) AND finding_key NOT IN (SELECT finding_key FROM finding_scored "
+                    "WHERE run_id=?)", (old, old, old))
         cur.execute("DELETE FROM finding_triage WHERE run_id=? AND finding_key NOT IN (SELECT finding_key FROM finding_observations WHERE run_id=?)", (old, old))
         cur.execute("UPDATE runs SET snapshot=0 WHERE run_id=?", (old,))
         pruned.append(old)
     return pruned
+
+def apply_importance(cur, run_id, importance, pci_hosts):
+    """Every open finding of this run whose stored importance is not its host's setting now (rows carried from an
+    earlier run) is scored again from its base impact: impact, score, band, fix-by days and the importance reason
+    follow the setting; likelihood and confidence stay. Returns how many rows changed."""
+    rows = cur.execute("SELECT o.finding_key, f.hostname, o.impact, o.base_impact, o.likelihood, o.importance, o.reasons_json "
+                       "FROM finding_observations o JOIN findings f ON f.finding_key=o.finding_key WHERE o.run_id=?", (run_id,)).fetchall()
+    n = 0
+    for key, host, impact, base, lik, had, reasons in rows:
+        want = importance.get(host, IM.DEFAULT)
+        if (had or IM.DEFAULT) == want or not isinstance(lik, int) or not isinstance(impact, int):
+            continue
+        base = base if isinstance(base, int) else impact
+        try:
+            rs = json.loads(reasons) if reasons else []
+            rs = rs if isinstance(rs, list) and all(isinstance(r, dict) for r in rs) else []
+        except ValueError:
+            rs = []
+        sc = S.apply_importance({"impact": base, "likelihood": lik, "reasons": rs}, want, host=host, pci_suffixes=pci_hosts)
+        cur.execute("UPDATE finding_observations SET impact=?, score=?, band=?, sla_days=?, reasons_json=?, importance=?, base_impact=? "
+                    "WHERE run_id=? AND finding_key=?",
+                    (sc["impact"], sc["score"], sc["band"], sc["sla_days"], S.reasons_json(sc["reasons"]), want, base, run_id, key))
+        n += 1
+    return n
+
+
+def follow_importance(cur, run_id, importance, observed):
+    """Open findings this run did not observe whose current numbers must come from this run: those whose host's
+    importance is not the one their current row was scored with, and those already pointed past their last
+    observation. Each gets a row in this run (a copy of its current row, with its triage, when the run carried none)
+    and a finding_scored pointer to this run; apply_importance then scores the run's rows. Earlier runs' rows are never
+    changed. Returns how many findings point to this run."""
+    rows = cur.execute("SELECT f.finding_key, f.hostname, COALESCE(s.run_id, f.last_seen_run), s.run_id, o.importance "
+                       f"{CURRENT_JOIN} WHERE f.status='open'").fetchall()   # nosec B608 -- CURRENT_JOIN is a fixed literal
+    cols = [r[1] for r in cur.execute("PRAGMA table_info(finding_observations)").fetchall() if r[1] != "run_id"]
+    sel = ", ".join("'persistent'" if c == "state" else c for c in cols)
+    n = 0
+    for key, host, cur_run, pointed, had in rows:
+        if key in observed:
+            continue
+        here = cur.execute("SELECT 1 FROM finding_observations WHERE run_id=? AND finding_key=?", (run_id, key)).fetchone()
+        if pointed is None and (had or IM.DEFAULT) == importance.get(host, IM.DEFAULT):
+            continue
+        if not here:
+            if not cur.execute("SELECT 1 FROM finding_observations WHERE run_id=? AND finding_key=?", (cur_run, key)).fetchone():
+                continue
+            cur.execute(f"INSERT INTO finding_observations(run_id, {', '.join(cols)}) SELECT ?, {sel} FROM finding_observations "  # nosec B608 -- the columns come from PRAGMA table_info of the scanner's own database; values are bound
+                        "WHERE run_id=? AND finding_key=?", (run_id, cur_run, key))
+            cur.execute("INSERT OR IGNORE INTO finding_triage SELECT ?, finding_key, exposure, summary, fix, items_json, secrets_json, pci, "
+                        "triaged_at FROM finding_triage WHERE run_id=? AND finding_key=?", (run_id, cur_run, key))
+        cur.execute("INSERT OR REPLACE INTO finding_scored VALUES(?, ?)", (key, run_id))
+        n += 1
+    return n
+
+
+def write_importance(cur, run_id, importance):
+    """The settings in effect at this ingest, for the snapshot: one row per host that is not normal."""
+    cur.execute("DELETE FROM asset_importance WHERE run_id=?", (run_id,))
+    cur.executemany("INSERT INTO asset_importance VALUES(?,?,?)",
+                    [(run_id, h, v) for h, v in sorted(importance.items()) if v != IM.DEFAULT])
+
 
 def write_summary(cur, run_id, extra=None):
     """Headline counts of a scored run, taken while its rows are complete. The report's trends read this row for
@@ -908,6 +985,11 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
         F.own_networks()      # checked before any database work: a bad line is one error naming file and line
     except F.OwnNetworksError as e:
         sys.exit(f"error: {e}")
+    try:
+        # asset importance (importance.py): written by the runner from the job; checked again here as untrusted input
+        importance = IM.read_file(os.path.join(a.root, "scope", IM.FILE))
+    except IM.ImportanceError as e:
+        sys.exit(f"error: scope/{e}")
     manifest = json.load(open(os.path.join(run_dir, "manifest.json"))) if os.path.exists(os.path.join(run_dir, "manifest.json")) else {}
     try:
         level = M.evidence_level(manifest)   # what is stored of each finding's evidence (minimize.py)
@@ -993,6 +1075,8 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
     cur.execute("DELETE FROM finding_observations WHERE run_id=?", (a.run_id,))
     cur.execute("DELETE FROM finding_triage WHERE run_id=?", (a.run_id,))
     cur.execute("DELETE FROM recheck_hosts WHERE run_id=?", (a.run_id,))
+    write_importance(cur, a.run_id, importance)
+    cur.execute("DELETE FROM finding_scored WHERE run_id=?", (a.run_id,))      # re-ingest of this run: worked out again below
     cur.executemany("INSERT OR IGNORE INTO recheck_hosts VALUES(?,?)", [(a.run_id, h) for h in sorted(retested)])
 
     whatweb, waf = load_whatweb(run_dir), load_waf(run_dir)
@@ -1273,6 +1357,10 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
             print(f"triage {host} {f['check_id']} {tri['exposure']}", file=sys.stderr)   # never the summary
             exposures[tri["exposure"]] = exposures.get(tri["exposure"], 0) + 1
             sc = S.score(f, epss, kev, host=host, pci_suffixes=pci_hosts, verdict=verdict, exposure=tri["exposure"])
+        # the asset's importance moves impact last (triage above was decided on the numbers before it)
+        imp = importance.get(host, IM.DEFAULT)
+        base_impact = sc["impact"]
+        sc = S.apply_importance(sc, imp, host=host, pci_suffixes=pci_hosts)
         best_epss = max((epss.get(c, 0.0) for c in f["cve_ids"]), default=None)
         in_kev = int(any(c in kev for c in f["cve_ids"]))
         row = cur.execute("SELECT first_seen_run,status FROM findings WHERE finding_key=?", (key,)).fetchone()
@@ -1280,6 +1368,7 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
             state = "new"          # re-ingest of this same run
         elif row:
             state = "persistent" if row[1] == "open" else "reopened"
+            cur.execute("DELETE FROM finding_scored WHERE finding_key=?", (key,))     # observed: this run's row holds its numbers
             cur.execute("UPDATE findings SET last_seen_run=?,status='open',fixed_run=NULL,title=?,severity=?,cve_ids=? WHERE finding_key=?",
                         (a.run_id, M.text(f["title"], 300), f["severity"], ",".join(f["cve_ids"]), key))
         else:
@@ -1289,13 +1378,13 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
                          M.text(f["title"], 300), f["severity"], ",".join(f["cve_ids"]), a.run_id, a.run_id, "open", None))
         stats[state if state != "reopened" else "new"] += 1; stats["total"] += 1
         cur.execute("INSERT OR REPLACE INTO finding_observations(run_id, finding_key, asset_class, matched, description, remediation, reference, tags, "
-                    "cvss, epss, kev, impact, likelihood, score, band, sla_days, state, raw_json, verdict, verification, exposure, confidence, reasons_json) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "cvss, epss, kev, impact, likelihood, score, band, sla_days, state, raw_json, verdict, verification, exposure, confidence, reasons_json, "
+                    "importance, base_impact) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (a.run_id, key, f["asset_class"], M.hostport(f.get("matched")), M.text(f.get("description"), 2000), (f.get("remediation") or "")[:2000],
                      json.dumps([M.url(r, 300) for r in (f.get("reference") if isinstance(f.get("reference"), list) else [f.get("reference")] if f.get("reference") else [])[:10]]),
                      json.dumps(f.get("tags") or []), f.get("cvss"), best_epss, in_kev, sc["impact"], sc["likelihood"], sc["score"], sc["band"], sc["sla_days"],
                      state, M.to_json(M.minimize(f["source"], f.get("raw"), level)), verdict, M.text(evidence, 300), tri["exposure"] if tri else None,
-                     sc["confidence"], S.reasons_json(sc["reasons"])))
+                     sc["confidence"], S.reasons_json(sc["reasons"]), imp, base_impact))
         if run_kind in ("full", "recheck"):
             cur.execute("INSERT OR IGNORE INTO scan_observed VALUES(?, ?)", (key, a.run_id))
             if observed_by.get(key) == {STACK_FILE}:
@@ -1375,10 +1464,12 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
         if first == a.run_id:
             # re-ingest of this same run after a phase was redone: the finding never really existed
             cur.execute("DELETE FROM findings WHERE finding_key=?", (k,))
+            cur.execute("DELETE FROM finding_scored WHERE finding_key=?", (k,))
             cur.execute("DELETE FROM finding_observations WHERE finding_key=?", (k,))
             cur.execute("DELETE FROM finding_triage WHERE finding_key=?", (k,))
             continue
         cur.execute("UPDATE findings SET status='fixed',fixed_run=? WHERE finding_key=?", (a.run_id, k))
+        cur.execute("DELETE FROM finding_scored WHERE finding_key=?", (k,))   # a fixed finding shows its last observation
         stats["fixed"] += 1
     if verdicts:
         print("verify: " + ", ".join(f"{k} {n}" for k, n in sorted(verdicts.items())))
@@ -1402,6 +1493,14 @@ def main(argv=None, offline_fetch=None, offline_probe=None):
             print(f"kept open: {len(protected)} finding(s) only ever observed by targeted checks, on hosts this run covered")
     if stack_kept:
         print(f"kept open: {len(stack_kept)} stack-pass finding(s) whose template the stack pass did not complete on their host this run")
+    # carried rows follow the asset importance in effect now, so a host's open findings never mix two importances; an
+    # open finding this run did not observe gets a row here when its numbers change, and the brain reads that row
+    pointed = follow_importance(cur, a.run_id, importance, seen_keys)
+    moved = apply_importance(cur, a.run_id, importance, pci_hosts)
+    if pointed:
+        print(f"importance: {pointed} open finding(s) not observed this run read from this run's rows")
+    if moved or importance:
+        print(f"importance: {sum(1 for v in importance.values() if v != IM.DEFAULT)} host(s) not normal; {moved} carried finding(s) scored again")
     db.commit()
     summary = write_summary(cur, a.run_id, {"kind": run_kind, "base_run": base_run, "rechecked_hosts": len(retested)} if recheck
                             else ({"kind": run_kind, "base_run": base_run, "checked_hosts": len(check_hosts)} if cve_check else {"kind": run_kind}))

@@ -14,17 +14,14 @@ The one rule does not change: only the scanner sends packets to targets, and the
 
 **Plan.**
 
-- **Lookups follow the detected stack (brain).** A curated map from the component names the scan records to NVD product names: about 30 common server-side products to start (PHP, Node.js, nginx, Apache HTTP Server, OpenSSL, OpenSSH, WordPress, Drupal, Joomla, Tomcat, IIS, Express, Next.js, Laravel, Django, Spring, jQuery, and similar). A component outside the map is shown as not looked up. Versions are parsed strictly. The gate, the confirmed statement, the rate limiter, the cache, and the queue are the ones vulnerability lookups use today; the statement changes, so it is confirmed again. Only a product name and a version, or a CVE id, leave the machine.
-- **Candidate CVEs (brain).** Done: see the [changelog](../CHANGELOG.md).
-- **Targeted checks (scanner, started from the brain).** Done: see the [changelog](../CHANGELOG.md).
-- **Likelihood and impact a person can read, for candidates and asset importance.** The labels, confidence, and reasons on findings and on candidate CVEs are in the [changelog](../CHANGELOG.md). Still to come: asset importance as a per-asset setting in the brain (low, normal, high, critical; normal by default), sent to the scanner the way scope settings are and counted in impact.
+- **Lookups that follow the detected stack, candidate CVEs, targeted checks, the stack pass, likelihood and impact in words, and asset importance.** Done: see the [changelog](../CHANGELOG.md).
 - **Analyst.** Two read-only tools: the candidate CVEs of a host, and a summary of the detected stack.
 
 **Constraints kept.** Only the scanner sends packets to targets. Detection templates only: no exploit is ever run. The brain reads only files the scanner publishes and gains no outbound destination. Every tool and template set is pinned. Excluded tags are honored. Lookups are off by default.
 
 **Done means.**
 
-- A candidate's impact counts the asset's importance; tests fix the table (the rest is in the changelog).
+- The analyst reads a host's candidate CVEs and a summary of its detected stack through two read-only tools (the rest is in the changelog).
 
 ## Shipped
 

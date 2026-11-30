@@ -96,7 +96,8 @@ def test_the_live_table_still_wins_over_the_job_route(admin, published):
 # ---------------------------------------------------------------- the Assets page
 def test_assets_lists_the_default_columns_and_open_finding_counts(admin, published):
     page = admin.get("/assets").text
-    assert "<th>Host</th><th>Class</th><th>Addresses</th><th>Web server</th><th class=\"num\">Open findings</th>" in page
+    assert ("<th>Host</th><th>Class</th><th>Addresses</th><th>Web server</th><th>Importance</th>"
+            "<th class=\"num\">Open findings</th>") in page
     for gone in ("<th>Title</th>", "<th>Hosting</th>", "<th>Technology</th>", "<th>Certificate</th>", "<th>Ports</th>"):
         assert gone not in page
     assert 'href="/findings?host=target.demo.test&amp;state=open&amp;marked=any">3</a>' in page
@@ -170,10 +171,11 @@ def test_the_open_filter_needs_exactly_1(admin, published, bad):
 
 
 def test_asset_filters_are_read_strictly():
-    f = services.asset_filters({"host": " Target.Demo ", "class": "owned", "open": "1"})
-    assert f == {"host": "target.demo", "klass": "owned", "open": True}
-    assert services.asset_filters({"host": "a b", "class": "", "open": "0"}) == {"host": "", "klass": "", "open": False}
-    assert services.asset_filters({}) == {"host": "", "klass": "", "open": False}
+    f = services.asset_filters({"host": " Target.Demo ", "class": "owned", "open": "1", "importance": "high"})
+    assert f == {"host": "target.demo", "klass": "owned", "open": True, "importance": "high"}
+    assert services.asset_filters({"host": "a b", "class": "", "open": "0", "importance": "High"}) == {
+        "host": "", "klass": "", "open": False, "importance": ""}
+    assert services.asset_filters({}) == {"host": "", "klass": "", "open": False, "importance": ""}
 
 
 def test_the_findings_host_filter_ignores_what_is_not_a_host_name(admin, published):

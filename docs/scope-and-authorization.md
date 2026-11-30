@@ -616,6 +616,15 @@ The tests that show it:
 `tests/e2e/run_demo.sh` check "8 lab fields without lab mode: the job is rejected",
 `tests/e2e/run_demo.sh` check "1 every network attached to".
 
+## 13. Asset importance
+
+Each host has an importance, set by an admin on its asset page: low, normal (the default), high, or critical. The brain
+stores the settings that are not normal, at most 1,000, for host names in the scope's form that the newest snapshot
+holds, and every job carries them in its scope ([job format](reference/job-format.md#scopeasset_importance)). The
+scanner checks them with the rest of the scope and writes them to `scope/asset_importance.txt`. Importance changes no
+gate and nothing that is probed: it only moves a finding's impact at the next scan's ingest, and a candidate CVE's
+impact in the brain at once ([likelihood and impact](likelihood-and-impact.md#asset-importance)).
+
 ## What these controls do not stop
 
 - **A host name can point somewhere else by the time a tool connects.** httpx-toolkit, whatweb, wafw00f, sslscan, and

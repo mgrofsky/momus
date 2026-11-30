@@ -37,6 +37,7 @@ PARAMS = {
     "state": lambda v: v in STATES,
     "what": lambda v: v in WHATS,
     "cve": lambda v: bool(re.fullmatch(r"CVE-[0-9]{4}-[0-9]{4,7}", v)),
+    "importance": lambda v: v in ("low", "normal", "high", "critical"),     # importance.VALUES
 }
 
 
@@ -67,6 +68,8 @@ def _messages():
         "account-created": "Account created (admin).",
         "scope-saved": "Scope saved. The next job carries it.",
         "profile-saved": "Profile saved. The next job carries it.",
+        "importance-set": "Importance set to {importance}. Candidate CVEs count it now; findings follow it at the next scan.",
+        "importance-unchanged": "Importance unchanged.",
         "brief-started": "Analyst run {n} started. This page shows its status.",
         "chat-started": "Analyst run {n} started. The answer appears below when it is done.",
         "mark-accepted": "Accepted: the mark was saved (it does not change any score, verdict or status).",
@@ -187,6 +190,10 @@ def _messages():
         "done": "Done.",
         "refused": "The request was refused. Nothing was changed.",
     }
+    from . import importance
+    for name in dir(importance):                                  # the asset importance form's fixed sentences
+        if name.startswith("E_") and isinstance(getattr(importance, name), str):
+            m["importance-" + name[2:].lower().replace("_", "-")] = getattr(importance, name)
     for name in dir(watches):                                     # the version-watch form's fixed sentences
         if name.startswith("E_") and isinstance(getattr(watches, name), str):
             m["watch-" + name[2:].lower().replace("_", "-")] = getattr(watches, name)

@@ -1,6 +1,7 @@
 """Job files (format: momus-job-v1, validated by scanner/runner.py validate_job) and the queue.
 
-- Every job carries the full current scope from the app database (the scanner replaces its scope with each job's).
+- Every job carries the full current scope from the app database (the scanner replaces its scope with each job's),
+  with the asset importance settings (app/importance.py).
 - No DNS token is ever sent: the scanner derives tokens and publishes the TXT record in scope_status.json.
 - A job is written to a dot-prefixed temporary file in the jobs folder, flushed, then renamed to <job id>.json. The
   row in the jobs table and the audit entry are written in the same transaction as the file.
@@ -23,7 +24,7 @@ from pydantic import BaseModel, Field, StrictBool
 from starlette.exceptions import HTTPException
 from typing import Literal, Optional
 
-from . import audit, db as dbm, published, scheduler, scope as scopem, watches as watchesm
+from . import audit, db as dbm, importance as importancem, published, scheduler, scope as scopem, watches as watchesm
 from .web import Ctx, get_ctx
 
 SCHEMA = "momus-job-v1"
@@ -191,6 +192,7 @@ def build_scope(db):
         "owned_ranges": [r["cidr"] for r in lists["owned_ranges"]],
         "approved_hosts": sorted(r["hostname"] for r in lists["approved_hosts"]),
         "strict_sla_hosts": [],
+        "asset_importance": importancem.for_job(db),
         "ownership": [{"apex": r["name"], "statement": r["statement"], "attested_by": r["attested_by"], "attested_at": r["attested_at"]}
                       for r in sorted(doms, key=lambda r: r["name"])],
         "approval": {"approved_at": appr["approved_at"], "inventory_run": appr["inventory_run"], "approved_by": appr["approved_by"]}

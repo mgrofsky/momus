@@ -40,7 +40,7 @@ In the examples on this page, dates are written `YYYY-MM-DD` with only the day f
 | `snapshots/<run id>.sqlite` | After the ingest step of every `inventory`, `full`, `recheck`, and `cve-check` job | SQLite database: a copy of the scan database made with SQLite's backup API, checked with `PRAGMA integrity_check` before it is renamed into place (a failed check fails the job and publishes nothing); mode 644 | only the file `latest.json` names; at most `MOMUS_SNAPSHOT_MAX_MB` (default 512, allowed 16 to 4096) | the newest `SCAN_KEEP_SNAPSHOTS` files by modification time (default 10, at least 1), always including the one `latest.json` names; pruned after each snapshot and by each `retention` job |
 | `snapshots/latest.json` | After each snapshot | `momus-snapshot-v1`, [below](#snapshotslatestjson) | 64 KiB | overwritten |
 | `reports/<run id>/<run id>.html` | After the report step of every `inventory`, `full`, `recheck`, and `cve-check` job | self-contained HTML report | at most 20 files listed per run; downloads at most 512 MiB, served as attachments | never removed |
-| `reports/<run id>/<run id>-<name>.csv` | as above, for each spreadsheet the run produced | CSV. `<name>` is one of `inventory`, `components`, `certificates`, `ports`, `domains`, `endpoints`, `fixlist`. | as above | never removed |
+| `reports/<run id>/<run id>-<name>.csv` | as above, for each spreadsheet the run produced | CSV. `<name>` is one of `inventory`, `components`, `certificates`, `ports`, `domains`, `endpoints`, `fixlist`. `inventory` and `fixlist` have an `importance` column. | as above | never removed |
 | `version-watch/<watch id>/<YYYY-MM-DD>.json` | After every `version-watch` job, unless its DNS proof step failed (then nothing is probed or published), and after every `retention` job | `version-watch-v1`, see the version-watch schema reference | 4 MiB per file; 50 watch folders; 50 dated files per folder | mirrors the scanner's state folder (below) |
 | `version-watch/<watch id>/latest.json` | as above | as above | as above | as above |
 | `feeds/epss.csv` | After the ingest step of every `inventory`, `full`, `recheck`, and `cve-check` job, when the newest checked copies of the two feeds differ from the published ones | one line per CVE, [below](#feeds) | 32 MiB; 1,000,000 rows | overwritten |
@@ -200,6 +200,14 @@ The brain opens a snapshot only when `file` matches `<job id>.sqlite` and `sha25
 file into its own cache while hashing it, and uses the copy only when the hash matches `sha256`, the database holds
 only plain tables and indexes (no view, trigger, or virtual table) with the columns the brain reads, and SQLite's
 quick check passes. The copy is opened read-only. Nothing is ever written to the published folder.
+
+The snapshot's `asset_importance` table holds, per scored run, the hosts whose asset importance was not normal at that
+run's ingest; each `finding_observations` row also records the importance it was scored with (`importance`) and its
+impact before importance (`base_impact`). The `finding_scored` table (`finding_key`, `run_id`) names, for an open
+finding its run did not observe, the later run whose row ingest scored again with the importance in effect; the brain
+reads each finding's numbers from that run's row when there is one, else from its last observation
+(`findings.last_seen_run`). A snapshot without these loads: every finding is read at its last observation and the
+asset page shows no scored importance.
 
 Two columns of `finding_observations` are optional: `confidence` (`confirmed`, `likely`, or `possible`) and
 `reasons_json` (a JSON list of at most 16 reason records, at most 4 KiB). A snapshot without them loads, and its findings

@@ -45,6 +45,7 @@ REQUIRED = {
                              "cvss", "epss", "kev", "impact", "likelihood", "score", "band", "sla_days", "state", "raw_json",
                              "verdict", "verification", "exposure"},
     "finding_triage": {"run_id", "finding_key", "exposure", "summary", "fix", "items_json", "secrets_json", "pci"},
+    "finding_scored": {"finding_key", "run_id"},
     "asset_observations": {"run_id", "hostname", "apex", "class", "reason", "ips", "cnames", "tech", "waf", "status_code", "title",
                            "server", "urls", "cert_expiry"},
     "asset_profiles": {"run_id", "hostname", "hosting", "cdn", "web_server", "cms", "framework", "tls_max", "cert_issuer"},

@@ -21,6 +21,16 @@
   <dt>Ports</dt><dd>{% for p in d.ports %}{{ p.port }}/{{ p.proto }} {% else %}-{% endfor %}</dd>
   <dt>From run</dt><dd><code>{{ d.run_id }}</code></dd>
 </dl>
+{% set imp = d.importance %}
+<section class="surface" id="importance" aria-labelledby="importance-heading">
+<h2 id="importance-heading">Importance</h2>
+<form method="post" action="/assets/{{ host }}/importance" class="row">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Importance <select name="importance">{% for v in ("low", "normal", "high", "critical") %}<option value="{{ v }}"{% if imp.setting == v %} selected{% endif %}>{{ v }}{% if v == "normal" %} (default){% endif %}</option>{% endfor %}</select></label>
+  <button>Save</button>
+</form>
+<p class="note">Importance moves each finding's and candidate's impact: low &minus;1, high +1, critical +2, within 1 to 5. Findings follow this setting at the next scan; candidate CVEs at once.{% if imp.scored_with and imp.scored_with != imp.setting %} The findings below were scored with importance {{ imp.scored_with }}.{% endif %} <a href="/docs/likelihood-and-impact#asset-importance">How importance counts</a>.</p>
+</section>
 {% set times = ("not_after",) %}
 {% set labels = {"asn": "ASN", "as_name": "AS name", "cdn": "CDN", "waf": "WAF", "os": "OS", "cms": "CMS", "tls_min": "TLS min",
   "tls_max": "TLS max", "cert_issuer": "Certificate issuer", "cert_expiry": "Certificate expiry", "eol_count": "EOL count",

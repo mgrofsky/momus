@@ -202,6 +202,68 @@ pin=$(sed -n 's/^RUN momus-install-templates \([0-9.]*\) [0-9a-f]\{64\}$/\1/p' "
 tv=$(docker exec -u 10001 "$SCN" python3 -I -B -c 'import json; print(json.load(open("/var/lib/scan/runs/e2e-full/manifest.json"))["nuclei_templates_version"])' 2>&1)
 check "2d the full job ran the template set pinned in scanner/Dockerfile (pin $pin, run v${tv#v})" "$([ -n "$pin" ] && [ "$tv" = "v$pin" ]; echo $?)"
 
+echo "== 2e. asset importance: the full lab run with no importance set, and the same run ingested again offline"
+# the run was scored with no settings: every row normal, its impact its base impact, no importance reason. The run
+# folder is then ingested offline into scratch roots: with no settings file, with every lab host set to normal (and a
+# host the run does not hold set high), and with target.demo.test set to critical
+imp=$(docker exec -i -u 10001 "$SCN" python3 -I -B - <<'PY' 2>&1
+import json, os, shutil, sqlite3, subprocess, sys, tempfile
+SRC, PIPE = "/var/lib/scan", "/app/scanner/pipeline"
+sys.path.insert(0, PIPE)
+import importance as IM
+Q = ("SELECT f.hostname, o.finding_key, o.impact, o.likelihood, o.score, o.band, o.sla_days, o.confidence, o.reasons_json, "
+     "o.importance, o.base_impact FROM finding_observations o JOIN findings f ON f.finding_key=o.finding_key "
+     "WHERE o.run_id='e2e-full' ORDER BY o.finding_key")
+db = sqlite3.connect(f"file:{SRC}/data/scan.sqlite?mode=ro", uri=True)
+live = db.execute(Q).fetchall()
+assert db.execute("SELECT COUNT(*) FROM finding_scored").fetchone()[0] == 0, "a pointer was written with no importance set"
+db.close()
+assert live, "no findings in the full run"
+for h, k, i, l, s, b, d, c, rj, imp, base in live:
+    assert imp == "normal" and base == i and "importance_" not in (rj or "") and s == i * l, (h, k)
+def reingest(settings):
+    t = tempfile.mkdtemp()
+    try:
+        os.makedirs(t + "/data"); os.makedirs(t + "/runs")
+        shutil.copytree(SRC + "/runs/e2e-full", t + "/runs/e2e-full", symlinks=True)
+        shutil.copytree(os.path.realpath(SRC + "/scope"), t + "/scope", symlinks=True)
+        p = t + "/scope/" + IM.FILE
+        if os.path.exists(p):
+            os.unlink(p)
+        if settings is not None:
+            with open(p, "w") as fh:
+                fh.write(IM.file_text(settings))
+        args = [sys.executable, "-I", "-B", PIPE + "/ingest.py", "--root", t, "--run-id", "e2e-full", "--offline", "--no-feeds"]
+        args += ["--lab-feeds", "/opt/lab-feeds"] if os.path.isdir("/opt/lab-feeds") else []
+        args += ["--lab-templates", "/opt/lab-templates"] if os.path.isdir("/opt/lab-templates") else []
+        subprocess.run(args, check=True, capture_output=True)
+        c = sqlite3.connect(t + "/data/scan.sqlite")
+        try:
+            return c.execute(Q).fetchall()
+        finally:
+            c.close()
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+none = reingest(None)
+normal = reingest({"target.demo.test": "normal", "notice.demo.test": "normal", "elsewhere.demo.test": "high"})
+crit = reingest({"target.demo.test": "critical"})
+assert none and normal == none, "numbers differ with every host normal"
+by = {r[1]: r for r in none}
+moved = 0
+for h, k, i, l, s, b, d, c, rj, imp, base in crit:
+    o = by[k]
+    assert base == o[2] and l == o[3] and c == o[7], k
+    if h == "target.demo.test":
+        assert imp == "critical" and i == IM.adjust(o[2], "critical") and s == i * l and "importance_critical" in rj, k
+        moved += i != o[2]
+    else:
+        assert (i, s, b, d, rj, imp) == (o[2], o[4], o[5], o[6], o[8], "normal"), k
+print(json.dumps({"findings": len(live), "reingested": len(none), "moved_on_target": moved}))
+PY
+)
+check "2e the full lab run was scored with no importance (every row normal) and re-ingests with the same numbers and reasons when every host is normal; critical moves only target.demo.test's impact ($imp)" \
+  "$(printf '%s' "$imp" | python3 -I -B -c 'import json,sys; d=json.loads(sys.stdin.read()); assert d["findings"] > 0 and d["reingested"] > 0'; echo $?)" "$imp"
+
 echo "== 3 and 5. snapshot, latest.json, findings with verdicts, escaped title"
 py_check results --job e2e-full --expect generic-env,git-config,configuration-listing
 

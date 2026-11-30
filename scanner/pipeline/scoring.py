@@ -5,8 +5,11 @@ Bands: 20-25 Critical, 12-19 High, 6-11 Medium, 1-5 Low
 Fix-by days per band follow the SLA policy (settings.py; override in config/policy.json). Defaults:
 Critical 30, High 30 on a host in the strict-SLA host list (scope/strict_sla_hosts.txt suffixes) or 90 elsewhere,
 Medium 180, Low 180.
-A host in the strict-SLA list also has a higher impact floor: a readable credential or personal data scores
+A host in the strict-SLA list also has a higher impact floor: a readable credential or personal data is floored at
 impact 5 there instead of 4 (apply_exposure).
+The asset's importance (importance.py: low, normal, high, critical) moves impact last, after every other impact rule and
+floor (apply_importance); normal changes nothing. So on a strict-SLA host set to low, that floored 5 becomes 4, with the
+importance_low reason shown.
 
 A normalized finding is a dict with (at least):
   source      nuclei | nmap | sslscan | dns | http
@@ -33,6 +36,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import importance as IM  # noqa: E402
 import settings  # noqa: E402
 
 POLICY = settings.load()
@@ -86,6 +90,9 @@ REASON_CODES = {
     "triage_source": (I, None),
     "triage_nothing": (L, None),
     "strict_sla_host": (I, None),
+    "importance_low": (I, None),          # asset importance (importance.py), applied after every other impact rule
+    "importance_high": (I, None),
+    "importance_critical": (I, None),
     "check_matched": (C, None),
     "port_answered": (C, None),
     "tls_observed": (C, None),
@@ -341,15 +348,40 @@ def _order(reasons):
     return sorted(reasons, key=key)[:MAX_REASONS]
 
 
-def score(f, epss=None, kev=None, host=None, pci_suffixes=(), verdict=None, exposure=None):
+IMPORTANCE_CODES = {code for _, code in IM.TABLE.values() if code}
+
+
+def score(f, epss=None, kev=None, host=None, pci_suffixes=(), verdict=None, exposure=None, importance=IM.DEFAULT):
+    """importance: the asset's importance (importance.VALUES); it moves impact after every other rule and floor."""
     i, ir = _impact(f)
     l, lr = _likelihood(f, epss, kev, verdict)
     i, ir, l, lr = _exposure(i, ir, l, lr, exposure, verdict, is_pci(host, pci_suffixes))
     conf, cr = _confidence(f, verdict)
     s = i * l
     b, _ = band(s)
-    return {"impact": i, "likelihood": l, "score": s, "band": b, "sla_days": sla_days(b, host, pci_suffixes),
-            "confidence": conf, "reasons": _order(lr + _signals(f) + ir + cr)}
+    out = {"impact": i, "likelihood": l, "score": s, "band": b, "sla_days": sla_days(b, host, pci_suffixes),
+           "confidence": conf, "reasons": _order(lr + _signals(f) + ir + cr)}
+    return apply_importance(out, importance, host, pci_suffixes)
+
+
+def apply_importance(result, importance, host=None, pci_suffixes=()):
+    """A score() result with the asset's importance applied. result["impact"] is the impact every other rule and floor
+    reached (the base impact); its reasons may name an earlier importance, which is replaced. Impact moves by the
+    importance table (importance.adjust), the score, band and fix-by days follow by the usual rules, and likelihood and
+    confidence never change. A non-normal importance adds one impact reason, deciding when it changed the number and a
+    signal when the bounds 1 and 5 kept it. Normal importance on reasons without one returns the result unchanged."""
+    base = result["impact"]
+    i = IM.adjust(base, importance)
+    code = IM.TABLE[importance][1]
+    old = [r for r in result["reasons"] if r.get("code") in IMPORTANCE_CODES]
+    if not code and not old:
+        return result
+    rs = [r for r in result["reasons"] if r.get("code") not in IMPORTANCE_CODES]
+    if code:
+        rs.append(_r(code, "impact", i != base))
+    s = i * result["likelihood"]
+    b, _ = band(s)
+    return {**result, "impact": i, "score": s, "band": b, "sla_days": sla_days(b, host, pci_suffixes), "reasons": _order(rs)}
 
 
 def reasons_json(reasons):

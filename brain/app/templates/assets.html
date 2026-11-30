@@ -9,6 +9,7 @@
 <form method="get" action="/assets" class="filters" role="search" aria-label="Filter assets">
   <label>Host contains <input name="host" value="{{ fl.host }}" maxlength="253" autocomplete="off" spellcheck="false"></label>
   <label>Class <select name="class"><option value="">any</option>{% for x in d.classes %}<option{% if fl.klass == x %} selected{% endif %}>{{ x }}</option>{% endfor %}</select></label>
+  <label>Importance <select name="importance"><option value="">any</option>{% for x in ("low", "normal", "high", "critical") %}<option{% if fl.importance == x %} selected{% endif %}>{{ x }}</option>{% endfor %}</select></label>
   <label class="check"><input type="checkbox" name="open" value="1"{% if fl.open %} checked{% endif %}> With open findings</label>
   <button>Filter</button>
   {% if d.filtered %}<a href="/assets">Clear</a>{% endif %}
@@ -17,13 +18,14 @@
 {% endif %}
 {% if d.rows %}
 <div class="scroll"><table>
-<thead><tr><th>Host</th><th>Class</th><th>Addresses</th><th>Web server</th><th class="num">Open findings</th></tr></thead>
+<thead><tr><th>Host</th><th>Class</th><th>Addresses</th><th>Web server</th><th>Importance</th><th class="num">Open findings</th></tr></thead>
 <tbody>
 {% for r in d.rows %}{% set linked = r.hostname is hostname %}<tr{% if linked %} class="row-link"{% endif %}>
   <td class="clip">{% if linked %}<a class="row-open" href="/assets/{{ r.hostname|urlencode }}"><code>{{ r.hostname }}</code></a>{% else %}<code>{{ r.hostname }}</code>{% endif %}</td>
   <td class="nowrap">{{ r.class or "-" }}</td>
   <td class="clip">{% for ip in r.ips[:2] %}<code>{{ ip }}</code> {% endfor %}{% if r.ips|length > 2 %}+{{ r.ips|length - 2 }}{% endif %}</td>
   <td class="clip">{{ r.web_server or r.server or "-" }}</td>
+  <td class="nowrap">{{ r.importance }}</td>
   <td class="num">{% if linked and r.open_findings %}<a href="/findings?{{ {'host': r.hostname, 'state': 'open', 'marked': 'any'}|urlencode }}">{{ r.open_findings }}</a>{% else %}{{ r.open_findings|n }}{% endif %}</td>
 </tr>{% endfor %}
 </tbody></table></div>

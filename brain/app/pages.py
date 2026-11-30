@@ -256,6 +256,18 @@ def register(app):
         from .candidates import WHAT_A_MATCH_PROVES
         return render(c, "asset.html", nav="assets", d=d, host=host, proves=WHAT_A_MATCH_PROVES)
 
+    @app.post("/assets/{host}/importance", include_in_schema=False)
+    def asset_importance(host: str = HOST, importance: str = Form(""), c: Ctx = Depends(get_ctx)):
+        from . import importance as importancem
+        where = f"/assets/{host}"
+        try:
+            changed = importancem.set_importance(c.db, c.snap, c.user, host, importance, c.address)
+        except importancem.ImportanceError as e:
+            return back(flash_url(where, err=str(e)))
+        if changed is None:
+            return back(flash_url(where, msg="Importance unchanged."))
+        return back(flash_url(where, msg=f"Importance set to {changed[1]}. Candidate CVEs count it now; findings follow it at the next scan."))
+
     @app.get("/candidates", response_class=HTMLResponse, include_in_schema=False)
     def candidates_page(request: Request, c: Ctx = Depends(get_ctx)):
         from . import candidates
