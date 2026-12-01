@@ -1,5 +1,6 @@
 """Data for each page, shared by the HTML pages and the JSON API so both show the same thing."""
 import datetime as dt
+import json
 import os
 import re
 
@@ -27,7 +28,8 @@ def snap_info(c):
 
 
 def overview(c):
-    out = {"snapshot": snap_info(c), "scanner": heartbeat(c), "counts": None, "latest": None, "trend": [], "top": []}
+    out = {"snapshot": snap_info(c), "scanner": heartbeat(c), "counts": None, "latest": None, "trend": [], "top": [],
+           "full_without_approval": last_full_without_approval(c)}
     if c.snap is None:
         return out
     out["counts"] = queries.band_counts(c.snap)
@@ -169,6 +171,54 @@ def page_number(v):
     return int(v) if isinstance(v, str) and v.isascii() and v.isdigit() and 0 < len(v) <= 4 else 1
 
 
+def _document_approvals(c, ids):
+    """{job id: jobs.document_approval} for the brain's own rows of these jobs."""
+    from . import jobs
+    ids = [x for x in ids if isinstance(x, str)]
+    if not ids:
+        return {}
+    rows = c.db.execute("SELECT id, document FROM jobs WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(ids),))
+    return {r["id"]: jobs.document_approval(r["document"]) for r in rows}
+
+
+AHEAD_STATES = ("written", "queued", "running")
+
+
+def approval_case(st, doc_approval, snap_kind):
+    """Whether a full job runs (or ran) as an inventory for want of an approval, and what may be said of it:
+    None, or {"code": "no-approval" | "not-valid", "when": "ahead" | "done" | "ended"}.
+    Evidence, any of: the status file's lanes skipped for "no-approval"; the brain's job document carries no approval;
+    the snapshot records the job's run as an inventory (the scanner records a full job as an inventory only for want of
+    an approval). code is "no-approval" when the brain's job document says the job carried none, otherwise the general
+    "not-valid". when: "ahead" while the job is written, queued or running (what it does); "done" (what it did);
+    "ended" for a job that failed, was interrupted, or has an unknown state (nothing is claimed about what ran). A
+    refused or abandoned job ran nothing: None."""
+    state = st.get("state")
+    if st.get("type") != "full" or state in ("rejected", "abandoned"):
+        return None
+    if not (st.get("no_approval") or doc_approval is False or snap_kind == "inventory"):
+        return None
+    return {"code": "no-approval" if doc_approval is False else "not-valid",
+            "when": "ahead" if state in AHEAD_STATES else "done" if state == "done" else "ended"}
+
+
+def _snap_kinds(c, run_ids):
+    ids = [x for x in run_ids if isinstance(x, str)]
+    return queries.run_kinds(c.snap, ids) if c.snap is not None and ids else {}
+
+
+def last_full_without_approval(c):
+    """{"job_id", "code"} for the newest finished full job when it ran as an inventory for want of an approval and no
+    approval is in force now (approval_case, the job page's decision); otherwise None."""
+    if scopem.approval(c.db):
+        return None
+    st = next((x for x in published.all_status(c.settings.published_dir) if x.get("type") == "full" and x.get("state") == "done"), None)
+    if st is None:
+        return None
+    case = approval_case(st, _document_approvals(c, [st["job_id"]]).get(st["job_id"]), _snap_kinds(c, [st.get("run_id")]).get(st.get("run_id")))
+    return {"job_id": st["job_id"], "code": case["code"]} if case else None
+
+
 def domains(c):
     out = {"snapshot": snap_info(c), "run_id": None, "rows": []}
     if c.snap is not None:
@@ -192,6 +242,11 @@ def runs(c, runs_page=1, jobs_page=1):
                 "trigger": j["trigger"], "queued_at": j["created_at"], "reports": [],
                 "reason": f"marked abandoned by {j['abandoned_by']}" if j["abandoned_at"] else None} for k, j in mine.items() if k not in seen]
     scan_runs, runs_more = queries.runs(c.snap, runs_page) if c.snap is not None else ([], False)
+    # a run shows the kind the scanner recorded and, beside it, the type of the job the person queued
+    bare = [r.get("run_id") for r in scan_runs if "inventory_only" not in r]       # a snapshot from before the kind column
+    older = queries.run_kinds(c.snap, bare) if bare else {}
+    scan_runs = [dict(r, kind=queries.run_kind(r) or older.get(r.get("run_id")), job_type=(mine.get(r.get("run_id")) or {}).get("type"))
+                 for r in scan_runs]
     from . import jobs as jobsm
     # jobs that never reached a final status (for example, their status file was lost): the admin may mark them
     # abandoned after confirming that the scanner is not running them
@@ -203,6 +258,12 @@ def runs(c, runs_page=1, jobs_page=1):
     page_jobs = jobs_all[(jp - 1) * JOBS_PER_PAGE:jp * JOBS_PER_PAGE]
     for j in page_jobs:        # report folders are listed only for the jobs on this page
         j["reports"] = published.report_files(c.settings.published_dir, j.get("run_id")) if j["state"] == "done" and j.get("run_id") else []
+    full = [j for j in page_jobs if j.get("type") == "full"]
+    docs = _document_approvals(c, [j["job_id"] for j in full])
+    kinds = _snap_kinds(c, [j.get("run_id") for j in full])
+    for j in page_jobs:        # labeled only while it runs and once done: a failed or interrupted job claims nothing
+        case = approval_case(j, docs.get(j["job_id"]), kinds.get(j.get("run_id")))
+        j["inventory_only"] = bool(case and case["when"] != "ended")
     return {"jobs": page_jobs, "jobs_page": jp, "jobs_more": len(jobs_all) > jp * JOBS_PER_PAGE,
             "scan_runs": scan_runs, "runs_page": queries.page_number(runs_page), "runs_more": runs_more,
             "snapshot": snap_info(c), "scanner": heartbeat(c), "abandonable": [j["job_id"] for j in stuck]}
@@ -228,6 +289,8 @@ def job_record(c, job_id):
     j["exit_codes"] = {k: v for k, v in (st.get("exit_codes") or {}).items() if COUNT_NAME_RE.fullmatch(k)}
     j["created_by"] = row["created_by"] if row else None
     j["trigger"] = row["trigger"] if row else None
+    from . import jobs as jobsm
+    j["document_approval"] = jobsm.document_approval(row["document"]) if row else None
     if j.get("type") == "cve-check":
         from . import checks
         j["check"] = checks.run_view(st, row["document"] if row else None)
@@ -242,7 +305,33 @@ def job(c, job_id):
     j["domains"] = published.domain_counts(j) if j.get("type") in ("full", "recheck") and not j.get("no_status") else None
     j["reports"] = published.report_files(c.settings.published_dir, j.get("run_id")) if j["state"] == "done" and j.get("run_id") else []
     j["live"] = live.view(j, {r["name"] for r in scopem.domains(c.db) if r["kind"] == "domain"})
+    kind = _snap_kinds(c, [j.get("run_id")]).get(j.get("run_id")) if j.get("type") == "full" else None
+    j["approval_notice"], j["approval_line"] = approval_notice(j, kind)
     return j
+
+
+def approval_notice(j, snap_kind=None):
+    """(notice, line). notice: {"code": a key of live.APPROVAL_NOTICES, "text": its sentence} when a full or recheck job
+    did not get its active phases, or some of them, for want of an approval that covers the scope; line: one sentence of
+    live.APPROVAL_LINES for a full job that failed or was interrupted and carried no valid approval. Reads the
+    scanner's state and, for a refused job, the start of its fixed reason; approval_case (the same decision as the Runs
+    list and the Overview); and the domain counts. Nothing from the status file is shown: the sentences are the brain's."""
+    if j.get("type") not in ("full", "recheck"):
+        return None, None
+    if j.get("state") == "rejected":
+        reason = j.get("reason") or ""
+        code = next((code for prefix, code in live.APPROVAL_REFUSALS if reason.startswith(prefix)), None)
+        return ({"code": code, "text": live.APPROVAL_NOTICES[code]} if code else None), None
+    case = approval_case(j, j.get("document_approval"), snap_kind)
+    if case and case["when"] == "ended":
+        return None, live.APPROVAL_LINES[case["code"]]
+    if case:
+        code = case["code"] + ("-ahead" if case["when"] == "ahead" else "")
+        return {"code": code, "text": live.APPROVAL_NOTICES[code]}, None
+    n = (j.get("domains") or {}).get("held_back")
+    if n and j.get("state") == "done":
+        return {"code": "held-back", "text": live.APPROVAL_NOTICES["held-back"].format(n=n)}, None
+    return None, None
 
 
 def _active(j):
@@ -348,7 +437,7 @@ def schedules(c):
     rows = [dict(r) for r in c.db.execute("SELECT * FROM schedules ORDER BY kind")]
     for r in rows:
         r["next_run"] = scheduler.slot_key(scheduler.next_run(r, now)) if r["enabled"] else None
-    return {"rows": rows, "now": scheduler.slot_key(now.replace(second=0, microsecond=0))}
+    return {"rows": rows, "now": scheduler.slot_key(now.replace(second=0, microsecond=0)), "approval": bool(scopem.approval(c.db))}
 
 
 def set_schedule(c, kind, enabled, hour, minute, day_of_month):

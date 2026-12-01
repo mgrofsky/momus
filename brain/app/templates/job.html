@@ -17,7 +17,7 @@
   <dt>Type</dt><dd>{{ j.type or "-" }}{% if j.lab %} (lab){% endif %}</dd>
   <dt>State</dt><dd><span class="state s-{{ j.state }}">{{ "written, not yet picked up" if j.state == "written" else j.state }}</span>{% if j.no_status %} <span class="note">(no status file from the scanner)</span>{% endif %}</dd>
   <dt>Phase</dt><dd>{{ j.phase or "-" }}</dd>
-  <dt>Reason</dt><dd>{{ j.reason or "-" }}</dd>
+  <dt>Reason</dt><dd>{{ j.reason or "-" }}{% if j.approval_line %}<br><span class="note approval-line">{{ j.approval_line }}</span>{% endif %}</dd>
   <dt>Queued</dt><dd><span class="nowrap">{{ j.queued_at|t }}</span></dd>
   <dt>Started</dt><dd><span class="nowrap">{{ j.started_at|t if j.started_at else "-" }}</span></dd>
   <dt>Ended</dt><dd><span class="nowrap">{{ j.ended_at|t if j.ended_at else "-" }}</span></dd>

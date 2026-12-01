@@ -43,6 +43,52 @@ SKIP_TEXT = {
     "not-run": "the job ended before this phase",
 }
 
+# The sentence above the lanes when a full or recheck job did not get its active phases, or some of them, for want of
+# an approval that covers the scope. Decided in services.approval_notice (services.approval_case for a full job that
+# runs as an inventory) from the brain's own job document, the status file's skip reasons and state, the scanner's
+# fixed refusal reasons, the snapshot's run kind, and the domain counts. "-ahead": the job has not ended (what it
+# does); without the suffix: it is done (what it did). Every sentence ends with a link to the Scope page's approval
+# section.
+APPROVAL_NOTICES = {
+    "no-approval-ahead": "This run carries no inventory approval, so the scanner lists and fingerprints hosts only and "
+                         "skips the port scan, TLS scan, and templates. They run after an inventory run is approved on the",
+    "no-approval": "The port scan, TLS scan, and templates were skipped in this run: no inventory approval was in force when "
+                   "it was queued, so the scanner listed and fingerprinted hosts only. They run after an inventory run is "
+                   "approved on the",
+    "not-valid-ahead": "The scanner found no valid inventory approval for this scope, so this run lists and fingerprints "
+                       "hosts only and skips the port scan, TLS scan, and templates. They run after an inventory run that "
+                       "covers this scope is approved on the",
+    "not-valid": "The port scan, TLS scan, and templates were skipped in this run: the scanner found no valid inventory "
+                 "approval for this scope, so it listed and fingerprinted hosts only. They run after an inventory run that "
+                 "covers this scope is approved on the",
+    "missing-inventory": "The scanner refused this job before sending anything: it does not have the inventory run that the "
+                         "approval names. Queue an inventory run, then approve it on the",
+    "uncovered": "The scanner refused this job before sending anything: the approved inventory covers none of the domains "
+                 "now in scope. Queue an inventory run, then approve it on the",
+    "lab-uncovered": "The scanner refused this job before sending anything: the approved inventory does not cover every lab "
+                     "target now in scope. Queue an inventory run, then approve it on the",
+    "held-back": "{n} domain(s) in scope are not in the approved inventory: their hosts got no port scan, TLS scan, or "
+                 "templates in this run. To include them, queue an inventory run, then approve it on the",
+}
+# A full job that failed or was interrupted makes no claim about what ran: one line under its reason says what it carried.
+APPROVAL_LINES = {
+    "no-approval": "This job carried no inventory approval.",
+    "not-valid": "The scanner found no valid inventory approval for this job.",
+}
+# The Overview's line on the newest finished full run that ran as an inventory (shown only while no approval is in force)
+OVERVIEW_LINES = {
+    "no-approval": "listed and fingerprinted hosts only: no inventory approval was in force when it was queued, so the port "
+                   "scan, TLS scan, and templates did not run.",
+    "not-valid": "listed and fingerprinted hosts only: the scanner found no valid inventory approval for it, so the port "
+                 "scan, TLS scan, and templates did not run.",
+}
+# the start of the scanner's fixed reasons for refusing an approval (scanner/runner.py write_scope)
+APPROVAL_REFUSALS = (
+    ("scope.approval.inventory_run: no finished inventory run with that id", "missing-inventory"),
+    ("scope.approval.inventory_run: that inventory covers none of this scope's domains", "uncovered"),
+    ("scope.approval.inventory_run: that inventory does not cover every lab target", "lab-uncovered"),
+)
+
 TOOL_NAMES = {"crtsh": "crt.sh", "hold-back": "hold-back check", "classify": "classifier", "enrich": "enrichment",
               "seed": "seed list", "nuclei-stack": "nuclei, stack pass"}
 

@@ -88,12 +88,32 @@ def listish(v, n=50):
     return [p.strip() for p in v.split(",") if p.strip()][:n]
 
 
+def run_kind(r):
+    """A run's kind as the scanner recorded it. A row with no kind (from before the kind column) gets the kind the
+    scanner's own migration gives it (ingest.migrate): inventory when inventory_only is 1, otherwise full; a row with
+    neither column has none."""
+    if r.get("kind") is not None or "inventory_only" not in r:
+        return r.get("kind")
+    return "inventory" if r.get("inventory_only") == 1 else "full"
+
+
 def runs(db, page=1, per=PER_PAGE):
     """(one page of scan runs, newest first; whether there is a next page)."""
     rows, more = _page(db, "SELECT seq, run_id, started, finished, kind, evidence_level, inventory_only FROM runs ORDER BY seq DESC", (), page, per)
     if rows:
         return rows, more
     return _page(db, "SELECT seq, run_id, started, finished FROM runs ORDER BY seq DESC", (), page, per)
+
+
+def run_kinds(db, run_ids):
+    """{run id: kind (run_kind)} for the given runs that are in the snapshot; tried without the kind column for an older
+    snapshot."""
+    ids = json.dumps(sorted({x for x in run_ids if isinstance(x, str)}))
+    for cols in ("run_id, kind, inventory_only", "run_id, inventory_only"):
+        rows = _rows(db, f"SELECT {cols} FROM runs WHERE run_id IN (SELECT value FROM json_each(?)) LIMIT 1000", (ids,))  # nosec B608 -- cols is one of two fixed column lists; the ids are bound as one JSON parameter
+        if rows:
+            return {r["run_id"]: run_kind(r) for r in rows}
+    return {}
 
 
 def run_seq(db, run_id):

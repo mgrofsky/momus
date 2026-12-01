@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Resp
 from starlette.exceptions import HTTPException
 
 from . import audit, auth, flash as flashm, markdown, marks as marksm, published, qr, reasons, scope as scopem, services, totp, \
-    twofactor, watches as watchesm
+    twofactor, watches as watchesm, live
 from .db import iso as dbm_iso
 from .web import DOWNLOAD_CSP, Ctx, get_ctx, new_pre_token
 
@@ -248,7 +248,8 @@ def register(app):
     def overview(c: Ctx = Depends(get_ctx)):
         d = services.overview(c)
         from . import candidates
-        return render(c, "overview.html", nav="overview", d=d, bars=services.trend_bars(d["trend"]), notice=candidates.notice(c))
+        return render(c, "overview.html", nav="overview", d=d, bars=services.trend_bars(d["trend"]), notice=candidates.notice(c),
+                      overview_lines=live.OVERVIEW_LINES)
 
     def finding_params(request):
         q = request.query_params

@@ -329,7 +329,7 @@ under your domain may point at a system you do not own, and those requests reach
 
 **Approval.** After reviewing an inventory on the Scope page, the admin approves it. Active phases (the port scan,
 the TLS scan, and nuclei) run only with a valid approval. A full run without one runs as an inventory and says so in
-its log and manifest.
+its log and manifest; the brain says so on the queue form, the job's page, the Runs list, and the Overview.
 
 **What an approval covers.** The approval names one finished inventory run. The scanner accepts it only when that run
 finished cleanly and recorded its inventory, and only when one or more of the job's domains appear in that

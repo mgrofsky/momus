@@ -42,7 +42,7 @@ PARAMS = {
 
 
 def _messages():
-    from . import auth, watches
+    from . import auth, jobs, watches
     from .llm import factory
     from .nvd import consent as nvd_consent
     from . import checks
@@ -56,7 +56,8 @@ def _messages():
         "domain-removed": "Removed {host}.",
         "sync-queued": "Queued scope-sync job {job}: the scanner checks every domain's TXT record.",
         "inventory-approved": "Approved inventory {job}. The next full run carries this approval.",
-        "approval-withdrawn": "Approval withdrawn: full runs do discovery and web checks only until an inventory is approved.",
+        "job-queued-no-approval": jobs.QUEUED_NO_APPROVAL,
+        "approval-withdrawn": jobs.WITHDRAWN,
         "mark-saved": "Mark saved. It does not change the finding's score, verdict or status.",
         "mark-withdrawn": "Mark withdrawn.",
         "watch-added": "Watch {watch} added. The next version-watch job carries it.",

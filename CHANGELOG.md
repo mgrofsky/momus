@@ -42,6 +42,7 @@ All notable changes to this project are recorded in this file. The format follow
 
 ### Changed
 
+- A full run queued with no inventory approval in force says that it lists and fingerprints hosts only and that the port scan, TLS scan, and templates run after an inventory is approved: beside the queue button, on the Schedules page, in the line shown after queueing, in `inventory_only` in the queue answer of `POST /api/v1/jobs`, above the phases on the job's page, in the Runs list, and on the Overview after such a run.
 - The brain's test container (`brain/tests/run_tests.sh`) has a 640 MiB `/tmp` (the suite uses about 540 MiB).
 - `POST /api/v1/settings/analyst/consent` requires `statement_sha256`, the SHA-256 of the statement the caller read (`GET /api/v1/settings`), and answers `409` when it is missing or differs.
 - The brain also removes at start-up the `google-auth` variables that could move a metadata host, a credential source, or a transport (`GCE_METADATA_*`, `NO_GCE_CHECK`, `GCLOUD_PROJECT`, `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_API_CERTIFICATE_CONFIG`, `GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN`, `APPENGINE_RUNTIME`, `CLOUDSDK_*`, `GOOGLE_AUTH_*`), logging their names only.

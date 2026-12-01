@@ -34,11 +34,11 @@
 
 {% block domains %}{% include "_scope_domains.html" %}{% endblock %}
 
-<section class="card">
+<section class="card" id="approval">
 <h2>Inventory approval</h2>
 {% if d.approval %}<p>Active phases (port scans, TLS scan, templates) are approved for the hosts and addresses listed by inventory run <code>{{ d.approval.inventory_run }}</code> (approved by {{ d.approval.approved_by }}, <span class="nowrap">{{ d.approval.approved_at|t }}</span>).</p>
 <form method="post" action="/scope/approve/withdraw"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Withdraw the approval</button></form>
-{% else %}<p>No inventory approved: full runs do discovery and web checks only until one is.</p>{% endif %}
+{% else %}<p>No inventory approved. Until one is, full runs list and fingerprint hosts only: approving an inventory is the step that turns on the port scan, TLS scan, and templates.{% if d.approvable %} Review a finished inventory run below and approve it.{% else %} Queue an inventory run on the <a href="/runs">Runs page</a>, then review and approve it here.{% endif %}</p>{% endif %}
 <p class="note">Active phases run only on the hosts and addresses the approved inventory listed{% if d.lab %}, and only when it covered every lab target now in scope{% endif %}; a domain added later gets inventory checks only until a newer inventory is approved, while the domains already approved keep being scanned.</p>
 <p class="note">A host the inventory classed by its CNAME (a CDN or provider) may change address while its CNAME stays with that provider, so the approval covers addresses that can move.</p>
 {% if d.approvable %}

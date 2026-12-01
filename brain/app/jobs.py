@@ -51,6 +51,15 @@ JOB_MAX_BYTES = 1 << 20           # scanner/runner.py MAX_JOB_BYTES: the largest
                                   # the brain writes; also the bound of the jobs.document column (migration 0007)
 
 
+# a full job that carries no inventory approval: the scanner lists and fingerprints hosts only (recon.sh phases 1 to 5)
+QUEUED_NO_APPROVAL = ("Queued full job {job}. No inventory approval is in force, so it lists and fingerprints hosts only; the "
+                      "port scan, TLS scan, and templates run after an inventory is approved on the Scope page.")
+# the queue form's note on a full run while no approval is in force (the page adds the link to the Scope page)
+FULL_NEEDS_APPROVAL = ("A full run without an approved inventory lists and fingerprints hosts only. The port scan, TLS scan, "
+                       "and templates run after an inventory is approved on the Scope page.")
+WITHDRAWN = "Approval withdrawn: full runs list and fingerprint hosts only until an inventory is approved."
+
+
 class QueueError(Exception):
     pass
 
@@ -254,6 +263,25 @@ def build_job(db, settings, scanner_info, jtype, retention_days=30, job_id=None,
             raise QueueError(watchesm.NONE_FOR_JOB)
         job["options"] = {"watches": ws}
     return job
+
+
+def inventory_only(job):
+    """True when the job lists and fingerprints hosts only: an inventory, or a full job that carries no approval (the
+    scanner runs such a job as an inventory). Read from the job document alone."""
+    return job.get("type") == "inventory" or (job.get("type") == "full" and not (job.get("scope") or {}).get("approval"))
+
+
+def document_approval(text):
+    """Whether a job document (the jobs.document column) carries an inventory approval: True, False, or None when
+    there is no readable document."""
+    try:
+        doc = json.loads(text) if isinstance(text, str) else None
+    except (ValueError, RecursionError):
+        return None
+    sc = doc.get("scope") if isinstance(doc, dict) else None
+    if not isinstance(sc, dict) or "approval" not in sc:
+        return None
+    return isinstance(sc["approval"], dict)
 
 
 def summarize(job):
@@ -502,11 +530,12 @@ def queue_info(c):
             build_job(c.db, c.settings, c.scanner, t, job_id="preview-job")
         except QueueError as e:
             ok, note = False, str(e)
-        if ok and t == "full" and not scopem.approval(c.db):
-            note = "No approved inventory: a full run does discovery and web checks only (no port scan, TLS scan or templates)."
+        no_approval = ok and t == "full" and not scopem.approval(c.db)
+        if no_approval:
+            note = FULL_NEEDS_APPROVAL
         if ok and t == "update-templates":
             note = "Downloads the scanner's template set from the internet."
-        forms.append({"type": t, "label": LABELS[t], "enabled": ok and not busy, "note": note})
+        forms.append({"type": t, "label": LABELS[t], "enabled": ok and not busy, "note": note, "no_approval": no_approval})
     unverified = []
     ss = published.scope_status(c.settings.published_dir)
     for r in scopem.domains(c.db):
@@ -638,7 +667,8 @@ def register_pages(app, render, back, flash_url):
             job = queue(c.db, c.settings, c.scanner, type, c.user, "user", c.address, retention_days)
         except QueueError as e:
             return back(flash_url("/runs", err=str(e)))
-        return back(flash_url("/runs", msg=f"Queued {type} job {job['id']}.") + f"&job={job['id']}")
+        msg = QUEUED_NO_APPROVAL.format(job=job["id"]) if type == "full" and inventory_only(job) else f"Queued {type} job {job['id']}."
+        return back(flash_url("/runs", msg=msg) + f"&job={job['id']}")
 
     @app.post("/checks", include_in_schema=False)
     def queue_check(cve: str = Form(""), product: str = Form(""), version: str = Form(""), host: str = Form(""),
@@ -710,7 +740,7 @@ def register_pages(app, render, back, flash_url):
             withdraw_approval(c)
         except QueueError as e:
             return back(flash_url("/scope", err=str(e)))
-        return back(flash_url("/scope", msg="Approval withdrawn: full runs do discovery and web checks only until an inventory is approved."))
+        return back(flash_url("/scope", msg=WITHDRAWN))
 
 
 def register_api(app):
@@ -732,7 +762,7 @@ def register_api(app):
             job = queue(c.db, c.settings, c.scanner, body.type, c.user, "user", c.address, body.retention_days, options=opts)
         except QueueError as e:
             raise HTTPException(409, str(e))
-        return {"ok": True, "job_id": job["id"], "type": job["type"]}
+        return {"ok": True, "job_id": job["id"], "type": job["type"], "inventory_only": inventory_only(job)}
 
     @app.post(f"{V1}/jobs/abandon", summary="Mark a job with no final status abandoned (confirm: true); the scanner never runs it")
     def api_abandon(body: AbandonIn, c: Ctx = Depends(get_ctx)):

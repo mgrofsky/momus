@@ -1,5 +1,6 @@
 {%- set v = j.live -%}
 <div id="job-live" class="job-live"{% if not v.final %} hx-get="/runs/{{ j.job_id|urlencode }}/live" hx-trigger="every 2s" hx-swap="outerHTML"{% if live_hash %} hx-headers='{"X-Momus-Live": "{{ live_hash }}"}'{% endif %}{% endif %} data-status="{{ v.status }}" data-final="{{ 'yes' if v.final else 'no' }}" data-now-kind="{{ v.now.kind }}" data-now-pose="{{ v.now.pose }}" data-now-detail="{{ v.now.base }}"{% if v.now.elapsed is not none and not hashing %} data-now-elapsed="{{ v.now.elapsed }}"{% endif %}>
+{% if j.approval_notice %}<p class="flash info approval-notice" data-notice="{{ j.approval_notice.code }}">{{ j.approval_notice.text }} <a href="/scope#approval">Scope page</a>.</p>{% endif %}
 {% if v.lanes %}
 <div class="scroll"><table class="lanes">
 <thead><tr><th>Phase</th><th>State</th><th>Tool</th><th>Progress</th><th>Started</th><th class="num">Duration</th></tr></thead>

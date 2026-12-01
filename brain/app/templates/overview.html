@@ -4,6 +4,7 @@
 {% block body %}
 <h1>Overview</h1>
 {% include "_snapshot_state.html" %}
+{% if d.full_without_approval %}{% set fw = d.full_without_approval %}<p class="flash info approval-notice" data-notice="{{ fw.code }}">The last full run, <a href="/runs/{{ fw.job_id|urlencode }}"><code>{{ fw.job_id }}</code></a>, {{ overview_lines[fw.code] }} Queue an inventory run, then approve it on the <a href="/scope#approval">Scope page</a>.</p>{% endif %}
 {% if notice %}
 <section class="surface notice-new" aria-labelledby="notice-heading">
   <h2 id="notice-heading">New since you last looked</h2>
