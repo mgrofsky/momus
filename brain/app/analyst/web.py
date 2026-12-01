@@ -19,6 +19,11 @@ LIVE_PATH = "/analyst/live"      # fixed path: polling it never keeps a session 
 V1 = "/api/v1"
 
 
+class BriefIn(BaseModel):
+    # "" (or no body) for all domains; otherwise one verified domain of the scope table, checked when the run starts
+    domain: str = Field("", max_length=2000)
+
+
 class ChatIn(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
 
@@ -36,8 +41,8 @@ class DecisionIn(BaseModel):
     snapshot_sha256: str = Field("", max_length=64)
 
 
-def _start(c, kind, question=None):
-    return runner.start(c.settings, c.db, kind, c.user, "request", question=question, address=c.address)
+def _start(c, kind, question=None, domain=None):
+    return runner.start(c.settings, c.db, kind, c.user, "request", question=question, address=c.address, domain=domain)
 
 
 def register(app, render, back, flash_url):
@@ -69,9 +74,9 @@ def register(app, render, back, flash_url):
         return render(c, "analyst_proposal.html", nav="analyst", d=d, kinds=marksm.KINDS, f=flash(request))
 
     @app.post("/analyst/brief", include_in_schema=False)
-    def analyst_brief(c: Ctx = Depends(get_ctx)):
+    def analyst_brief(domain: str = Form(""), c: Ctx = Depends(get_ctx)):
         try:
-            rid = _start(c, "brief")
+            rid = _start(c, "brief", domain=domain)
         except runner.RunRefused as e:
             return back(flash_url("/analyst", err=str(e)))
         return back(flash_url("/analyst", msg=f"Analyst run {rid} started. This page shows its status."))
@@ -153,10 +158,10 @@ def register(app, render, back, flash_url):
             raise HTTPException(404, "No such proposal.")
         return d
 
-    @app.post(f"{V1}/analyst/brief", summary="Start a run brief")
-    def api_brief(c: Ctx = Depends(get_ctx)):
+    @app.post(f"{V1}/analyst/brief", summary="Start a run brief, for all domains or one verified domain")
+    def api_brief(body: BriefIn | None = Body(None), c: Ctx = Depends(get_ctx)):
         try:
-            return {"agent_run_id": _start(c, "brief")}
+            return {"agent_run_id": _start(c, "brief", domain=body.domain if body else None)}
         except runner.RunRefused as e:
             raise HTTPException(409, str(e))
 

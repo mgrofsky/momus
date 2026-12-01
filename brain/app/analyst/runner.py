@@ -12,6 +12,9 @@ call: each step the model returns one tool call or its final answer, both checke
     the pages poll a fixed path for status.
   - The snapshot is pinned when the run starts (its verified local copy); every tool call opens it again with its own
     query deadline. If that copy is gone or a query runs past its deadline, the run fails cleanly.
+  - A brief can be limited to one verified domain (scoping.py): the domain is checked against the scope table when
+    the run starts and stored with the run, and every tool, the counted facts, the accepted notes and the validator
+    read only that domain. A chat question reads all domains.
 """
 import datetime as dt
 import json
@@ -21,7 +24,7 @@ import time
 
 from .. import db as dbm, queries, snapshot
 from ..llm import base as llm, factory, redaction
-from . import consent, prompts, proposals, tools as toolsm
+from . import consent, prompts, proposals, scoping, tools as toolsm
 
 RUNNING = ("running",)
 OUTCOMES = {
@@ -83,11 +86,19 @@ def readiness(db, settings):
     return None
 
 
-def start(settings, db, kind, requested_by, trigger, question=None, address=None, provider=None, wait=False, store_prompts=None):
+def start(settings, db, kind, requested_by, trigger, question=None, address=None, provider=None, wait=False, store_prompts=None,
+          domain=None):
     """Claim the one run slot and start a run. Returns the agent run id. RunRefused with a fixed sentence when it
-    cannot start. provider: tests pass one; otherwise the factory builds it from the settings (only here)."""
+    cannot start. provider: tests pass one; otherwise the factory builds it from the settings (only here). domain: a
+    brief's scope as requested (None or "" for all domains); only a verified domain of the scope table is accepted."""
     if kind not in ("brief", "chat"):          # an explicit check, kept under python -O
         raise AssertionError(kind)
+    if kind == "chat" and domain not in (None, ""):
+        raise RunRefused(scoping.E_DOMAIN)
+    try:
+        scope = scoping.resolve(db, settings, domain)
+    except ValueError as e:
+        raise RunRefused(str(e)) from None
     why = readiness(db, settings)
     if why:
         raise RunRefused(why)
@@ -116,18 +127,20 @@ def start(settings, db, kind, requested_by, trigger, question=None, address=None
         if busy:
             raise RunRefused(f"Analyst run {busy['id']} is still running. One run at a time.")
         cur = db.execute("INSERT INTO agent_runs(started_at, trigger, scan_run_id, provider, model, status, kind, requested_by, "
-                         "snapshot_sha256, metadata_only, limits_json, question) VALUES(?,?,?,?,?, 'running', ?,?,?,?,?,?)",
+                         "snapshot_sha256, metadata_only, limits_json, question, scope_domain) VALUES(?,?,?,?,?, 'running', ?,?,?,?,?,?,?)",
                          (dbm.iso(), trigger, state.info.get("run_id"), prov.name, prov.model, kind, requested_by,
-                          state.info.get("sha256"), int(settings.analyst_metadata_only), json.dumps(limits(settings)), question))
+                          state.info.get("sha256"), int(settings.analyst_metadata_only), json.dumps(limits(settings)), question,
+                          scope.domain))
         run_id = cur.lastrowid
         audit.write(db, requested_by, "analyst-run", target=f"analyst run {run_id}",
-                    detail=f"{kind}; trigger {trigger}; provider {prov.name}; snapshot {str(state.info.get('sha256'))[:16]}", address=address)
+                    detail=f"{kind}; trigger {trigger}; provider {prov.name}; snapshot {str(state.info.get('sha256'))[:16]}"
+                           + ("" if scope.all else f"; domain {scope.domain}"), address=address)
         db.execute("COMMIT")
     except Exception:
         db.execute("ROLLBACK")
         raise
     store = (settings.analyst_debug and not settings.lab) if store_prompts is None else store_prompts
-    args = (settings, run_id, kind, prov, state, question, store)
+    args = (settings, run_id, kind, prov, state, question, store, scope)
     if wait:
         execute(*args)
     else:
@@ -139,15 +152,16 @@ def start(settings, db, kind, requested_by, trigger, question=None, address=None
 
 # ---------------------------------------------------------------- one run
 class _Run:
-    def __init__(self, settings, run_id, kind, provider, state, question, store):
+    def __init__(self, settings, run_id, kind, provider, state, question, store, scope=scoping.ALL):
         self.s, self.id, self.kind, self.p, self.state, self.question, self.store = settings, run_id, kind, provider, state, question, store
+        self.scope = scope
         self.db = dbm.connect(settings.db_path)
         self.ro = toolsm.app_db_readonly(settings.db_path)
         # a review state belongs to the person who asked for the run; a run the scheduler started has none
         who = self.db.execute("SELECT requested_by, trigger FROM agent_runs WHERE id=?", (run_id,)).fetchone()
         self.ctx = toolsm.Ctx(state, self.ro, settings.published_dir, settings.analyst_metadata_only,
                               query_seconds=max(5.0, settings.snapshot_query_seconds), settings=settings,
-                              requester=who[0] if who and who[1] == "request" else None)
+                              requester=who[0] if who and who[1] == "request" else None, scope=scope)
         self.tin = self.tout = 0
         self.tools_called, self.transcript = [], []
         self.instruction_seen = False
@@ -186,13 +200,16 @@ class _Run:
     def used(self):
         return self.tin + self.tout
 
+    def keep_notes(self, rows):
+        return toolsm._snap_call(self.ctx, lambda c: scoping.keep_notes(self.scope, self.ro, c, rows))
+
     def loop(self):
         s = self.s
         facts = None
         if self.kind == "brief":
             c = self.ctx.snap()
             try:
-                facts = queries.brief_facts(c)
+                facts = queries.brief_facts(c, scoped=True) if self.ctx.scoped else queries.brief_facts(c)
             finally:
                 c.close()
         # The outgoing redaction pass runs on each free-text segment: the chat question, each accepted
@@ -201,8 +218,9 @@ class _Run:
         # are not passed through it, so it cannot rewrite an identifier the model must quote back.
         notes = [] if s.analyst_metadata_only else [
             {**n, "body": redaction.outgoing(redaction.field(n["body"], cap=1000))}
-            for n in proposals.accepted_notes(self.ro, s.analyst_memory_chars)]
-        task = prompts.task_text(self.kind, facts, redaction.outgoing(self.question) if self.question else self.question)
+            for n in proposals.accepted_notes(self.ro, s.analyst_memory_chars, keep=self.keep_notes if self.ctx.scoped else None)]
+        task = prompts.task_text(self.kind, facts, redaction.outgoing(self.question) if self.question else self.question,
+                                 domain=self.scope.domain)
         schema = prompts.turn_schema(self.kind)
         invalid_row = invalid_total = 0
         for step in range(1, s.analyst_max_steps + 1):
@@ -290,7 +308,11 @@ class _Run:
     def final(self, step, final, res, facts, invalid_total):
         c = self.ctx.snap()
         try:
-            known = proposals.Known(queries.known_ids(c))
+            if self.ctx.scoped:
+                inside, every = queries.known_ids(c, scoped=True), queries.known_ids(c)
+                known = proposals.Known(inside, {k: every[k] - inside[k] for k in every})
+            else:
+                known = proposals.Known(queries.known_ids(c))
             cleaned, props, drops = proposals.validate_final(self.kind, final, known, self.s.analyst_max_proposals)
             self.db.execute("BEGIN IMMEDIATE")
             try:
@@ -324,10 +346,10 @@ def _outgoing(v, depth=0):
     return v
 
 
-def execute(settings, run_id, kind, provider, state, question, store):
+def execute(settings, run_id, kind, provider, state, question, store, scope=scoping.ALL):
     r = None
     try:
-        r = _Run(settings, run_id, kind, provider, state, question, store)
+        r = _Run(settings, run_id, kind, provider, state, question, store, scope)
         r.loop()
     except toolsm.SnapshotGone:
         _fail(settings, run_id, "snapshot-changed")
@@ -371,8 +393,13 @@ def wait_all(timeout=30):
 
 
 # ---------------------------------------------------------------- the automatic brief (scheduler tick)
+AUTO_BRIEF_MAX_DOMAINS = scoping.AUTO_BRIEF_MAX_DOMAINS
+AUTO_STOP_ACTION = "analyst-auto-brief-stopped"
+
+
 def auto_brief(settings):
-    """Called by the background tick: when MOMUS_ANALYST_AUTO_BRIEF=1 and the snapshot is new, start a brief."""
+    """Called by the background tick: when MOMUS_ANALYST_AUTO_BRIEF=1 and the snapshot is new, start a brief. With
+    MOMUS_ANALYST_AUTO_BRIEF_PER_DOMAIN=1, start instead the next of one brief per verified domain (auto_brief_domain)."""
     if not settings.analyst_auto_brief:
         return None
     db = dbm.connect(settings.db_path)
@@ -382,7 +409,11 @@ def auto_brief(settings):
         st = snapshot.current(settings.published_dir, settings.snapshot_cache, settings.snapshot_max_mb * snapshot.MIB)
         if not st.ok:
             return None
-        seen = db.execute("SELECT 1 FROM agent_runs WHERE kind='brief' AND trigger='new-snapshot' AND snapshot_sha256=? LIMIT 1",
+        if settings.analyst_auto_brief_per_domain:
+            return auto_brief_domain(settings, db, st.info.get("sha256"))
+        # only an all-domains brief counts here; a per-domain brief of the same snapshot is not one
+        seen = db.execute("SELECT 1 FROM agent_runs WHERE kind='brief' AND trigger='new-snapshot' AND snapshot_sha256=? "
+                          "AND scope_domain IS NULL LIMIT 1",
                           (st.info.get("sha256"),)).fetchone()
         if seen:
             return None
@@ -392,3 +423,33 @@ def auto_brief(settings):
             return None
     finally:
         db.close()
+
+
+def auto_brief_domain(settings, db, sha):
+    """The next automatic brief of a snapshot, one per verified domain: the verified domains in name order, one run per
+    tick under the one-run-at-a-time rule and the token budgets, at most AUTO_BRIEF_MAX_DOMAINS per snapshot. When the
+    cap or the daily token budget stops the sequence, one audit entry (analyst-auto-brief-stopped) names the snapshot,
+    the reason and how many verified domains were not briefed, and no further automatic brief starts for that
+    snapshot. A domain whose run failed is not tried again for the same snapshot."""
+    from .. import audit
+    target = f"snapshot {str(sha)[:64]}"
+    if db.execute("SELECT 1 FROM audit_log WHERE action=? AND target=? LIMIT 1", (AUTO_STOP_ACTION, target)).fetchone():
+        return None
+    done = {r[0] for r in db.execute("SELECT scope_domain FROM agent_runs WHERE kind='brief' AND trigger='new-snapshot' AND "
+                                     "snapshot_sha256=? AND scope_domain IS NOT NULL", (sha,))}
+    todo = [d for d in scoping.choices(db, settings) if d not in done]
+    if not todo:
+        return None
+    why = None
+    if len(done) >= AUTO_BRIEF_MAX_DOMAINS:
+        why = f"stopped at the cap of {AUTO_BRIEF_MAX_DOMAINS} domain(s) per snapshot"
+    elif tokens_today(db) >= settings.analyst_daily_token_budget:
+        why = "stopped: today's token budget is used up (MOMUS_ANALYST_DAILY_TOKEN_BUDGET)"
+    if why:
+        audit.write(db, "scheduler", AUTO_STOP_ACTION, target=target,
+                    detail=f"automatic briefs per domain {why}; {len(todo)} verified domain(s) not briefed")
+        return None
+    try:
+        return start(settings, db, "brief", "scheduler", "new-snapshot", domain=todo[0])
+    except RunRefused:
+        return None

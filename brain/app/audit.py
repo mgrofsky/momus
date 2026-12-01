@@ -15,6 +15,8 @@ ACTIONS = (
     # the analyst: consent and run requests by a signed-in person (or the scheduler); proposals stored by the
     # analyst itself under the fixed actor "analyst"; decisions by a signed-in person
     "analyst-consent", "analyst-run", "analyst-proposal", "proposal-accept", "proposal-reject",
+    # the scheduler's automatic briefs per domain stopped for one snapshot (by the cap or the daily token budget)
+    "analyst-auto-brief-stopped",
     # one connection check with the configured model provider (no scan data sent), by a signed-in person
     "analyst-check",
     # vulnerability lookups at NVD: consent and its withdrawal by a signed-in person; "nvd-failed" written once by the

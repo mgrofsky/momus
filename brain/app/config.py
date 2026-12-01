@@ -110,6 +110,7 @@ class Settings:
     analyst_max_invalid: int = 2              # corrective retries for an invalid answer before the run fails
     analyst_metadata_only: bool = False       # tools omit every untrusted (target-derived) part
     analyst_auto_brief: bool = False          # a brief for each new snapshot
+    analyst_auto_brief_per_domain: bool = False   # with the automatic brief: one brief per verified domain instead of one for all
     analyst_debug: bool = False               # store prompts and responses (never in lab mode)
     analyst_memory_chars: int = 4000          # accepted notes included in a prompt, newest first
     analyst_mock_record: str = ""             # lab only: the mock provider appends every prompt it is sent to this file
@@ -218,6 +219,7 @@ def _analyst(e):
         analyst_max_invalid=_int(e.get("MOMUS_ANALYST_MAX_INVALID"), 2, 0, 5),
         analyst_metadata_only=_bool(e.get("MOMUS_ANALYST_METADATA_ONLY"), False),
         analyst_auto_brief=_bool(e.get("MOMUS_ANALYST_AUTO_BRIEF"), False),
+        analyst_auto_brief_per_domain=_bool(e.get("MOMUS_ANALYST_AUTO_BRIEF_PER_DOMAIN"), False),
         analyst_debug=_bool(e.get("MOMUS_ANALYST_DEBUG"), False),
         analyst_memory_chars=_int(e.get("MOMUS_ANALYST_MEMORY_CHARS"), 4000, 0, 20000),
         analyst_mock_record=_mock_record((e.get("MOMUS_ANALYST_MOCK_RECORD") or "").strip()[:300]),

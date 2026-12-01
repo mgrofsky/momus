@@ -1,14 +1,15 @@
 """The admin's confirmation of what the analyst sends, and to whom. The analyst refuses to run until a signed-in
 person has confirmed the plain statement below on the Settings page. The confirmation stores the SHA-256 of the
 statement's exact text, and it counts only while that equals the hash of the statement as it reads now:
-any change to what the statement says (the provider, its region or project, the model, the metadata-only or automatic-brief
-setting, the proxy) asks again. Each confirmation is one audit entry (analyst-consent) under the signed-in person."""
+any change to what the statement says (the provider, its region or project, the model, the metadata-only, automatic-brief
+or per-domain setting, the proxy) asks again. Each confirmation is one audit entry (analyst-consent) under the signed-in person."""
 import hashlib
 import json
 
 from .. import audit
 from ..db import iso
 from ..llm import factory
+from .scoping import AUTO_BRIEF_MAX_DOMAINS
 
 KEY = "analyst_consent"
 
@@ -31,6 +32,15 @@ STACK_PART = (", candidate CVE ids per host (with likelihood, impact and their r
               "counts, and end-of-life flags; no text from NVD)")
 
 
+# What a brief limited to one domain sends, in every statement.
+SCOPE_PART = ("A brief for one verified domain sends only that domain's hosts (with their addresses, ports and DNS records), its "
+              "mail and DNS settings, its findings, components, certificates, candidate CVEs, held-back hosts and version-watch "
+              "results, the counts computed over them, and the notes and marks attached to them, leaving out the text of any note "
+              "or mark that names another of your domains; it still sends what is not tied to a host: scan run ids, kinds and "
+              "dates, version-watch ids, products, CVE ids and version floors, and lookup states and capped flags that depend on "
+              "the whole estate. A brief for all domains and every chat question read all domains.")
+
+
 def statement(settings):
     s = settings
     sent = ("identifiers (finding keys, host names, run ids, watch ids), severities, scores, versions, counts and fixed "
@@ -45,18 +55,24 @@ def statement(settings):
                      "scanner's redaction module; the notes a person has accepted; and the reasons people typed for manual marks. "
                      "Redaction will miss some secrets; turn on metadata-only mode (MOMUS_ANALYST_METADATA_ONLY=1) to keep all of that "
                      "text out.")
-    when = ("when a person asks for a brief or a chat answer, and automatically for each new scan snapshot "
-            "(MOMUS_ANALYST_AUTO_BRIEF=1)" if s.analyst_auto_brief else
-            "only when a person asks for a brief or a chat answer (the automatic brief is off)")
+    if not s.analyst_auto_brief:
+        when = "only when a person asks for a brief or a chat answer (the automatic brief is off)"
+    elif s.analyst_auto_brief_per_domain:
+        when = ("when a person asks for a brief or a chat answer, and automatically for each new scan snapshot "
+                "(MOMUS_ANALYST_AUTO_BRIEF=1) as one brief per verified domain (MOMUS_ANALYST_AUTO_BRIEF_PER_DOMAIN=1, at most "
+                f"{AUTO_BRIEF_MAX_DOMAINS} domains per snapshot)")
+    else:
+        when = ("when a person asks for a brief or a chat answer, and automatically for each new scan snapshot "
+                "(MOMUS_ANALYST_AUTO_BRIEF=1) as one brief for all domains (MOMUS_ANALYST_AUTO_BRIEF_PER_DOMAIN=0)")
     via = (f", through the proxy {s.analyst_proxy} (MOMUS_ANALYST_PROXY; it sees which provider is contacted and how much is "
            "sent, not the content: TLS inspection by the proxy is not supported)" if getattr(s, "analyst_proxy", "") else "")
     if s.analyst_provider == "vertex":
         return _vertex(s, via, when, sent, text_part)
     return (f"The analyst sends requests to {factory.label(s)}, model {s.analyst_model or '(the test model)'}{via}, {when}. "
             f"Each request holds fixed instructions, the task (for chat, the question as typed), and the tool results so far: {sent}. "
-            f"{text_part} The provider's API key is sent only as its credential. Nothing is sent until you confirm, and you are asked "
-            "again whenever this statement changes: the provider, its region, the model, the metadata-only or automatic-brief "
-            "setting, or the proxy.")
+            f"{SCOPE_PART} {text_part} The provider's API key is sent only as its credential. Nothing is sent until you confirm, and you "
+            "are asked again whenever this statement changes: the provider, its region, the model, the metadata-only, automatic-brief or "
+            "per-domain setting, or the proxy.")
 
 
 GLOBAL_NOTE = ("The location is global: Google serves each request from any region where the model is available, so the "
@@ -67,11 +83,12 @@ def _vertex(s, via, when, sent, text_part):
     region = "" if s.analyst_region == "global" else f" The location is {s.analyst_region}: the requests go to that region's endpoint. "
     return (f"The analyst sends requests to {factory.label(s)}, model {s.analyst_model}{via}, {when}. "
             f"Each request holds fixed instructions, the task (for chat, the question as typed), and the tool results so far: {sent}. "
-            f"{text_part}{region or ' ' + GLOBAL_NOTE}"
+            f"{SCOPE_PART} {text_part}{region or ' ' + GLOBAL_NOTE}"
             "The service account key never leaves the brain: it signs a token request to oauth2.googleapis.com, and only the "
             "short-lived access token it returns is sent, as the credential, to "
             f"{factory.vertex_host(s)}. Nothing is sent until you confirm, and you are asked again whenever this statement "
-            "changes: the provider, its project or location, the model, the metadata-only or automatic-brief setting, or the proxy.")
+            "changes: the provider, its project or location, the model, the metadata-only, automatic-brief or per-domain setting, or "
+            "the proxy.")
 
 
 E_CHANGED = ("The statement changed since this page was loaded, so nothing was confirmed. Read the statement below "

@@ -95,10 +95,24 @@ def _run_id(v):
     return v if published.is_id(v) else "(none)"
 
 
-def task_text(kind, facts=None, question=None):
+SCOPE_TASK = ("Scope: this brief covers one domain, {domain}. The tools return only the hosts and findings that belong to it; "
+              "write about nothing else.")
+
+
+def scope_sentence(domain):
+    """The one sentence a run limited to one domain adds to its task. domain: the value checked against the scope
+    table when the run started (a strict host name), never text from the request."""
+    from .. import published
+    if not published.is_hostname(domain):          # an explicit check, kept under python -O
+        raise AssertionError("domain")
+    return SCOPE_TASK.format(domain=domain)
+
+
+def task_text(kind, facts=None, question=None, domain=None):
     if kind == "brief":
         f = facts or {}
-        return BRIEF_TASK.format(run_id=_run_id(f.get("run_id")), previous_run_id=_run_id(f.get("previous_run_id")))
+        text = BRIEF_TASK.format(run_id=_run_id(f.get("run_id")), previous_run_id=_run_id(f.get("previous_run_id")))
+        return text if domain is None else text + "\n" + scope_sentence(domain)
     # JSON-encoded like a tool result, so a line break in the question cannot imitate the prompt's own lines
     return CHAT_TASK.format(question=json.dumps((question or "")[:MAX_QUESTION], ensure_ascii=False))
 

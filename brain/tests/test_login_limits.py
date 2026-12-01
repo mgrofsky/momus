@@ -217,7 +217,8 @@ def test_no_audit_call_takes_its_actor_from_typed_input():
             elif f == "app/analyst/proposals.py" and a == "ANALYST":
                 pass                                        # entries written on the analyst's behalf: one fixed actor
             elif f == "app/analyst/runner.py":
-                assert a == "requested_by", (f, a)          # who asked for the run: c.user (pages, API) or "scheduler"
+                # who asked for the run: c.user (pages, API) or "scheduler"; the stop of the automatic briefs per domain: "scheduler"
+                assert a in ("requested_by", "'scheduler'"), (f, a)
             else:
                 assert a in allowed, (f, a)
     # "username" is used only by bootstrap, after valid_username() and inside the transaction that creates that account
