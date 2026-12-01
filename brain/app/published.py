@@ -223,6 +223,7 @@ def _status(d, key):
     st = s(d.get("state"), 20)
     counts = d.get("counts") if isinstance(d.get("counts"), dict) else {}
     codes = d.get("exit_codes") if isinstance(d.get("exit_codes"), dict) else {}
+    progress = clean_progress(d.get("progress"))
     return {
         "job_id": key, "state": st if st in STATES else "unknown", "type": s(d.get("type"), 30), "phase": s(d.get("phase"), 60),
         "reason": s(d.get("reason"), 300), "queued_at": s(d.get("queued_at"), 40), "started_at": s(d.get("started_at"), 40),
@@ -232,7 +233,10 @@ def _status(d, key):
         "counts": {s(k, 40): count(v) for k, v in list(counts.items())[:30] if isinstance(k, str) and count(v) is not None},
         "exit_codes": {s(k, 40): s(v, 40) for k, v in list(codes.items())[:20] if isinstance(k, str)},
         "report_files": i(d.get("report_files")),
-        "progress": clean_progress(d.get("progress")),
+        "progress": progress,
+        # the scanner skipped the active lanes because the job had no valid inventory approval (runner.py progress_recon);
+        # kept when a list drops the lanes
+        "no_approval": any(x["skip"] == "no-approval" for x in progress["phases"]),
         "cve_check": clean_check(d.get("cve_check")) if s(d.get("type"), 30) == "cve-check" else None,
     }
 
