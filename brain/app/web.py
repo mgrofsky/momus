@@ -2,8 +2,9 @@
 
 Default deny: the middleware refuses every request without a valid session except the paths in PUBLIC_PATHS and
 the static files (/static/ and /favicon.ico); every state-changing request needs a matching Origin (or Referer) from
-MOMUS_ALLOWED_ORIGINS and, through a dependency on the whole app, the anti-forgery token of its session (login and
-bootstrap: a pre-session token bound to a cookie). Every response gets the security headers. Pages are in pages.py, the API in api.py."""
+MOMUS_ALLOWED_ORIGINS and, through a dependency on the whole app, the anti-forgery token of its session (login, the
+code step and bootstrap: a pre-session token bound to a cookie). With MOMUS_REQUIRE_TOTP=1 a session of an account
+without TOTP reaches only ENROL_PATHS until enrolment completes. Every response gets the security headers. Pages are in pages.py, the API in api.py."""
 import hmac
 import ipaddress
 import json
@@ -19,11 +20,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import auth, db as dbm, published, scope as scopem, snapshot
+from . import auth, db as dbm, keys, published, scope as scopem, snapshot
 from .audit import clean as audit_clean
 from .config import Settings
 
-PUBLIC_PATHS = ("/login", "/bootstrap")
+PUBLIC_PATHS = ("/login", "/bootstrap", "/login/code")
+# what a session of an account without TOTP reaches while MOMUS_REQUIRE_TOTP=1 (and the public paths and static files)
+ENROL_PATHS = ("/settings/totp", "/settings/totp/start", "/settings/totp/qr.svg", "/settings/totp/confirm", "/logout")
+ENROL_FIRST = "Set up two-step sign-in first: this instance requires it (Settings, Two-step sign-in)."
 # A POST to a public path must say how long its body is, and be short, before anything reads it: the largest real
 # form (bootstrap: token, username, two passwords of at most 1,024 characters, flags, the anti-forgery token) is far
 # below this, even fully percent-encoded.
@@ -180,6 +184,10 @@ def create_app(settings: Settings, start_background=True):
     global _unparsable_logged, _not_from_proxy_logged
     _unparsable_logged = _not_from_proxy_logged = False
     dbm.migrate(settings.db_path)
+    try:
+        totp_key = keys.totp_key(keys.load_or_create(settings))
+    except keys.SecretFileProblem as e:
+        raise StartupRefused(str(e)) from None
     snapshot.remove_stale_temporaries(settings.snapshot_cache)
     auth.prepare_dummy_hash(settings.scrypt_n)       # so the first unknown username costs one hash, like every other
     boot = dbm.connect(settings.db_path)
@@ -221,6 +229,7 @@ def create_app(settings: Settings, start_background=True):
     app = FastAPI(title="Momus brain API", version="1", docs_url=None, redoc_url=None, openapi_url=None,
                   default_response_class=SafeJSONResponse, dependencies=[Depends(csrf_guard)])
     app.state.settings = settings
+    app.state.totp_key = totp_key
     app.state.env = make_env(settings)
     app.mount("/static", StaticFiles(packages=[("app", "static")]), name="static")
 
@@ -266,6 +275,17 @@ def create_app(settings: Settings, start_background=True):
                 else:
                     resp = Response("Sign in first.", status_code=401, media_type="text/plain")
                     resp.headers["HX-Redirect"] = "/login"
+                return _headers(resp)
+            sess = request.state.session
+            if sess is not None and settings.require_totp and not sess.get("has_totp") and not public \
+                    and path not in ENROL_PATHS:
+                if is_api(path):
+                    resp = SafeJSONResponse({"error": ENROL_FIRST}, status_code=403)
+                elif request.method in SAFE_METHODS and "hx-request" not in request.headers:
+                    resp = RedirectResponse("/settings/totp", status_code=303)
+                else:
+                    resp = Response(ENROL_FIRST, status_code=403, media_type="text/plain")
+                    resp.headers["HX-Redirect"] = "/settings/totp"
                 return _headers(resp)
             resp = await call_next(request)
             return _headers(resp)

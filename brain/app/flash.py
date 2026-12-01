@@ -67,6 +67,8 @@ def _messages():
         "password-changed": "Password changed. {n} other session(s) were signed out.",
         "session-revoked": "Session signed out.",
         "account-created": "Account created (admin).",
+        "totp-off": "Two-step sign-in is off and the backup codes no longer work. {n} other session(s) were signed out.",
+        "backup-used": "Signed in with a backup code. {n} backup code(s) left.",
         "scope-saved": "Scope saved. The next job carries it.",
         "profile-saved": "Profile saved. The next job carries it.",
         "importance-set": "Importance set to {importance}. Candidate CVEs count it now; findings follow it at the next scan.",
@@ -95,6 +97,7 @@ def _messages():
         "unknown-session": "Unknown session.",
         "wrong-login": "Wrong username or password.",
         "bad-bootstrap": "That bootstrap token is not valid, or the first account already exists.",
+        "signin-busy": auth.BUSY,
         # ---- jobs
         "unknown-job-type": "Unknown job type.",
         "no-statement": "{host} has no ownership statement. Remove it and add it again with the statement.",
@@ -192,6 +195,10 @@ def _messages():
         "done": "Done.",
         "refused": "The request was refused. Nothing was changed.",
     }
+    from . import twofactor
+    for name in dir(twofactor):                                   # two-step sign-in's fixed sentences
+        if name.startswith("E_") and isinstance(getattr(twofactor, name), str):
+            m["totp-" + name[2:].lower().replace("_", "-")] = getattr(twofactor, name)
     from . import importance
     for name in dir(importance):                                  # the asset importance form's fixed sentences
         if name.startswith("E_") and isinstance(getattr(importance, name), str):

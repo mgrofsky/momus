@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Backup codes{% endblock %}
+{% block body %}
+<h1>Backup codes</h1>
+{% if enrolled %}<p class="flash ok" role="status">Two-step sign-in is on.{% if ended %} {{ ended }} other session(s) were signed out.{% endif %}</p>{% endif %}
+<section class="card">
+<h2>Save these codes now</h2>
+<p>Each code works once, in place of a code from your app. This is the only time they are shown: store them somewhere safe, away from this device{% if not enrolled %}. The earlier set no longer works{% endif %}.</p>
+<ol class="backup-codes">{% for code in codes %}<li><code>{{ code }}</code></li>{% endfor %}</ol>
+</section>
+<p><a href="/settings/totp">Done: back to Two-step sign-in</a></p>
+{% endblock %}

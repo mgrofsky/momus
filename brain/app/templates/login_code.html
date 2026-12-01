@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Sign in: code{% endblock %}
+{% block body %}
+<section class="narrow">
+<h1>Enter your code</h1>
+{% if error %}<p class="flash err" role="alert">{{ error }}</p>{% endif %}
+<p>Type the six-digit code your authenticator app shows for Momus, or one of your backup codes.</p>
+<form method="post" action="/login/code" class="stack">
+  <input type="hidden" name="csrf" value="{{ pre }}">
+  <label>Code <input name="code" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" required maxlength="64" autofocus></label>
+  <button>Sign in</button>
+</form>
+<p class="note">A sign-in allows {{ tries }} codes within {{ minutes }} minutes. After that, <a href="/login">sign in with your password again</a>.</p>
+</section>
+{% endblock %}

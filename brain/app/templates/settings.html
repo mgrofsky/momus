@@ -7,6 +7,9 @@
 <section class="card">
 <h2>Your account</h2>
 <p>Signed in as <strong>{{ user }}</strong> (admin). All accounts are local and have the same admin role in this version.</p>
+<h3>Two-step sign-in</h3>
+{% if totp.on %}<p>On since <span class="nowrap">{{ totp.since|t }}</span>; {{ totp.backup_left }} backup code(s) left. <a href="/settings/totp">Manage two-step sign-in</a></p>
+{% else %}<p>Off. <a href="/settings/totp">Set up two-step sign-in</a> to ask for a code from an authenticator app after the password.</p>{% endif %}
 <h3>Change password</h3>
 <p class="note">Changing the password signs out every other session.</p>
 <form method="post" action="/settings/password" class="stack">
@@ -14,6 +17,7 @@
   <label>Current password <input type="password" name="current" required autocomplete="current-password" maxlength="1024"></label>
   <label>New password (at least {{ min_len }} characters) <input type="password" name="new" required minlength="{{ min_len }}" maxlength="1024" autocomplete="new-password"></label>
   <label>New password again <input type="password" name="new2" required minlength="{{ min_len }}" maxlength="1024" autocomplete="new-password"></label>
+  {% if totp.on %}<label>Code from your app, or a backup code <input name="code" required autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="64"></label>{% endif %}
   <button>Change password</button>
 </form>
 </section>

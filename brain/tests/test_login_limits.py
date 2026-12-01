@@ -216,6 +216,8 @@ def test_no_audit_call_takes_its_actor_from_typed_input():
                 assert a == "'host-admin'", (f, a)          # the host command never takes its actor from input
             elif f == "app/analyst/proposals.py" and a == "ANALYST":
                 pass                                        # entries written on the analyst's behalf: one fixed actor
+            elif f == "app/twofactor.py" and a == "RECOVERY":
+                pass                                        # the TOTP recovery command's entry (tools/admin.py): one fixed actor
             elif f == "app/analyst/runner.py":
                 # who asked for the run: c.user (pages, API) or "scheduler"; the stop of the automatic briefs per domain: "scheduler"
                 assert a in ("requested_by", "'scheduler'"), (f, a)

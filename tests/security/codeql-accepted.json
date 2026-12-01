@@ -306,5 +306,22 @@
   "line": "fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, \"O_NOFOLLOW\", 0), 0o644)",
   "sources": [],
   "reason": "the set's index is written by root when the image is built and read by the scanner user, and the published index.json is read by the brain's user (another uid): both must be readable by others; the file is created new (O_EXCL, no link followed) and write access stays with the owner"
+ },
+ {
+  "rule": "py/cookie-injection",
+  "file": "brain/app/pages.py",
+  "line": "resp.set_cookie(c.settings.pre_cookie_name, pre, httponly=True, samesite=\"strict\", secure=c.settings.cookie_secure, path=\"/\")",
+  "sources": [
+   "brain/app/pages.py: def login_code_get(request: Request, c: Ctx = Depends(get_ctx)):",
+   "brain/app/pages.py: def login_code_post(request: Request, code: str = Form(\"\"), c: Ctx = Depends(get_ctx)):"
+  ],
+  "reason": "the visitor's own pre-session cookie is sent back unchanged so the open code-step form of two-step sign-in keeps working; Starlette writes it through http.cookies, which quotes it, so it cannot add a header or an attribute"
+ },
+ {
+  "rule": "py/overly-permissive-file",
+  "file": "brain/tests/test_twofactor.py",
+  "line": "os.chmod(p, 0o640 if problem == \"group-readable\" else 0o600)",
+  "sources": [],
+  "reason": "a test that loosens the brain's install secret file's mode on purpose to prove the brain refuses to start with it"
  }
 ]

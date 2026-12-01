@@ -21,15 +21,30 @@ The log lines say where to use it: the `/bootstrap` page at the first address in
 
 ## Host recovery commands
 
-Two commands help when nobody can sign in. They run inside the brain's container, so only someone with shell access to the host can use them. No web route reaches them, and nothing is sent over the network. Each writes one audit entry with the fixed actor `host-admin`. The code is in `brain/tools/admin.py`.
+Three commands help when nobody can sign in. They run inside the brain's container, so only someone with shell access to the host can use them. No web route reaches them, and nothing is sent over the network. `clear-login-delays` and `reset-password` each write one audit entry with the fixed actor `host-admin`; `disable-totp` writes one with the fixed actor `recovery`. The code is in `brain/tools/admin.py`.
 
     docker compose exec brain python -B -m tools.admin clear-login-delays [username]
     docker compose exec brain python -B -m tools.admin reset-password <username>
+    docker compose exec brain python -B -m tools.admin disable-totp <username>
 
-- **`clear-login-delays`** removes the failed sign-in attempts that the sign-in delay counts (and attempts left pending for more than five minutes). With a username, it clears that username's failures only and reports how many failed attempts remain for other usernames: those can still hold the per-address delay. Without a username, it clears every username and address.
+- **`clear-login-delays`** removes the failed sign-in attempts that the sign-in delay counts (and attempts left pending for more than five minutes), and the same for the failed code checks of two-step sign-in. With a username, it clears that username's failures and that account's code checks only, and reports how many failed attempts remain for other usernames: those can still hold the per-address delay. Without a username, it clears every username and address. Its output and audit entry give both counts.
 - **`reset-password`** sets a new password for an existing account and ends every session of that account. The password is read from standard input: at a terminal it asks twice without echo; otherwise it reads one line. It is never taken from an argument or an environment variable, and it must pass the same rules as any password (`MOMUS_PASSWORD_MIN_LENGTH`). To pipe it in, add `-T`: `docker compose exec -T brain python -B -m tools.admin reset-password <username>`.
+- **`disable-totp`** turns two-step sign-in off for an existing account, voids its backup codes, its enrolment in progress, and its pending sign-ins, removes its code checks (so its code delay ends), ends every session of that account, and prints one line. Use it when someone lost their authenticator device and their backup codes, or when the brain's install secret was lost. It refuses to run unless both the app database and the install secret are in `MOMUS_DATA_DIR`, as they are inside the brain container. The person signs in with the password alone afterwards (or, with `MOMUS_REQUIRE_TOTP=1`, sets TOTP up again before reaching anything else).
 
-Both commands refuse to run before the brain has created its database (start it once first). Exit codes: 0 done, 1 refused, 2 usage error.
+The commands refuse to run before the brain has created its database (start it once first). Exit codes: 0 done, 1 refused, 2 usage error.
+
+## Two-step sign-in
+
+Any account can add TOTP codes to its sign-in, on Settings, "Two-step sign-in" (`/settings/totp`):
+
+1. Enter the current password and choose "Start setup". The page shows a key in Base32 and a QR code of it. Scan the QR code with an authenticator app, or type the key into it. The setup ends after 10 minutes if it is not finished, and can be started again; until it is finished the key signs nobody in, and only the session that started it sees the key.
+2. Enter the six-digit code the app shows. TOTP is now on, the account's other sessions are signed out, and the page shows ten backup codes once. Each has the form `xxxxx-xxxxx` (ten characters from 32 letters and digits without `i`, `l`, `o`, or `u`: 50 random bits) and works once in place of a code. Store them away from the device.
+
+From then on, sign-in has two steps: the password, then a code from the app or a backup code. A sign-in allows 5 codes within 5 minutes; after that, start again from the password. Failed code checks for the account (wrong codes, and wrong current passwords on the two-step sign-in pages) make each further check wait: 15 seconds, doubling up to an hour (or `MOMUS_LOGIN_MAX_DELAY_SECONDS` if that is longer). At the next successful sign-in, the first page says how many code checks failed since the previous sign-in and when the last one was; if they were not yours, someone knows your password: change it, and run `clear-login-delays <username>` to end the wait. When a backup code is used, the page that follows says how many are left. The Two-step sign-in page shows how many remain, makes a new set (which voids the old one), and turns TOTP off; both, and a password change, need the current password and a current code or a backup code. Turning TOTP on or off signs out the account's other sessions. The audit log records each of these actions, each backup code used, and each wrong code.
+
+To require two-step sign-in for every account, set `MOMUS_REQUIRE_TOTP=1` in `.env` and restart the brain. An account without TOTP that passes its password then reaches only the enrolment page and sign-out until it has set TOTP up. The first account on a new install follows the same rule right after it is created.
+
+The TOTP secrets are stored encrypted (AES-256-GCM) with a key derived from the brain's install secret, `/data/install_secret` in the `brain_data` volume. The brain creates it on first start with mode 600 and refuses to start if its permissions are opened up or its content is damaged. Keep it with the app database: the backup below copies both. If it is lost, no stored TOTP secret can be read, every code is refused, and each account with TOTP needs `disable-totp` (above) before it can sign in again. The brain makes a new install secret at its next start if the file is gone.
 
 ## Backup and restore
 
@@ -37,7 +52,7 @@ The state that matters lives in four Docker volumes:
 
 | Volume | What it holds |
 |---|---|
-| `brain_data` | the app database (`brain.sqlite` and its write-ahead-log files) and the brain's snapshot cache |
+| `brain_data` | the app database (`brain.sqlite` and its write-ahead-log files), the brain's install secret (`install_secret`, which encrypts the stored TOTP secrets), and the brain's snapshot cache |
 | `scan_data` | the scan database (`data/scan.sqlite`), the current scope, raw run output, reports, fetched templates, and the scanner's `state/` folder with the install secret and the record of finished jobs |
 | `published` | job statuses, snapshots, reports, scope status, the heartbeat |
 | `jobs` | job files not yet removed |
@@ -57,7 +72,7 @@ Compose names them `momus_<volume>`, for example `momus_brain_data`; `docker vol
 
 The archives keep file owners and permissions; they are written as root on the host. If you cannot stop the brain, copy the app database only with SQLite's backup API (for example Python's `sqlite3.Connection.backup`), never with a plain file copy. Check a backup by restoring it into a separate Compose project before you rely on it.
 
-**Protect the backup like a credential.** It holds the scanner's install secret (`state/install_secret` in `scan_data`). DNS proof tokens are derived from that secret, so another scanner install holding a copy would derive the same tokens and pass the DNS proof for your domains. The backup also holds the scan results and stored evidence, the audit log, and password hashes.
+**Protect the backup like a credential.** It holds the scanner's install secret (`state/install_secret` in `scan_data`). DNS proof tokens are derived from that secret, so another scanner install holding a copy would derive the same tokens and pass the DNS proof for your domains. The backup also holds the brain's install secret together with the TOTP secrets it encrypts, the scan results and stored evidence, the audit log, and the password and backup code hashes. Someone holding the backup can read every account's TOTP secret, so after a backup is lost or exposed, turn TOTP off and on again for every account (new secrets) and change the passwords.
 
 **Restore all four volumes from the same backup, before starting either container.** They depend on each other: an inventory approval in the app database names an inventory run that must exist on the scanner (otherwise full runs and rechecks are refused), job records in the app database match statuses in `published`, and snapshots in `published` are copies of the scan database. Then start the scanner first and the brain second. At start the scanner marks jobs left running as `interrupted`, and for each job file still in the jobs folder that it has already finished, it publishes the recorded final status again, so the brain sees those jobs as ended on its first read. For example:
 

@@ -27,7 +27,7 @@ def page_gets(app):
     # the two diagram files are images, not pages: their own headers (a policy that allows the SVG's inline styles and
     # embedded font, and no script) are checked in test_doc_pages.py
     return [p for m, t, p in routes(app) if m == "GET" and not p.startswith("/api/") and "/files/" not in p
-            and p not in ("/login", "/bootstrap") and not p.startswith("/docs/diagrams/")]
+            and p not in ("/login", "/bootstrap", "/login/code") and not p.startswith("/docs/diagrams/")]
 
 
 def test_every_page_escapes_hostile_data(app, admin, published):

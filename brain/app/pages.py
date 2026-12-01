@@ -9,7 +9,9 @@ from fastapi import Depends, Form, Path, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from starlette.exceptions import HTTPException
 
-from . import audit, auth, flash as flashm, markdown, marks as marksm, published, reasons, scope as scopem, services, watches as watchesm
+from . import audit, auth, flash as flashm, markdown, marks as marksm, published, qr, reasons, scope as scopem, services, totp, \
+    twofactor, watches as watchesm
+from .db import iso as dbm_iso
 from .web import DOWNLOAD_CSP, Ctx, get_ctx, new_pre_token
 
 NEXT_RE = re.compile(r"^/(?!/)[A-Za-z0-9/_.\-?=&%]{0,300}$")
@@ -27,6 +29,12 @@ def _html(c: Ctx, name, nav=None, **kw):
     if c.user and not name.startswith("partials/"):
         # a whole page for a signed-in person: base.html calls this once to draw the activity strip
         kw.setdefault("activity_strip", lambda: activity_strip(c))
+        if not kw.get("hashing") and c.session.get("notice_failures"):
+            # failed code checks before this sign-in (twofactor.take_notice): shown on the first page, then cleared
+            kw["signin_notice"] = {"n": c.session["notice_failures"], "last": c.session["notice_last_at"]}
+            c.db.execute("UPDATE sessions SET notice_failures=NULL, notice_last_at=NULL WHERE token_hash=?",
+                         (c.session["token_hash"],))
+            c.session["notice_failures"] = None
     return tpl.render(user=c.user, csrf=(c.session or {}).get("csrf"), nav=nav, lab=c.lab, lab_cidr=c.settings.lab_cidr,
                       lab_warning=lab_disagreement(c.settings, c.scanner) if c.user else None, **kw)
 
@@ -92,7 +100,7 @@ def flash(request):
 
 DIAGRAM_DARK = "momus-dataflow.svg"
 DIAGRAM_LIGHT = "momus-dataflow-light.svg"
-DIAGRAM_SIZE = (3580, 3056)          # the exports' own width and height attributes (tests check they match)
+DIAGRAM_SIZE = (3580, 3231)          # the exports' own width and height attributes (tests check they match)
 DIAGRAM_ALT = ("Momus data flow diagram: your browser and the brain (the web application) on top, the scanner below it, "
                "joined only by the jobs and published folders; the optional seeder under the scanner; the model provider, "
                "NVD for the optional vulnerability lookups, and the third-party services along the edges; red arrows mark the flows that carry a credential, and "
@@ -102,6 +110,10 @@ WHAT_IS_SENT = "What is sent, and how to turn it off"
 DIAGRAM_HEADERS = {"X-Content-Type-Options": "nosniff",
                    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src data:; sandbox",
                    "Cross-Origin-Resource-Policy": "same-origin"}
+
+# the enrolment QR code: an image of the otpauth:// URI, served only to the session that started the enrolment
+QR_HEADERS = {"Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; sandbox",
+              "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin"}
 
 MAX_REPORT = 512 * 1024 * 1024
 CHUNK = 1024 * 1024
@@ -143,10 +155,52 @@ def register(app):
         except auth.AuthError as e:
             return login_page(c, request, error=str(e), status=429 if isinstance(e, auth.Throttled) else 503 if isinstance(e, auth.Busy) else 400,
                               next_url=next if NEXT_RE.fullmatch(next) else "/")
-        tok = auth.create_session(c.db, u["id"], c.address, request.headers.get("user-agent"))
+        if u["totp_secret"] is not None:            # two-step sign-in: no session until the code step
+            ptok = twofactor.start_pending(c.db, u["id"], next if NEXT_RE.fullmatch(next) else "/")
+            resp = back(twofactor.CODE_PATH)
+            resp.set_cookie(c.settings.signin_cookie_name, ptok, max_age=int(twofactor.PENDING_LIFETIME.total_seconds()),
+                            httponly=True, samesite="strict", secure=c.settings.cookie_secure, path=twofactor.CODE_PATH)
+            return resp
+        notice = twofactor.take_notice(c.db, u["id"], u["username"], c.address)
+        tok = auth.create_session(c.db, u["id"], c.address, request.headers.get("user-agent"), notice=notice)
         resp = back(next if NEXT_RE.fullmatch(next) else "/")
         resp.set_cookie(c.settings.cookie_name, tok, httponly=True, samesite="strict", secure=c.settings.cookie_secure, path="/")
         _clear(resp, c.settings, c.settings.pre_cookie_name)
+        return resp
+
+    def code_page(c, request, error=None, status=200):
+        pre = request.cookies.get(c.settings.pre_cookie_name) or new_pre_token()
+        resp = render(c, "login_code.html", status=status, pre=pre, error=error, tries=twofactor.PENDING_TRIES,
+                      minutes=int(twofactor.PENDING_LIFETIME.total_seconds() // 60))
+        resp.set_cookie(c.settings.pre_cookie_name, pre, httponly=True, samesite="strict", secure=c.settings.cookie_secure, path="/")
+        return resp
+
+    @app.get(twofactor.CODE_PATH, response_class=HTMLResponse, include_in_schema=False)
+    def login_code_get(request: Request, c: Ctx = Depends(get_ctx)):
+        if c.session:
+            return back("/")
+        return code_page(c, request)
+
+    @app.post(twofactor.CODE_PATH, response_class=HTMLResponse, include_in_schema=False)
+    def login_code_post(request: Request, code: str = Form(""), c: Ctx = Depends(get_ctx)):
+        if c.session:
+            return back("/")
+        ptok = request.cookies.get(c.settings.signin_cookie_name) or ""
+        try:
+            u, nxt, method, left = twofactor.code_step(c.db, c.settings, c.app.state.totp_key, ptok, code, c.address)
+        except auth.AuthError as e:
+            return code_page(c, request, error=str(e), status=429 if isinstance(e, auth.Throttled) else 503 if isinstance(e, auth.Busy) else 400)
+        notice = twofactor.take_notice(c.db, u["id"], u["username"], c.address)
+        tok = auth.create_session(c.db, u["id"], c.address, request.headers.get("user-agent"), notice=notice)
+        if method == "backup":
+            target = flash_url("/settings/totp", msg=f"Signed in with a backup code. {left} backup code(s) left.")
+        else:
+            target = nxt if NEXT_RE.fullmatch(nxt or "") else "/"
+        resp = back(target)
+        resp.set_cookie(c.settings.cookie_name, tok, httponly=True, samesite="strict", secure=c.settings.cookie_secure, path="/")
+        _clear(resp, c.settings, c.settings.pre_cookie_name)
+        resp.delete_cookie(c.settings.signin_cookie_name, path=twofactor.CODE_PATH, secure=c.settings.cookie_secure,
+                           httponly=True, samesite="strict")
         return resp
 
     @app.post("/logout", include_in_schema=False)
@@ -541,6 +595,7 @@ def register(app):
         from . import checks as checksm, feeds as feedsm
         from .nvd import views as nvd_views
         return render(c, "settings.html", nav="settings", sessions=sess, users=users, inst=services.instance(c), f=flash(request),
+                      totp=twofactor.status(c.db, c.session["user_id"]),
                       proxy_warning=services.proxy_warning(c.settings),
                       min_len=c.settings.password_min_length, analyst=analyst_views.settings_info(c), analyst_setup=analyst_views.SETUP, check_sends=analyst_check.SENDS,
                       nvd=nvd_views.settings_info(c), feeds=feedsm.state(c.db), tindex=checksm.state(c.db))
@@ -568,14 +623,70 @@ def register(app):
                               if gone else "There was no confirmation to withdraw."))
 
     @app.post("/settings/password", include_in_schema=False)
-    def settings_password(request: Request, current: str = Form(""), new: str = Form(""), new2: str = Form(""), c: Ctx = Depends(get_ctx)):
+    def settings_password(request: Request, current: str = Form(""), new: str = Form(""), new2: str = Form(""), code: str = Form(""),
+                          c: Ctx = Depends(get_ctx)):
         if new != new2:
             return back(flash_url("/settings", err="The two new passwords differ."))
         try:
-            n = auth.change_password(c.db, c.settings, c.session, request.cookies.get(c.settings.cookie_name) or "", current, new, c.address)
+            n = auth.change_password(c.db, c.settings, c.session, request.cookies.get(c.settings.cookie_name) or "", current, new, c.address,
+                                     code=code, key=c.app.state.totp_key)
         except auth.AuthError as e:
             return back(flash_url("/settings", err=str(e)))
         return back(flash_url("/settings", msg=f"Password changed. {n} other session(s) were signed out."))
+
+    # ---------------------------------------------------------------- two-step sign-in (app/twofactor.py)
+    def _session_token(request, c):
+        return request.cookies.get(c.settings.cookie_name) or ""
+
+    @app.get("/settings/totp", response_class=HTMLResponse, include_in_schema=False)
+    def totp_page(request: Request, c: Ctx = Depends(get_ctx)):
+        st = twofactor.status(c.db, c.session["user_id"])
+        pend = None if st["on"] else twofactor.pending_enrolment(c.db, c.app.state.totp_key, c.session, _session_token(request, c))
+        secret = totp.b32(pend[0]) if pend else None
+        return render(c, "totp.html", nav="settings", twostep=st, f=flash(request), required=c.settings.require_totp,
+                      secret_groups=[secret[i:i + 4] for i in range(0, len(secret), 4)] if secret else None,
+                      expires=dbm_iso(pend[1]) if pend else None, enrol_minutes=int(twofactor.ENROL_LIFETIME.total_seconds() // 60),
+                      backup_count=twofactor.BACKUP_COUNT)
+
+    @app.post("/settings/totp/start", include_in_schema=False)
+    def totp_start(request: Request, password: str = Form(""), c: Ctx = Depends(get_ctx)):
+        try:
+            twofactor.start_enrolment(c.db, c.settings, c.app.state.totp_key, c.session, _session_token(request, c), password, c.address)
+        except auth.AuthError as e:
+            return back(flash_url("/settings/totp", err=str(e)))
+        return back("/settings/totp")
+
+    @app.get("/settings/totp/qr.svg", include_in_schema=False)
+    def totp_qr(request: Request, c: Ctx = Depends(get_ctx)):
+        pend = twofactor.pending_enrolment(c.db, c.app.state.totp_key, c.session, _session_token(request, c))
+        if pend is None:
+            raise HTTPException(404, "No two-step sign-in setup is in progress in this session.")
+        uri = totp.provisioning_uri(totp.b32(pend[0]), c.user)
+        return Response(qr.svg(qr.encode(uri)), media_type="image/svg+xml", headers=QR_HEADERS)
+
+    @app.post("/settings/totp/confirm", response_class=HTMLResponse, include_in_schema=False)
+    def totp_confirm(request: Request, code: str = Form(""), c: Ctx = Depends(get_ctx)):
+        try:
+            codes, n = twofactor.confirm_enrolment(c.db, c.settings, c.app.state.totp_key, c.session, _session_token(request, c), code, c.address)
+        except auth.AuthError as e:
+            return back(flash_url("/settings/totp", err=str(e)))
+        return render(c, "backup_codes.html", nav="settings", codes=[twofactor.show_backup(x) for x in codes], ended=n, enrolled=True)
+
+    @app.post("/settings/totp/backup-codes", response_class=HTMLResponse, include_in_schema=False)
+    def totp_regenerate(password: str = Form(""), code: str = Form(""), c: Ctx = Depends(get_ctx)):
+        try:
+            codes = twofactor.regenerate(c.db, c.settings, c.app.state.totp_key, c.session, password, code, c.address)
+        except auth.AuthError as e:
+            return back(flash_url("/settings/totp", err=str(e)))
+        return render(c, "backup_codes.html", nav="settings", codes=[twofactor.show_backup(x) for x in codes], ended=None, enrolled=False)
+
+    @app.post("/settings/totp/disable", include_in_schema=False)
+    def totp_disable(request: Request, password: str = Form(""), code: str = Form(""), c: Ctx = Depends(get_ctx)):
+        try:
+            n = twofactor.disable(c.db, c.settings, c.app.state.totp_key, c.session, _session_token(request, c), password, code, c.address)
+        except auth.AuthError as e:
+            return back(flash_url("/settings/totp", err=str(e)))
+        return back(flash_url("/settings/totp", msg=f"Two-step sign-in is off and the backup codes no longer work. {n} other session(s) were signed out."))
 
     @app.post("/settings/sessions/revoke", include_in_schema=False)
     def settings_revoke(session_id: str = Form(""), c: Ctx = Depends(get_ctx)):

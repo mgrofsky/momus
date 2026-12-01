@@ -65,6 +65,7 @@ class WatchRemoveIn(BaseModel):
 class PasswordIn(BaseModel):
     current: str = Field(max_length=1024)
     new: str = Field(max_length=1024)
+    code: str = Field("", max_length=64)       # a TOTP code or a backup code; needed when the account has TOTP
 
 
 def register(app):
@@ -232,10 +233,12 @@ def register(app):
         return {"instance": services.instance(c), "analyst": analyst_views.settings_info(c),
                 "sessions": [{**{k: v for k, v in s.items() if k != "token_hash"}, "id": s["token_hash"][:16]} for s in sess]}
 
-    @app.post(f"{V1}/settings/password", summary="Change the password; every other session is signed out")
+    @app.post(f"{V1}/settings/password", summary="Change the password (with a TOTP code or a backup code when the account has "
+                                                  "two-step sign-in); every other session is signed out")
     def password(body: PasswordIn, request: Request, c: Ctx = Depends(get_ctx)):
         try:
-            n = auth.change_password(c.db, c.settings, c.session, request.cookies.get(c.settings.cookie_name) or "", body.current, body.new, c.address)
+            n = auth.change_password(c.db, c.settings, c.session, request.cookies.get(c.settings.cookie_name) or "", body.current, body.new, c.address,
+                                     code=body.code, key=c.app.state.totp_key)
         except auth.AuthError as e:
             raise HTTPException(400, str(e))
         return {"ok": True, "other_sessions_signed_out": n}

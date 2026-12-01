@@ -33,9 +33,12 @@ How invalid values are handled, for every brain setting below unless its row say
 | `MOMUS_PASSWORD_MIN_LENGTH` | `12` | 12 to 128 | Minimum password length. |
 | `MOMUS_LOGIN_MAX_FAILURES` | `5` | 3 to 50 | Failed sign-ins for one username (twice this many for one client address) before each further attempt has to wait. Failures count for 24 hours. |
 | `MOMUS_LOGIN_MAX_DELAY_SECONDS` | `300` | 30 to 3600 | The longest wait between sign-in attempts. The wait doubles with each further failure up to this value. |
-| `MOMUS_LOGIN_HASH_CONCURRENCY` | `2` | 1 to 8 | Password hashes computed at once. Each needs 32 MiB of memory. |
+| `MOMUS_LOGIN_HASH_CONCURRENCY` | `2` | 1 to 8 | Password hashes computed at once. Each needs 32 MiB of memory. A backup code at the code step takes one slot for its ten hashes. |
+| `MOMUS_REQUIRE_TOTP` | `0` | Switch. | Every account must use two-step sign-in. A session of an account without TOTP reaches only the enrolment page (`/settings/totp`) and sign-out until enrolment completes; other pages redirect there and API routes answer `403`. The first account on a new install follows the same rule. With it on, TOTP cannot be turned off from the Settings page. |
 
 The sign-in limits count per username and per client address (an IPv6 client by its /64). There is no limit across all clients: one would make it cheaper to lock everyone out. A flood of attempts from many addresses can keep the hash slots full, and real sign-ins are then told the server is busy until it ends, so keep the user interface behind a network control. A browser that has signed in before gets no exemption from the delay. `clear-login-delays` (`docs/operations.md`, "Host recovery commands") clears it. Above 30 failed sign-ins in one minute, across all clients, the audit log stops writing one entry per attempt for the rest of that minute and writes one summary entry for the minute when it ends.
+
+Two-step sign-in has its own limits on the code step: from `MOMUS_LOGIN_MAX_FAILURES` failed code checks for one account, or twice that from one client address, within 24 hours, each further check waits 15 seconds after the last failure, doubling up to the larger of `MOMUS_LOGIN_MAX_DELAY_SECONDS` and one hour. A wrong current password on the two-step sign-in pages counts the same way. They are counted apart from the password failures, so a locked code step does not lock the password step and the reverse. One pending sign-in allows 5 codes within 5 minutes. The TOTP secrets are encrypted with a key derived from the brain's install secret, `install_secret` in `MOMUS_DATA_DIR`, which the brain creates on first start with mode 600; [operations](operations.md#two-step-sign-in) says how to keep it and what losing it means.
 
 An expired session is removed from the app database when its cookie is next presented, or when its user signs out or has the password reset; until then its row stays.
 
@@ -153,6 +156,8 @@ The scanner's lists in `scanner/config/` are copied into the image, owned by roo
 | `scanner/config/exclude_tags.txt` | Add only | Nuclei template tags that never run (for example `dos`, `fuzz`, `intrusive`). The scan refuses to start when the file is missing, unreadable, or empty. Removing a tag lets those templates run. |
 | `scanner/config/eol_products.txt` | No | The end-of-life products tracked. It must list exactly the products the code knows (`scanner/pipeline/fingerprint.py`); editing it alone breaks that match. |
 | `scanner/config/policy.json` | Optional; not shipped | Overrides the fix-by days per severity band (`sla_days`, `strict_sla_days`, 1 to 3650 days), the name of the strict-SLA host list (`strict_sla_hosts_file`), and the informational results stored as technology rather than findings (`noise_tags`, `noise_ids`). A file that is not valid JSON, has an unknown key, or has a value of the wrong type stops the steps that read it, so a typo never falls back to the defaults silently. |
+
+The brain keeps one file that is not a setting but must be kept: `install_secret` in `MOMUS_DATA_DIR` (the `brain_data` volume), created on first start with mode 600. The brain refuses to start when it is not a regular file, can be read or written by group or others, or does not hold 64 hexadecimal characters.
 
 For the seeder, `./seed-zones` next to `compose.yaml` holds the zone files or host lists read with `SEED_ZONE_FILES=1`. Never commit it.
 

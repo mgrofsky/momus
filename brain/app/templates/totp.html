@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Two-step sign-in{% endblock %}
+{% block body %}
+<h1>Two-step sign-in</h1>
+{% include "_flash.html" %}
+{% if twostep.on %}
+<section class="card">
+<h2>On</h2>
+<p>Two-step sign-in has been on for <strong>{{ user }}</strong> since <span class="nowrap">{{ twostep.since|t }}</span>. Each sign-in asks for a code from your authenticator app after the password.</p>
+<p><strong>{{ twostep.backup_left }}</strong> of {{ backup_count }} backup codes left. Each works once in place of a code.</p>
+</section>
+<section class="card">
+<h2>Make new backup codes</h2>
+<p class="note">The new set replaces the old one: codes from the earlier set stop working.</p>
+<form method="post" action="/settings/totp/backup-codes" class="stack">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Current password <input type="password" name="password" required autocomplete="current-password" maxlength="1024"></label>
+  <label>Code from your app, or a backup code <input name="code" required autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="64"></label>
+  <button>Make new backup codes</button>
+</form>
+</section>
+<section class="card">
+<h2>Turn two-step sign-in off</h2>
+{% if required %}
+<p class="note">This instance requires two-step sign-in for every account (MOMUS_REQUIRE_TOTP), so it cannot be turned off here.</p>
+{% else %}
+<p class="note">Turning it off voids the backup codes and signs out every other session of this account.</p>
+<form method="post" action="/settings/totp/disable" class="stack">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Current password <input type="password" name="password" required autocomplete="current-password" maxlength="1024"></label>
+  <label>Code from your app, or a backup code <input name="code" required autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="64"></label>
+  <button class="warn">Turn two-step sign-in off</button>
+</form>
+{% endif %}
+</section>
+{% elif secret_groups %}
+<section class="card">
+<h2>Add Momus to your authenticator app</h2>
+<p>Scan the code with an authenticator app, or type the key into it. Then enter the six-digit code the app shows. This setup ends at <span class="nowrap">{{ expires|t }}</span>; until then the key signs nobody in.</p>
+<div class="totp-enrol">
+<img class="totp-qr" src="/settings/totp/qr.svg" width="240" height="240" alt="QR code holding the key below, for an authenticator app">
+<dl class="facts">
+<dt>Key</dt><dd><code class="totp-key">{% for g in secret_groups %}{{ g }}{% if not loop.last %} {% endif %}{% endfor %}</code></dd>
+<dt>Type</dt><dd>time-based, SHA-1, 6 digits, every 30 seconds</dd>
+<dt>Account</dt><dd>Momus: {{ user }}</dd>
+</dl>
+</div>
+<form method="post" action="/settings/totp/confirm" class="stack">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Code from your app <input name="code" required inputmode="numeric" autocomplete="one-time-code" maxlength="64"></label>
+  <button>Turn two-step sign-in on</button>
+</form>
+<p class="note">Lost the screen, or took too long? Start again below: a new key replaces this one.</p>
+</section>
+{% endif %}
+{% if not twostep.on %}
+<section class="card">
+<h2>{% if secret_groups %}Start again{% else %}Set up two-step sign-in{% endif %}</h2>
+{% if required %}<p class="flash warn" role="status">This instance requires two-step sign-in for every account. Set it up to reach the other pages.</p>{% endif %}
+<p>After the password, each sign-in will ask for a six-digit code from an authenticator app on your phone or computer. You also get {{ backup_count }} backup codes for when the app is not at hand. The setup ends after {{ enrol_minutes }} minutes if it is not finished.</p>
+<form method="post" action="/settings/totp/start" class="stack">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Current password <input type="password" name="password" required autocomplete="current-password" maxlength="1024"></label>
+  <button>{% if secret_groups %}Start again with a new key{% else %}Start setup{% endif %}</button>
+</form>
+</section>
+{% endif %}
+<p><a href="/settings">Back to Settings</a></p>
+{% endblock %}
