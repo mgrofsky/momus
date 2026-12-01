@@ -242,7 +242,7 @@ def test_after_a_clear_the_next_delay_is_audited_again(app, admin, settings, clo
     for i in range(settings.login_max_failures):
         attempt(settings, "admin", "wrong password!!", address=f"198.51.100.{i}")
     clock.advance(5)
-    assert admin_tool.clear_login_delays(dbm.connect(settings.db_path), "admin") == settings.login_max_failures
+    assert admin_tool.clear_login_delays(dbm.connect(settings.db_path), "admin") == (settings.login_max_failures, 0)
     clock.advance(5)
     for i in range(settings.login_max_failures):
         attempt(settings, "admin", "wrong password!!", address=f"198.51.100.{50 + i}")
@@ -256,7 +256,7 @@ def test_a_clear_leaves_a_young_pending_row_to_resolve(app, admin, settings, clo
     conn.execute("INSERT INTO login_attempts(username, address, at, ok) VALUES('admin','192.0.2.1',?,NULL)",
                  (dbm.iso(clock.t - dt.timedelta(minutes=10)),))
     conn.execute("INSERT INTO login_attempts(username, address, at, ok) VALUES('admin','192.0.2.1',?,0)", (dbm.iso(clock.t),))
-    assert admin_tool.clear_login_delays(conn, "admin") == 2
+    assert admin_tool.clear_login_delays(conn, "admin") == (2, 0)
     assert q(settings, "SELECT ok FROM login_attempts WHERE username='admin' AND ok IS NOT 1") == [(None,)]
     conn.close()
 

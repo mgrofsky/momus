@@ -26,6 +26,12 @@ ACTIONS = (
     "candidates-seen",
     # written only by the host recovery command (tools/admin.py), with the fixed actor "host-admin"
     "login-delay-clear", "password-reset",
+    # two-step sign-in (app/twofactor.py): the password step of an account with TOTP, the code step's failures and
+    # delays, enrolment, turning it off, backup codes, a failed code for an account change
+    "login-password", "login-code-failed", "login-code-delay", "totp-enrol-start", "totp-enable", "totp-disable",
+    "backup-code-use", "backup-codes-regenerate", "code-check-failed", "password-check-failed", "code-failures-notice",
+    # written only by the TOTP recovery command (tools/admin.py disable-totp), with the fixed actor "recovery"
+    "totp-recovery-disable",
 )
 
 

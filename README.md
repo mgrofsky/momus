@@ -73,7 +73,7 @@ docker compose up -d --build
 docker compose logs brain
 ```
 
-The log shows a one-time bootstrap token. Open `http://127.0.0.1:8080`, enter the token, and create the first account. The web pages are published on your machine's loopback address only. To reach them from elsewhere, put a reverse proxy with TLS in front ([operations](docs/operations.md#running-behind-a-reverse-proxy-with-tls)).
+The log shows a one-time bootstrap token. Open `http://127.0.0.1:8080`, enter the token, and create the first account. Turn on two-step sign-in for it on Settings, "Two-step sign-in" (an authenticator app's codes, with ten backup codes); `MOMUS_REQUIRE_TOTP=1` makes it required for every account ([operations](docs/operations.md#two-step-sign-in)). The web pages are published on your machine's loopback address only. To reach them from elsewhere, put a reverse proxy with TLS in front ([operations](docs/operations.md#running-behind-a-reverse-proxy-with-tls)).
 
 Then, in this order:
 

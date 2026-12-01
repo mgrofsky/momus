@@ -63,8 +63,10 @@ services:
     #   secrets: [momus_analyst_vertex_key]  with MOMUS_ANALYST_CREDENTIALS_FILE=/run/secrets/momus_analyst_vertex_key in .env.
     # Vulnerability lookups at NVD (off by default; docs/version-watch.md). Their optional key, the same way:
     #   secrets: [momus_nvd_api_key]         with MOMUS_NVD_API_KEY_FILE=/run/secrets/momus_nvd_api_key in .env.
+    # The brain's install secret is not a Docker secret: the brain creates /data/install_secret (mode 600) on first
+    # start. It encrypts the stored TOTP secrets of two-step sign-in; back it up with the app database (docs/operations.md).
     volumes:
-      - brain_data:/data                 # app database (users, scope, schedules, marks, audit log)
+      - brain_data:/data                 # app database (users, scope, schedules, marks, audit log) and the install secret
       - jobs:/srv/jobs                   # job files for the scanner (written here)
       - published:/srv/published:ro      # results from the scanner (read-only here)
     ports:

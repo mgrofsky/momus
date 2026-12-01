@@ -82,6 +82,7 @@ class Settings:
     trusted_proxy: str = ""      # one reverse-proxy address whose X-Forwarded-For is honoured; "" = off (the default)
     login_max_delay_seconds: int = 300   # the sign-in delay grows to at most this (auth.py)
     login_hash_concurrency: int = 2      # password hashes at once (scrypt N=2^15, r=8 needs 32 MiB each)
+    require_totp: bool = False           # every account must use two-step sign-in (app/twofactor.py)
     snapshot_query_seconds: float = 2.0  # every request's snapshot queries stop after this long
     # largest snapshot accepted. A synthetic scanner database with 30 runs of 1,000 hosts and 1,000 findings (about
     # 1.5 KB of stored evidence each; the scanner caps one at 16 KB) measured 137 MiB, so 512 MiB leaves about 3.7x
@@ -141,6 +142,11 @@ class Settings:
     def pre_cookie_name(self):
         return "__Host-momus_pre" if self.cookie_secure else "momus_pre"
 
+    @property
+    def signin_cookie_name(self):
+        # the pending sign-in between the password and the code: path /login/code only, so not __Host-
+        return "__Secure-momus_signin" if self.cookie_secure else "momus_signin"
+
 
 def listen_port(env=None):
     """MOMUS_PORT as a port number; empty or unset means 8080. Raises ValueError with one plain line otherwise."""
@@ -178,6 +184,7 @@ def from_env(env=None):
         trusted_proxy=_address(e.get("MOMUS_TRUSTED_PROXY")),
         login_max_delay_seconds=_int(e.get("MOMUS_LOGIN_MAX_DELAY_SECONDS"), 300, 30, 3600),
         login_hash_concurrency=_int(e.get("MOMUS_LOGIN_HASH_CONCURRENCY"), 2, 1, 8),
+        require_totp=_bool(e.get("MOMUS_REQUIRE_TOTP"), False),
         snapshot_query_seconds=float(_int(e.get("MOMUS_SNAPSHOT_QUERY_SECONDS"), 2, 1, 60)),
         snapshot_max_mb=_int(e.get("MOMUS_SNAPSHOT_MAX_MB"), 512, 16, 4096),
         **_analyst(e),

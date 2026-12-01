@@ -4,11 +4,13 @@ to the host; no route of the web application reaches them and nothing is sent ov
     docker compose exec brain python -B -m tools.admin clear-login-delays [username]
     docker compose exec brain python -B -m tools.admin reset-password <username>
     (piping the password in instead of typing it: docker compose exec -T brain python -B -m tools.admin reset-password <username>)
+    docker compose exec brain python -B -m tools.admin disable-totp <username>
 
 clear-login-delays  removes the failed sign-in attempt rows the sign-in delay counts (app/auth.py), and pending rows
                     older than the pending timeout (5 minutes; a younger pending row is an attempt still being checked
                     and is left to resolve): for one username (as typed at sign-in, compared in lower case), or for
-                    every username and address when none is given. With a username it also says how many failed rows
+                    every username and address when none is given. It does the same for the failed and stale code
+                    check rows of two-step sign-in (app/twofactor.py): that account's, or all of them. With a username it also says how many failed rows
                     remain for other usernames: rows from made-up names still hold the per-address delay, and running
                     it without a username clears those too. The audit log is not touched except for the one entry
                     this command adds.
@@ -16,18 +18,24 @@ reset-password      sets a new password for an existing account and ends every s
                     password is read from standard input (twice, without echo, at a terminal; one line otherwise),
                     never from an argument or an environment variable, and must pass the app's own password rules
                     (auth.password_problem, with MOMUS_PASSWORD_MIN_LENGTH).
+disable-totp        turns two-step sign-in off for an existing account (a lost device, or a lost install secret),
+                    voids its backup codes, its enrolment in progress and pending sign-ins, removes its code check
+                    rows (so its code delay ends), and ends every session of that account. It writes one audit entry with the fixed actor "recovery" and prints one line. It
+                    runs only in the brain's data directory as the brain container sets it up: the app database and
+                    the install secret (app/keys.py) must both be there.
 
-Each command writes one audit entry with the fixed actor "host-admin". The password never appears in the output,
+clear-login-delays and reset-password each write one audit entry with the fixed actor "host-admin". The password never appears in the output,
 the log or the audit entry. Exit codes: 0 done, 1 refused, 2 usage."""
 import getpass
 import os
 import sys
 
-from app import audit, auth, db as dbm
+from app import audit, auth, db as dbm, keys, twofactor
 from app.config import from_env
 
 USAGE = ("usage: python -B -m tools.admin clear-login-delays [username]\n"
-         "       python -B -m tools.admin reset-password <username>   (the new password is read from standard input)")
+         "       python -B -m tools.admin reset-password <username>   (the new password is read from standard input)\n"
+         "       python -B -m tools.admin disable-totp <username>")
 
 
 class Refused(Exception):
@@ -36,24 +44,28 @@ class Refused(Exception):
 
 def clear_login_delays(db, username=None):
     """Delete the failed attempt rows that the sign-in delay counts, and pending rows older than the pending timeout
-    (a younger pending row is a sign-in still being checked; it is left to resolve, so that guess is still counted).
-    Returns how many were removed."""
+    (a younger pending row is a sign-in still being checked; it is left to resolve, so that guess is still counted),
+    and the same rows of the code step's limits (for a username: that account's). Returns (sign-in rows, code rows)."""
     key = username[:100].lower() if username else None       # auth.login keys attempts by the typed name, lower case
     stale = dbm.iso(auth.now() - auth.PENDING_EXPIRY)
     db.execute("BEGIN IMMEDIATE")
     try:
         if key is None:
             n = db.execute("DELETE FROM login_attempts WHERE ok=0 OR (ok IS NULL AND at<?)", (stale,)).rowcount
+            m = db.execute("DELETE FROM code_attempts WHERE ok=0 OR (ok IS NULL AND at<?)", (stale,)).rowcount
         else:
             n = db.execute("DELETE FROM login_attempts WHERE username=? AND (ok=0 OR (ok IS NULL AND at<?))", (key, stale)).rowcount
+            m = db.execute("DELETE FROM code_attempts WHERE user_id IN (SELECT id FROM users WHERE lower(username)=?) "
+                           "AND (ok=0 OR (ok IS NULL AND at<?))", (key, stale)).rowcount
         audit.write(db, "host-admin", "login-delay-clear", target=f"username:{audit.clean(key, 64)}" if key else "all",
-                    detail=f"{n} failed or stale pending sign-in attempt row(s) removed by the host recovery command")
+                    detail=f"{n} failed or stale pending sign-in attempt row(s) and {m} failed or stale code check row(s) "
+                           "removed by the host recovery command")
         db.execute("COMMIT")
     except BaseException:
         if db.in_transaction:
             db.execute("ROLLBACK")
         raise
-    return n
+    return n, m
 
 
 def failed_rows_of_others(db, username):
@@ -113,6 +125,8 @@ def main(argv=None, stdin=None, stdout=None, stderr=None, settings=None):
         pass
     elif cmd == "reset-password" and len(args) == 1:      # an extra argument is refused: a password is never an argument
         pass
+    elif cmd == "disable-totp" and len(args) == 1:
+        pass
     else:
         print(USAGE, file=stderr)
         return 2
@@ -120,12 +134,23 @@ def main(argv=None, stdin=None, stdout=None, stderr=None, settings=None):
     if not os.path.isfile(settings.db_path):
         print(f"No app database at {settings.db_path}: start the brain once first. Nothing was changed.", file=stderr)
         return 1
+    if cmd == "disable-totp" and not os.path.isfile(keys.path(settings)):
+        print(f"No install secret at {keys.path(settings)}: this is not the brain's data directory (run the command inside "
+              "the brain container). Nothing was changed.", file=stderr)
+        return 1
     db = dbm.connect(settings.db_path)
     try:
+        if cmd == "disable-totp":
+            row = find_user(db, args[0])
+            was_on, n = twofactor.recovery_disable(db, row["id"], row["username"])
+            print(f"Two-step sign-in {'turned off' if was_on else 'was already off'} for {audit.clean(row['username'], 64)}; "
+                  f"backup codes voided; {n} session(s) ended. Recorded in the audit log (recovery).", file=stdout)
+            return 0
         if cmd == "clear-login-delays":
-            n = clear_login_delays(db, args[0] if args else None)
+            n, m = clear_login_delays(db, args[0] if args else None)
             who = f"username {audit.clean(args[0][:100].lower(), 64)}" if args else "every username and address"
-            print(f"Removed {n} failed or stale pending sign-in attempt row(s) for {who}. Recorded in the audit log (host-admin).", file=stdout)
+            print(f"Removed {n} failed or stale pending sign-in attempt row(s) and {m} failed or stale code check row(s) "
+                  f"for {who}. Recorded in the audit log (host-admin).", file=stdout)
             if args:
                 print(f"{failed_rows_of_others(db, args[0])} failed sign-in attempt row(s) remain for other usernames. They "
                       "can still hold the per-address delay (made-up usernames from one address count against it). Running "

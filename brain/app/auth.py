@@ -19,11 +19,12 @@ USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._@-]{1,62}[A-Za-z0-9]$")
 PASSWORD_MAX = 1024
 SCRYPT_R, SCRYPT_P = 8, 1
 # The fixed actors of audit entries written by the application itself (tools/admin.py, the scheduler, the analyst,
-# requests made without a session, tools/smoke_provider.py). No account may take one of these names, in any letter case,
+# requests made without a session, tools/smoke_provider.py, the TOTP recovery command). No account may take one of these names, in any letter case,
 # so an entry under one of them always means the application, never a person.
-RESERVED_USERNAMES = ("host-admin", "scheduler", "analyst", "anonymous", "smoke-test")
+RESERVED_USERNAMES = ("host-admin", "scheduler", "analyst", "anonymous", "smoke-test", "recovery")
 RESERVED_MESSAGE = ("That username is reserved for the application's own audit entries "
-                    "(host-admin, scheduler, analyst, anonymous, smoke-test). Choose another.")
+                    "(host-admin, scheduler, analyst, anonymous, smoke-test, recovery). Choose another.")
+RECOVERY = "recovery"          # the audit actor of the TOTP recovery command (tools/admin.py disable-totp)
 RESERVED_WARNING = ("brain: WARNING: the account {name} has a name the application uses for its own audit entries; entries "
                     "under that name may be the account's or the application's. It was left unchanged. Create another "
                     "account and stop using this one.")
@@ -326,7 +327,10 @@ def login(db, settings, username, password, address):
     try:
         t2 = now()
         db.execute("UPDATE login_attempts SET ok=? WHERE id=?", (int(ok), attempt))
-        if ok:
+        if ok and row["totp_secret"] is not None:     # the code step follows; no session yet
+            audit.write(db, row["username"], "login-password", target=row["username"],
+                        detail="password accepted; the code step follows", address=addr)
+        elif ok:
             audit.write(db, row["username"], "login", target=row["username"], address=addr)
         elif not flooding(db, t):
             audit.write(db, ANONYMOUS, "login-failed", target=target, address=addr)
@@ -498,12 +502,15 @@ def prune_attempts(db, settings=None, t=None):
 
 
 # ---------------------------------------------------------------- sessions
-def create_session(db, user_id, address, user_agent):
+def create_session(db, user_id, address, user_agent, notice=None):
+    """notice: (failed code checks, time of the last) for the next page to show once (twofactor.take_notice)."""
     tok = secrets.token_urlsafe(32)
     csrf = secrets.token_urlsafe(32)
     t = iso()
-    db.execute("INSERT INTO sessions(token_hash, user_id, csrf, created_at, last_seen_at, address, user_agent) VALUES(?,?,?,?,?,?,?)",
-               (token_hash(tok), user_id, csrf, t, t, (address or "")[:64], (user_agent or "")[:200]))
+    n, last = notice or (None, None)
+    db.execute("INSERT INTO sessions(token_hash, user_id, csrf, created_at, last_seen_at, address, user_agent, notice_failures, "
+               "notice_last_at) VALUES(?,?,?,?,?,?,?,?,?)",
+               (token_hash(tok), user_id, csrf, t, t, (address or "")[:64], (user_agent or "")[:200], n, last))
     return tok
 
 
@@ -512,7 +519,8 @@ def load_session(db, settings, tok, touch=True):
     if not tok or len(tok) > 200:
         return None
     th = token_hash(tok)
-    r = db.execute("SELECT s.*, u.username, u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?", (th,)).fetchone()
+    r = db.execute("SELECT s.*, u.username, u.role, u.totp_secret IS NOT NULL AS has_totp FROM sessions s "
+                   "JOIN users u ON u.id=s.user_id WHERE s.token_hash=?", (th,)).fetchone()
     if not r:
         return None
     t = now()
@@ -547,7 +555,9 @@ def revoke_session(db, user, token_hash_prefix, address):
         raise AuthError("Unknown session.")
 
 
-def change_password(db, settings, user, current_token, old, new, address):
+def change_password(db, settings, user, current_token, old, new, address, code=None, key=None):
+    """With TOTP on, the change also needs a current code or a backup code (twofactor.second_factor), checked
+    after the password and the new password's rules."""
     row = db.execute("SELECT * FROM users WHERE id=?", (user["user_id"],)).fetchone()
     if not row or not check_password(old or "", row["pw_hash"]):
         raise AuthError("The current password is wrong.")
@@ -556,6 +566,9 @@ def change_password(db, settings, user, current_token, old, new, address):
         raise AuthError(prob)
     if hmac.compare_digest(old.encode("utf-8"), new.encode("utf-8")):
         raise AuthError("The new password must differ from the current one.")
+    if row["totp_secret"] is not None:
+        from . import twofactor
+        twofactor.second_factor(db, settings, key, row, code, address, "change the password")
     db.execute("BEGIN IMMEDIATE")
     db.execute("UPDATE users SET pw_hash=?, password_changed_at=? WHERE id=?", (hash_password(new, settings.scrypt_n), iso(), row["id"]))
     n = db.execute("DELETE FROM sessions WHERE user_id=? AND token_hash!=?", (row["id"], token_hash(current_token))).rowcount

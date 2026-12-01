@@ -9,8 +9,9 @@ SAMPLE = {"key": "a1b2c3d4e5f6a7b8c9d0", "host": "target.demo.test", "run_id": "
           "agent_run_id": "1", "proposal_id": "1", "job_id": "full-2",
           "version": "8.1.2",          # the version php-cgi's published result reports (an NVD lookup page)
           "product": "php"}            # a product id in the vulnerability lookups' product map
-PUBLIC = {"/login", "/bootstrap", "/favicon.ico"}      # /favicon.ico: the site icon, public like /static/
-DIAGRAM_SRCS = ("/docs/diagrams/momus-dataflow-light.svg",)
+PUBLIC = {"/login", "/bootstrap", "/favicon.ico", "/login/code"}      # /favicon.ico: the site icon, public like /static/;
+# /login/code: the code step of two-step sign-in, which opens only with its pending token
+DIAGRAM_SRCS = ("/docs/diagrams/momus-dataflow-light.svg", "/settings/totp/qr.svg")
 
 
 def routes(app):
@@ -35,7 +36,8 @@ class _Scan(html.parser.HTMLParser):
             src = dict(attrs).get("src")
             if src not in ("/static/vendor/htmx-2.0.7.min.js", "/static/sidebar.js", "/static/poll.js", "/static/live.js"):
                 self.problems.append(f"script tag {attrs}")
-        # the one image the app shows: the data flow diagram on /docs/data-flows, a fixed file served by the brain
+        # the images the app shows: the data flow diagram on /docs/data-flows, a fixed file served by the brain, and
+        # the enrolment QR code on /settings/totp, drawn by the brain
         if tag == "img" and dict(attrs).get("src") in DIAGRAM_SRCS:
             pass
         elif tag in ("img", "iframe", "object", "embed", "base", "meta") and tag != "meta":

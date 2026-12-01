@@ -66,6 +66,7 @@
     </div>
     {% endif %}
     <main id="main-content">
+    {% if signin_notice %}<p class="flash warn" role="alert">{{ signin_notice.n }} failed code check(s) for this account since its previous sign-in; the last at <span class="nowrap">{{ signin_notice.last|t }}</span>. If they were not yours, someone may know your password: <a href="/settings">change it now</a>.</p>{% endif %}
     {% block body %}{% endblock %}
     </main>
     <footer><p>{{ OWNERSHIP_RULE }}</p></footer>

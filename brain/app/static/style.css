@@ -446,6 +446,13 @@ html.sidebar-collapsed .sidebar-nav .nav-link[aria-current="page"]::before { pos
   dl.facts dd { margin-bottom:var(--sp-s); }
   .severity-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--sp-s) var(--sp-l); }
 }
+/* two-step sign-in: the enrolment QR code (always dark on light, as scanners expect) and the backup codes */
+.totp-enrol { display:flex; flex-wrap:wrap; gap:var(--sp-l); align-items:flex-start; margin:0 0 var(--sp-l); }
+.totp-qr { display:block; width:240px; max-width:100%; height:auto; padding:var(--sp-s); border:1px solid var(--line); border-radius:var(--radius-card); background:#fff; }
+.totp-enrol dl.facts { flex:1 1 240px; margin:0; }
+code.totp-key { font-size:var(--fs-body); letter-spacing:var(--ls-label); word-spacing:.2em; overflow-wrap:anywhere; }
+ol.backup-codes { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:var(--sp-s) var(--sp-l); margin:0; padding-left:var(--sp-xl); }
+ol.backup-codes code { font-size:var(--fs-body); letter-spacing:var(--ls-label); }
 @media (prefers-reduced-motion:reduce) {
   *,*::before,*::after { scroll-behavior:auto !important; animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; }
 }

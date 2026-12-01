@@ -21,9 +21,16 @@ polls answer 204, its figure slot is never empty and the page below it never mov
 swaps in its new findings once with no navigation while Scope keeps the typed text and offers a Reload link. A page
 whose session cookie is gone moves itself to the sign-in page at its next poll. With answers served by the test, a job
 followed straight away by another fetches the page's data once per job, and a hidden page's strip sends no poll.
+Two-step sign-in: a second account sets TOTP up from the key the page shows (the test computes each code from it),
+keeps its backup codes, signs out, and signs in with the password and a code; the enrolment page, the backup codes
+page and the code step are checked and photographed at both widths in both themes.
 """
 import argparse
+import base64
+import hashlib
+import hmac
 import json
+import struct
 import os
 import re
 import sys
@@ -36,6 +43,8 @@ from playwright.sync_api import sync_playwright
 results = []
 USER = "browser-admin"
 PASSWORD = "browser lab password 1"
+TOTP_USER = "browser-totp"
+TOTP_PASSWORD = "browser lab password 2"
 TARGETS = ("target.demo.test", "notice.demo.test")
 PROOF_DOMAIN = "proof.example.test"
 BRIEF_DOMAIN_REFUSED = "Choose all domains or one verified domain from the list."     # brain/app/analyst/scoping.py E_DOMAIN
@@ -1424,6 +1433,118 @@ def sweep(browser, base, state, found, shots, pages=None):
               backgrounds.get("light") and backgrounds.get("dark") and backgrounds["light"] != backgrounds["dark"], backgrounds)
 
 
+def totp_code(key_b32, t):
+    """RFC 6238 (SHA-1, 6 digits, 30 s) for the key the enrolment page shows."""
+    key = base64.b32decode(key_b32 + "=" * (-len(key_b32) % 8))
+    mac = hmac.new(key, struct.pack(">Q", int(t) // 30), hashlib.sha1).digest()
+    off = mac[-1] & 0x0F
+    return str((struct.unpack(">I", mac[off:off + 4])[0] & 0x7FFFFFFF) % 1_000_000).zfill(6)
+
+
+def shoot_states(page, name, shots, label):
+    """The current page at both widths in both themes: no horizontal scroll, no page problem; a screenshot each."""
+    for width_name, (w, h) in WIDTHS.items():
+        page.set_viewport_size({"width": w, "height": h})
+        for theme in THEMES:
+            page.emulate_media(color_scheme=theme)
+            page.wait_for_timeout(200)
+            sw, cw = page.evaluate("() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+            check(f"{label} {width_name} {theme}: the document does not scroll horizontally", sw <= cw, f"{sw} > {cw}")
+            if shots:
+                page.screenshot(path=os.path.join(shots, f"{name}-{width_name}-{theme}.png"), full_page=True)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.emulate_media(color_scheme="light")
+
+
+def totp_flow(browser, base, page, shots):
+    """Two-step sign-in end to end with a second account (the first keeps signing in with its password alone)."""
+    page.goto(base + "/settings")
+    page.get_by_label("Username").fill(TOTP_USER)
+    page.locator("form[action='/settings/accounts']").get_by_label("Password").fill(TOTP_PASSWORD)
+    with page.expect_navigation():
+        page.get_by_role("button", name="Create account").click()
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light")
+    watch = Watch(ctx, base)
+    p = ctx.new_page()
+    p.set_default_timeout(15_000)
+    try:
+        p.goto(base + "/login")
+        p.get_by_label("Username").fill(TOTP_USER)
+        p.get_by_label("Password").fill(TOTP_PASSWORD)
+        with p.expect_navigation():
+            p.get_by_role("button", name="Sign in").click()
+        check("browser 9 an account without TOTP signs in with its password alone", urllib.parse.urlsplit(p.url).path == "/", p.url)
+        p.goto(base + "/settings")
+        with p.expect_navigation():
+            p.get_by_role("link", name="Set up two-step sign-in").click()
+        p.get_by_label("Current password").fill(TOTP_PASSWORD)
+        with p.expect_navigation():
+            p.get_by_role("button", name="Start setup").click()
+        key = p.locator("code.totp-key").inner_text().replace(" ", "")
+        qr_ok = p.evaluate("() => { const i = document.querySelector('img.totp-qr'); return !!i && i.complete && i.naturalWidth > 0; }")
+        check("browser 9 the enrolment page shows a 32-character key and the QR code image loads",
+              re.fullmatch(r"[A-Z2-7]{32}", key) is not None and qr_ok, f"key length {len(key)}, qr loaded {qr_ok}")
+        shoot_states(p, "totp-enrol", shots, "browser 9 enrolment page")
+        p.get_by_label("Code from your app").fill(totp_code(key, time.time()))
+        with p.expect_navigation():
+            p.get_by_role("button", name="Turn two-step sign-in on").click()
+        codes = p.locator("ol.backup-codes code").all_inner_texts()
+        check("browser 9 a valid code turns TOTP on and the next page shows ten backup codes once",
+              len(codes) == 10 and all(re.fullmatch(r"[0-9a-z]{5}-[0-9a-z]{5}", c) for c in codes), codes[:2])
+        shoot_states(p, "totp-backup-codes", shots, "browser 9 backup codes page")
+        p.goto(base + "/settings/totp")
+        check("browser 9 the codes are not shown again", p.locator("ol.backup-codes").count() == 0
+              and "10</strong> of 10" in p.content(), p.url)
+        with p.expect_navigation():
+            p.get_by_role("button", name="Sign out").click()
+        p.get_by_label("Username").fill(TOTP_USER)
+        p.get_by_label("Password").fill(TOTP_PASSWORD)
+        with p.expect_navigation():
+            p.get_by_role("button", name="Sign in").click()
+        check("browser 9 the right password leads to the code step, not into the app",
+              urllib.parse.urlsplit(p.url).path == "/login/code" and p.get_by_role("heading", name="Enter your code").is_visible(), p.url)
+        shoot_states(p, "totp-code-step", shots, "browser 9 code step")
+        # a wrong code from another browser (its 400 answer is expected, so that context is not watched)
+        other = browser.new_context(viewport={"width": 1440, "height": 900})
+        try:
+            o = other.new_page()
+            o.goto(base + "/login")
+            o.get_by_label("Username").fill(TOTP_USER)
+            o.get_by_label("Password").fill(TOTP_PASSWORD)
+            with o.expect_navigation():
+                o.get_by_role("button", name="Sign in").click()
+            good = {totp_code(key, time.time() + d) for d in (-30, 0, 30, 60)}
+            o.get_by_label("Code").fill(next(c for c in ("000000", "111111", "222222", "333333", "444444") if c not in good))
+            with o.expect_navigation():
+                o.get_by_role("button", name="Sign in").click()
+            check("browser 9 a wrong code is refused", o.get_by_role("alert").count() == 1, o.url)
+        finally:
+            other.close()
+        p.get_by_label("Code").fill(totp_code(key, time.time() + 30))      # the next step: the current one was used
+        with p.expect_navigation():
+            p.get_by_role("button", name="Sign in").click()
+        check("browser 9 a code from the key signs in", urllib.parse.urlsplit(p.url).path == "/"
+              and p.locator(".account-name").inner_text() == TOTP_USER, p.url)
+        notice = p.locator("main p.flash.warn", has_text="failed code check(s)")
+        check("browser 9 the first page after sign-in shows the failed code check since the previous sign-in",
+              notice.count() == 1 and notice.inner_text().startswith("1 failed code check(s) for this account"), p.url)
+        if shots:
+            p.screenshot(path=os.path.join(shots, "totp-notice-desktop-light.png"), full_page=True)
+        p.set_viewport_size({"width": 390, "height": 844})
+        p.emulate_media(color_scheme="dark")
+        if shots:
+            p.screenshot(path=os.path.join(shots, "totp-notice-narrow-dark.png"), full_page=True)
+        sw, cw = p.evaluate("() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+        check("browser 9 the notice at narrow width: the document does not scroll horizontally", sw <= cw, f"{sw} > {cw}")
+        p.set_viewport_size({"width": 1440, "height": 900})
+        p.emulate_media(color_scheme="light")
+        p.reload()
+        check("browser 9 the notice is shown once", p.locator("main p.flash.warn", has_text="failed code check(s)").count() == 0, p.url)
+        page_clean(watch, "browser 9 two-step sign-in")
+    finally:
+        ctx.close()
+
+
 def sign_out(page, base, watch):
     with page.expect_navigation():
         page.get_by_role("button", name="Sign out").click()
@@ -1832,6 +1953,7 @@ def main():
             found = flows(page, ctx, base, token, watch, a.shots)
             webkit_rows(p, base, ctx.storage_state(), found)
             sweep(browser, base, ctx.storage_state(), found, a.shots)
+            totp_flow(browser, base, page, a.shots)
             sign_out(page, base, watch)
         except Exception as e:      # a step that cannot go on is a failure with its reason, not a traceback
             check(f"browser the run stopped at {page.url}", False, f"{type(e).__name__}: {e}")

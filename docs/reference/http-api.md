@@ -18,6 +18,14 @@ session cookie, and reads the anti-forgery token from the API:
    answer is a `303` redirect that sets the session cookie `momus_session`. A wrong name or password gives `400`, too
    many failures give `429`, and a sign-in refused because the server is busy hashing gives `503`; each of these
    answers is an HTML page.
+   For an account with two-step sign-in, the answer to a right password is instead a `303` redirect to `/login/code`
+   that sets the pending sign-in cookie `momus_signin` (no session yet). Then `POST /login/code` with the fields
+   `code` (a current TOTP code or an unused backup code) and `csrf` (the same pre-session value), sending the
+   `momus_pre` and `momus_signin` cookies, an allowed `Origin`, and a `Content-Length` of at most 16 KiB. On success
+   the answer is a `303` redirect that sets `momus_session`, as above. A wrong or used code, and an unknown, expired,
+   or used-up pending sign-in, give `400`; too many wrong codes give `429`; busy gives `503`. A pending sign-in allows
+   5 codes within 5 minutes; then start again at step 2. The brain has no API keys or API tokens: scripts sign in
+   through these same steps, and nothing else about the session or the API changes.
 3. `GET /api/v1/me` with the session cookie. The answer holds `csrf_token`, the session's anti-forgery token.
 4. Send the session cookie with every request, and with every state-changing request also the headers
    `X-CSRF-Token: <csrf_token>` and `Origin: <an allowed origin>`.
@@ -26,11 +34,13 @@ session cookie, and reads the anti-forgery token from the API:
 |---|---|
 | Session cookie | `momus_session`; `__Host-momus_session` when `MOMUS_COOKIE_SECURE=1` |
 | Pre-session cookie (sign-in form only) | `momus_pre`; `__Host-momus_pre` when `MOMUS_COOKIE_SECURE=1` |
+| Pending sign-in cookie (two-step sign-in only) | `momus_signin`; `__Secure-momus_signin` when `MOMUS_COOKIE_SECURE=1`. `HttpOnly`, `SameSite=Strict`, `Path=/login/code`, `Max-Age=300`, `Secure` as the session cookie. It opens only the code step. |
 | Cookie flags | `HttpOnly`, `SameSite=Strict`, `Path=/`, and `Secure` when `MOMUS_COOKIE_SECURE=1` |
 | Idle timeout | `MOMUS_SESSION_IDLE_MINUTES`, default 30 (5 to 1,440) |
 | Absolute lifetime | `MOMUS_SESSION_MAX_HOURS`, default 12 (1 to 168) |
 | Anti-forgery token | one random token per session, returned by `GET /api/v1/me` as `csrf_token` |
 | Sign out | `POST /logout` (a page route) with the token and an allowed `Origin`; changing the password signs out every other session |
+| Two-step sign-in required | With `MOMUS_REQUIRE_TOTP=1`, a session of an account without TOTP gets `403` with `{"error": "Set up two-step sign-in first: ..."}` from every API route until the account has set TOTP up on `/settings/totp` |
 
 The brain stores only a hash of the session token. An expired session is deleted when it is next presented. Every
 account has the role `admin`; the API has no finer permissions, so any signed-in account can call every route.
@@ -95,7 +105,7 @@ session; every `POST` also needs `Origin` and `X-CSRF-Token`.
 |---|---|---|---|
 | `GET /api/v1/me` | | `{"username", "role", "csrf_token"}` | |
 | `GET /api/v1/settings` | | `{"instance": {...}, "analyst": {...}, "sessions": [...]}`. `instance`: the configuration (folders, allowed origins, cookie and session settings, sign-in limits, snapshot limits, trusted proxy, scheduler, lab mode, schema version, folder states, model provider and model). `analyst`: the analyst's configuration (for Vertex AI also `project` and `credentials_file`, which says only whether the key file was read, never its path or content), `ready` and `problem` (the one setting that is missing, as a fixed sentence), today's usage, the data statement, its SHA-256 (`statement_sha256`, the value the Settings form and `POST /api/v1/settings/analyst/consent` send), and its confirmation. `sessions`: this account's sessions, each `{"created_at", "last_seen_at", "address", "user_agent", "id"}`, newest first. | |
-| `POST /api/v1/settings/password` | `current` (string, at most 1,024), `new` (string, at most 1,024) | `{"ok": true, "other_sessions_signed_out": <n>}` | `400` wrong current password or the new one breaks the rules |
+| `POST /api/v1/settings/password` | `current` (string, at most 1,024), `new` (string, at most 1,024), `code` (string, at most 64; a current TOTP code or a backup code, needed when the account has two-step sign-in) | `{"ok": true, "other_sessions_signed_out": <n>}` | `400` wrong current password, the new one breaks the rules, or a missing, wrong, or used code |
 | `POST /api/v1/settings/accounts` | `username` (1 to 64 characters), `password` (at most 1,024) | `{"ok": true}` | `400` invalid, reserved, or taken name, or a password that breaks the rules |
 | `POST /api/v1/settings/sessions/revoke` | `session_id` (exactly 16 characters: an `id` from `GET /api/v1/settings`) | `{"ok": true}` | `400` `Unknown session.` |
 | `GET /api/v1/audit` | query: `action` (an audit action name; any other value is ignored), `actor` and `q` (text, first 100 characters used), `before` (integer, at least 1) | `{"entries": [{"id", "at", "actor", "action", "target", "detail", "address"}], "next_before"}`: at most 200 entries, newest first. Pass `next_before` as `before` for older ones; it is `null` on the last page. | |
