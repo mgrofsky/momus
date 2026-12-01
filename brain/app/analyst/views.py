@@ -5,7 +5,7 @@ import json
 
 from .. import marks as marksm, queries
 from ..llm import factory
-from . import check, consent, proposals, runner
+from . import check, consent, proposals, runner, scoping
 
 RUNS_PER_PAGE = 20
 
@@ -50,6 +50,7 @@ def run_row(r):
     d["tools"] = _j(d.pop("tools_json", None), [])
     d["limits"] = _j(d.pop("limits_json", None), {})
     d["outcome_text"] = runner.OUTCOMES.get(d.get("outcome") or "", "Running." if d.get("status") == "running" else "")
+    d["scope"] = scoping.label(d.get("scope_domain"))       # a run stored before the scope existed reads as all domains
     return d
 
 
@@ -57,7 +58,7 @@ def state(c):
     s = c.settings
     return {"provider": s.analyst_provider, "provider_label": factory.label(s), "model": s.analyst_model or None,
             "problem": runner.readiness(c.db, s), "metadata_only": s.analyst_metadata_only, "auto_brief": s.analyst_auto_brief,
-            "running": _running(c.db), "lab": s.lab}
+            "auto_brief_per_domain": s.analyst_auto_brief_per_domain, "running": _running(c.db), "lab": s.lab}
 
 
 def _running(db):
@@ -84,7 +85,8 @@ def runs_page(db, page=1):
 def page(c, runs_page_no=1):
     rows, p, more = runs_page(c.db, runs_page_no)
     pend = proposals.pending(c.db)
-    return {"state": state(c), "brief": latest_brief(c.db), "pending": pend, "decided": proposals.recent_decided(c.db),
+    return {"state": state(c), "brief_domains": scoping.choices(c.db, c.settings), "brief": latest_brief(c.db), "pending": pend,
+            "decided": proposals.recent_decided(c.db),
             "chats": recent_chats(c.db), "runs": rows, "runs_page": p, "runs_more": more}
 
 
@@ -115,7 +117,8 @@ def proposal_detail(c, pid):
         return None
     out = {"proposal": p, "finding": None, "evidence_changed": False, "mark": None,
            "shown_evidence_fp": "", "shown_snapshot_sha256": current_sha(c) or "",
-           "out_of_date": proposals.out_of_date(c.snap, p) if p["finding_key"] else None}
+           "out_of_date": proposals.out_of_date(c.snap, p, c.db) if p["finding_key"] else (proposals.LEFT_SCOPE if
+                                                                                         proposals.left_scope(c.db, c.snap, p) else None)}
     r = c.db.execute("SELECT instruction_seen FROM agent_runs WHERE id=?", (p["agent_run_id"],)).fetchone()
     out["run_instruction_warning"] = bool(r and r["instruction_seen"])
     if p["finding_key"] and c.snap is not None:
@@ -147,6 +150,7 @@ def settings_info(c):
             "ready": factory.problem(s) is None,
             "check_sends": check.SENDS.get(s.analyst_provider, ""), "check_when": check.WHEN,
             "problem": factory.problem(s), "limits": runner.limits(s), "auto_brief": s.analyst_auto_brief,
+            "auto_brief_per_domain": s.analyst_auto_brief_per_domain, "auto_brief_max_domains": runner.AUTO_BRIEF_MAX_DOMAINS,
             "debug": s.analyst_debug and not s.lab, "debug_requested": s.analyst_debug, "memory_chars": s.analyst_memory_chars,
             "tokens_today": runner.tokens_today(c.db), "runs_today": c.db.execute(
                 "SELECT COUNT(*) AS n FROM agent_runs WHERE started_at >= ?", (runner.today_start(),)).fetchone()["n"],

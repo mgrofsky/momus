@@ -27,6 +27,19 @@ def test_the_statement_names_the_model_the_automatic_brief_and_the_proxy():
     assert "through the proxy http://egress:3128" in p and "TLS inspection by the proxy is not supported" in p
 
 
+def test_both_statements_say_what_a_scoped_brief_sends_and_name_the_per_domain_setting():
+    for base in (Settings(analyst_provider="anthropic", analyst_model="m-1"), VERTEX):
+        assert consent.SCOPE_PART in consent.statement(base)
+        assert "MOMUS_ANALYST_AUTO_BRIEF_PER_DOMAIN" not in consent.statement(base)          # no automatic brief, no per-domain setting
+        on = dataclasses.replace(base, analyst_auto_brief=True)
+        assert "(MOMUS_ANALYST_AUTO_BRIEF=1) as one brief for all domains (MOMUS_ANALYST_AUTO_BRIEF_PER_DOMAIN=0)" in consent.statement(on)
+        per = consent.statement(dataclasses.replace(on, analyst_auto_brief_per_domain=True))
+        assert ("(MOMUS_ANALYST_AUTO_BRIEF=1) as one brief per verified domain (MOMUS_ANALYST_AUTO_BRIEF_PER_DOMAIN=1, at most 20 domains "
+                "per snapshot)") in per
+        assert "metadata-only, automatic-brief or per-domain setting" in per
+    assert "sends only that domain's hosts" in consent.SCOPE_PART and "names another of your domains" in consent.SCOPE_PART
+
+
 def test_any_change_to_the_statement_asks_again(tmp_path, capsys):
     s = lab_settings(tmp_path)
     from app.web import create_app
@@ -41,6 +54,9 @@ def test_any_change_to_the_statement_asks_again(tmp_path, capsys):
         changed = dataclasses.replace(s, **change)
         assert not consent.current(db, changed), change
     assert consent.current(db, s)
+    on = dataclasses.replace(s, analyst_auto_brief=True)
+    confirm(on)
+    assert consent.current(db, on) and not consent.current(db, dataclasses.replace(on, analyst_auto_brief_per_domain=True))
 
 
 def test_the_proxy_setting_is_validated_and_an_invalid_value_stops_the_analyst():
@@ -57,7 +73,22 @@ def test_the_proxy_setting_is_validated_and_an_invalid_value_stops_the_analyst()
 
 
 # ---------------------------------------------------------------- the statements of anthropic, openai, gemini and bedrock
-GOLDEN = {   # SHA-256 of each statement for _golden_settings(); "all" = metadata-only, automatic brief, proxy
+GOLDEN = {   # SHA-256 of each statement for _golden_settings(); "all" = metadata-only, automatic brief, proxy; "per" = "all" with
+    # the automatic brief per domain
+    ("anthropic", "plain"): "c9b90ba509e8af76b8bcbffecc353b98b123c4d3fea863694b6d5050a1493f2d",
+    ("anthropic", "all"): "2ff3e71716541d59d0af76ba8b4a70abdc9cfd70ddc034138034f33e7e4ffb26",
+    ("anthropic", "per"): "0150c02bd98fbbfff843f70ad0292bb7e20f3f68660804dac45613cbc09c9743",
+    ("openai", "plain"): "251d81c9fe279f42729a5be72bd3a327e3cdcd3d46e3807c9f850f3a8fc9d7ca",
+    ("openai", "all"): "84d16423f129dee809b10698c5ecd5478dd13a7c19db2164801b2408de9539e8",
+    ("openai", "per"): "1332e60b1f31be3d18e3d4393f3ff4291cde859308e4408b711a798ca1981e52",
+    ("gemini", "plain"): "483d10c1b2a1d384604cf413f94488232e56c73b4b0b9333eecc4dfc886be99c",
+    ("gemini", "all"): "e7caa956701ea8aa3ec633889466d5fab9b1bbf1f7afa2e005a0f7d692a73c11",
+    ("gemini", "per"): "c67345009f66f94b8fd8f357ed4594033c2a681ccdb9306f4014a94296e78f29",
+    ("bedrock", "plain"): "504ecf7751f944f25d4532fd755c9d660f56ff3d1b3ef0553db819fc187dcce3",
+    ("bedrock", "all"): "dd4cdde2f39ca60db3f0a6944063b5ed14356124fd6cf0ced2711247ca597be0",
+    ("bedrock", "per"): "ea992c02fd7a16fa3ba6d87dc03bc0229debc59481083ee809b7f4e8ad28b0e7",
+}
+BEFORE_BRIEF_SCOPE = {   # the same statements before they said what a brief for one domain sends
     ("anthropic", "plain"): "cf2de664cef7a30a79567659d1a3b2e137e13d4499682666483fd86c2bbe0e6b",
     ("anthropic", "all"): "47854fc66093f989e4129eb53db7f53d6cd5257131a0d192bd4542c72890349c",
     ("openai", "plain"): "002edc0cdaa21228b4f9542a8f7b28b2d691b296810a451e05e396eb71ad4fe0",
@@ -81,8 +112,9 @@ BEFORE_STACK_TOOLS = {   # the same statements before they named what the stack 
 
 def _golden_settings(provider, variant):
     s = Settings(analyst_provider=provider, analyst_model="m-1", analyst_region="eu-west-1" if provider == "bedrock" else "")
-    if variant == "all":
-        s = dataclasses.replace(s, analyst_metadata_only=True, analyst_auto_brief=True, analyst_proxy="http://egress-proxy:3128")
+    if variant in ("all", "per"):
+        s = dataclasses.replace(s, analyst_metadata_only=True, analyst_auto_brief=True, analyst_proxy="http://egress-proxy:3128",
+                                analyst_auto_brief_per_domain=variant == "per")
     return s
 
 
@@ -143,13 +175,13 @@ def test_a_change_of_vertex_project_or_region_asks_again(tmp_path, capsys):
         assert not consent.current(db, dataclasses.replace(VERTEX, **change)), change
 
 
-def test_a_confirmation_of_a_statement_from_before_the_stack_tools_no_longer_counts(tmp_path, capsys):
+def test_a_confirmation_of_a_statement_from_before_the_stack_tools_or_the_brief_scope_no_longer_counts(tmp_path, capsys):
     import json
     s = lab_settings(tmp_path)
     from app.web import create_app
     create_app(s, start_background=False)
     db = app_db(s)
-    for (provider, variant), sha in BEFORE_STACK_TOOLS.items():
+    for (provider, variant), sha in list(BEFORE_STACK_TOOLS.items()) + list(BEFORE_BRIEF_SCOPE.items()):
         ps = _golden_settings(provider, variant)
         assert consent.statement_sha(ps) != sha
         assert consent.statement_sha(ps) == GOLDEN[(provider, variant)]

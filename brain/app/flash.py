@@ -46,6 +46,7 @@ def _messages():
     from .llm import factory
     from .nvd import consent as nvd_consent
     from . import checks
+    from .analyst import scoping
     m = {
         # ---- done (msg=)
         "job-queued": "Queued {jtype} job {job}.",
@@ -165,6 +166,7 @@ def _messages():
         "no-snapshot": "There is no verified scan snapshot to analyse yet.",
         "budget-used": "Today's token budget for the analyst is used up (MOMUS_ANALYST_DAILY_TOKEN_BUDGET).",
         "run-busy": "Analyst run {n} is still running. One run at a time.",
+        "brief-domain": scoping.E_DOMAIN,
         "no-model": "No model is configured: set MOMUS_ANALYST_MODEL.",
         "key-anthropic": "Set MOMUS_ANALYST_API_KEY or MOMUS_ANALYST_API_KEY_FILE for Anthropic.",
         "key-openai": "Set MOMUS_ANALYST_API_KEY or MOMUS_ANALYST_API_KEY_FILE for OpenAI.",

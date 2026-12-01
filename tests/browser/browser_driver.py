@@ -23,6 +23,7 @@ whose session cookie is gone moves itself to the sign-in page at its next poll. 
 followed straight away by another fetches the page's data once per job, and a hidden page's strip sends no poll.
 """
 import argparse
+import json
 import os
 import re
 import sys
@@ -37,6 +38,7 @@ USER = "browser-admin"
 PASSWORD = "browser lab password 1"
 TARGETS = ("target.demo.test", "notice.demo.test")
 PROOF_DOMAIN = "proof.example.test"
+BRIEF_DOMAIN_REFUSED = "Choose all domains or one verified domain from the list."     # brain/app/analyst/scoping.py E_DOMAIN
 LIVE_PATHS = ("/runs/live", "/scope/live", "/analyst/live", "/activity/live")
 JOB_LIVE_RE = re.compile(r"/runs/[a-z0-9][a-z0-9-]{0,62}[a-z0-9]/live")
 
@@ -1294,6 +1296,37 @@ def flows(page, ctx, base, token, watch, shots=""):
           line.count() == 1 and line.inner_text().strip().startswith("A connection check ran less than 10 seconds ago."),
           page.locator("p.flash").all_inner_texts())
     page_clean(watch, "browser 6 check connection")
+
+    # 7. the brief form's scope control on the Analyst page: all domains first, then each verified domain (in lab mode
+    # the lab targets); a domain the server does not accept is refused with the one fixed sentence. The form is shown
+    # once an admin has confirmed what the analyst sends, so the statement is confirmed first on Settings.
+    consent = page.locator('form[action="/settings/analyst/consent"]')
+    if consent.count():
+        consent.get_by_role("checkbox").check()
+        with page.expect_navigation():
+            consent.get_by_role("button", name="Confirm").click()
+    check("browser 7 an admin confirms on Settings what the analyst sends", page.locator("p.flash.ok").count() == 1
+          or not consent.count(), page.locator("p.flash").all_inner_texts())
+    nav(page, "Analyst")
+    form = page.locator('form[action="/analyst/brief"]')
+    pick = form.get_by_label("Domains")
+    options = pick.locator("option").all_inner_texts() if pick.count() else []
+    check("browser 7 the brief form offers All domains first, then each verified domain in name order",
+          options == ["All domains"] + sorted(TARGETS) and pick.input_value() == "" and PROOF_DOMAIN not in options, options)
+    pick.select_option(sorted(TARGETS)[0])
+    with page.expect_navigation():
+        form.get_by_role("button", name="Write a brief now").click()
+    lines = [x.strip() for x in page.locator("p.flash").all_inner_texts()]
+    check("browser 7 a brief for one listed domain is accepted by the server's domain check",
+          lines and BRIEF_DOMAIN_REFUSED not in lines, lines)
+    form = page.locator('form[action="/analyst/brief"]')
+    form.locator('select[name="domain"] option').first.evaluate(f"o => {{ o.value = {json.dumps(PROOF_DOMAIN)}; }}")
+    form.get_by_label("Domains").select_option(index=0)
+    with page.expect_navigation():
+        form.get_by_role("button", name="Write a brief now").click()
+    lines = [x.strip() for x in page.locator("p.flash.err").all_inner_texts()]
+    check("browser 7 a domain that is not verified is refused with the fixed sentence", lines == [BRIEF_DOMAIN_REFUSED], lines)
+    page_clean(watch, "browser 7 brief scope")
     return found
 
 

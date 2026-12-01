@@ -5,7 +5,7 @@
 <p class="back"><a href="/analyst">Analyst</a></p>
 <h1>Analyst run {{ r.id }}</h1>
 <dl class="facts">
-<dt>kind</dt><dd>{{ r.kind }}</dd><dt>trigger</dt><dd>{{ r.trigger }}</dd><dt>requested by</dt><dd>{{ r.requested_by or "-" }}</dd>
+<dt>kind</dt><dd>{{ r.kind }}</dd><dt>scope</dt><dd>{{ r.scope }}</dd><dt>trigger</dt><dd>{{ r.trigger }}</dd><dt>requested by</dt><dd>{{ r.requested_by or "-" }}</dd>
 <dt>provider and model</dt><dd><code>{{ r.provider }}</code> <code>{{ r.model }}</code></dd>
 <dt>snapshot</dt><dd>scan run <code>{{ r.scan_run_id or "-" }}</code>, SHA-256 <code>{{ r.snapshot_sha256 or "-" }}</code></dd>
 <dt>metadata-only</dt><dd>{{ "yes" if r.metadata_only else "no" }}</dd>

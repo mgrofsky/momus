@@ -77,6 +77,7 @@ The analyst (an optional AI model that reads scan results and suggests changes f
 | `MOMUS_ANALYST_PROXY` | empty (direct) | One `http://` or `https://` URL with a host and a port, with no user name, password, or path. An invalid value stops the analyst; it never goes direct instead. | An egress proxy for provider requests. TLS inspection by the proxy is not supported. |
 | `MOMUS_ANALYST_METADATA_ONLY` | `0` | Switch. | Leaves out of every prompt the text taken from scanned sites and the accepted notes. The provider then receives identifiers, numbers, and values from fixed lists. |
 | `MOMUS_ANALYST_AUTO_BRIEF` | `0` | Switch. | Writes a brief automatically for each new scan snapshot. |
+| `MOMUS_ANALYST_AUTO_BRIEF_PER_DOMAIN` | `0` | Switch. | With the automatic brief on, writes one brief per verified domain instead of one for all domains, in name order, at most 20 per snapshot. |
 | `MOMUS_ANALYST_TIMEOUT_SECONDS` | `120` | 10 to 600 | One provider request. |
 | `MOMUS_ANALYST_MAX_STEPS` | `12` | 1 to 40 | Model calls per run, corrective retries included. |
 | `MOMUS_ANALYST_MAX_TOKENS_PER_CALL` | `16000` | 1024 to 64000 | Output tokens per call. |

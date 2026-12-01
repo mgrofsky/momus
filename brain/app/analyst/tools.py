@@ -12,6 +12,11 @@ Every tool:
     belongs to, each value redacted with the scanner's redaction module (strict field mode) and capped. In
     metadata-only mode the "untrusted" part is omitted entirely and replaced by {"omitted": "metadata-only"}.
 
+A run limited to one domain (Ctx.scope, analyst/scoping.py) reads only that domain: list tools filter and count over
+it, a single finding or host of another domain reads as one that does not exist, and a number about a run or the
+estate that cannot be computed over the domain is replaced by scoping.NOT_GIVEN. With all domains (scoping.ALL) every
+result is what it was before the scope existed.
+
 The registry (TOOLS) is the complete list; test_analyst_tools enumerates it."""
 import json
 import re
@@ -24,6 +29,7 @@ from .. import candidates as candidatesm, checks as checksm, importance as impor
 from ..llm import redaction
 from ..llm.schema import validate
 from ..nvd import parse as nvdparse, products as productsm, store as nvdstore
+from . import scoping
 
 FINDING_KEY_RE = re.compile(r"[0-9a-f]{8,64}")
 CHECK_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,99}")
@@ -67,16 +73,22 @@ class Ctx:
     """What a tool may read. Built by the loop: the verified snapshot State the run pinned at its start, a read-only
     connection to the app database, the published folder (read through published.py's bounded readers), and the
     metadata-only switch. settings: the brain's settings, which the stack tools read (the lookups setting, and the
-    snapshot reader the candidate CVEs use); requester: who started the run (a review state is that person's)."""
+    snapshot reader the candidate CVEs use); requester: who started the run (a review state is that person's); scope:
+    the run's scoping.Scope (all domains when not given)."""
 
-    def __init__(self, snap_state, app_db, published_dir, metadata_only, query_seconds=10, settings=None, requester=None):
+    def __init__(self, snap_state, app_db, published_dir, metadata_only, query_seconds=10, settings=None, requester=None, scope=None):
         self.snap_state, self.app_db, self.published_dir = snap_state, app_db, published_dir
         self.metadata_only, self.query_seconds = metadata_only, query_seconds
         self.settings, self.requester = settings, requester
+        self.scope = scope or scoping.ALL
+
+    @property
+    def scoped(self):
+        return not self.scope.all
 
     def snap(self):
         try:
-            return snapshot.connect(self.snap_state, self.query_seconds)
+            return self.scope.register(snapshot.connect(self.snap_state, self.query_seconds))
         except sqlite3.Error:
             raise SnapshotGone() from None
 
@@ -186,7 +198,13 @@ def t_run_summary(ctx, a):
         return seq, s
     seq, s = _snap_call(ctx, go)
     d = {"run_id": a["run_id"], "seq": seq}
-    if s:
+    if s and ctx.scoped:
+        # the stored summary counts the whole estate: under a scope its band counts and total are not given, and the
+        # changes are counted again over the domain's findings
+        ch = _snap_call(ctx, lambda c: queries.run_changes(c, a["run_id"]))
+        d.update(kind=vocab(s.get("kind"), ("inventory", "full", "recheck")), started=pat(s.get("started"), DATE_RE),
+                 open_by_band=scoping.NOT_GIVEN, new=ch["new"], reopened=ch["reopened"], fixed=ch["fixed"], total=scoping.NOT_GIVEN)
+    elif s:
         d.update(kind=vocab(s.get("kind"), ("inventory", "full", "recheck")), started=pat(s.get("started"), DATE_RE),
                  open_by_band=s["bands"], new=s["new"], reopened=s["reopened"], fixed=s["fixed"], total=s["total"])
     return d, {}
@@ -198,7 +216,8 @@ def t_search_findings(ctx, a):
 
     def go(c):
         return queries.findings(c, band=a.get("band"), state=a.get("state"), domain=a.get("domain"), source=a.get("source"),
-                                sort=a.get("sort", "priority"), limit=lim, offset=a.get("offset", 0), host=a.get("hostname"))
+                                sort=a.get("sort", "priority"), limit=lim, offset=a.get("offset", 0), host=a.get("hostname"),
+                                **({"scoped": True} if ctx.scoped else {}))
     rows, total = _snap_call(ctx, go)
     out = [x for x in (finding_row(r, untrusted) for r in rows) if x]
     return {"total_matching": total, "returned": len(out), "findings": out}, untrusted
@@ -206,7 +225,7 @@ def t_search_findings(ctx, a):
 
 def t_get_finding(ctx, a):
     d = _snap_call(ctx, lambda c: queries.finding(c, a["finding_key"]))
-    if not d:
+    if not d or not ctx.scope.has(d["finding"].get("hostname")):
         raise ToolError("No finding with that key in the snapshot.")
     untrusted = {}
     k = a["finding_key"]
@@ -232,6 +251,8 @@ def t_get_finding(ctx, a):
 
 
 def t_get_asset(ctx, a):
+    if not ctx.scope.has(a["hostname"]):
+        raise ToolError("No host with that name in the snapshot.")
     d = _snap_call(ctx, lambda c: queries.asset(c, a["hostname"]))
     if not d:
         raise ToolError("No host with that name in the snapshot.")
@@ -268,7 +289,7 @@ def t_get_asset(ctx, a):
 
 
 def t_list_components(ctx, a):
-    run_id, rows = _snap_call(ctx, lambda c: queries.components(c, a.get("hostname"), a.get("limit", 50)))
+    run_id, rows = _snap_call(ctx, lambda c: queries.components(c, a.get("hostname"), a.get("limit", 50), **({"scoped": True} if ctx.scoped else {})))
     untrusted, out = {}, []
     for i, r in enumerate(rows):
         h = host(r.get("hostname"))
@@ -281,7 +302,7 @@ def t_list_components(ctx, a):
 
 
 def t_expiring_certificates(ctx, a):
-    run_id, rows = _snap_call(ctx, lambda c: queries.expiring_certificates(c, a.get("days", 30), MAX_ROWS))
+    run_id, rows = _snap_call(ctx, lambda c: queries.expiring_certificates(c, a.get("days", 30), MAX_ROWS, **({"scoped": True} if ctx.scoped else {})))
     untrusted, out = {}, []
     for i, r in enumerate(rows):
         h = host(r.get("hostname"))
@@ -296,6 +317,8 @@ def t_expiring_certificates(ctx, a):
 
 def t_domain_posture(ctx, a):
     run_id, rows = _snap_call(ctx, queries.domains)
+    if ctx.scoped:
+        rows = [r for r in rows if ctx.scope.has(r.get("apex"))]
     untrusted, out = {}, []
     for r in rows[:MAX_ROWS]:
         d = host(r.get("apex"))
@@ -306,7 +329,11 @@ def t_domain_posture(ctx, a):
         put(untrusted, d, "mx", ", ".join(r.get("mx") or []), 300)
         put(untrusted, d, "nameservers", ", ".join(r.get("nameservers") or []), 300)
         put(untrusted, d, "caa_issuers", ", ".join(r.get("caa_issuers") or []), 300)
-        out.append({"domain": d, **{f: num(r.get(f)) for f in ("spf", "dmarc", "dkim", "caa", "hosts_with_spf", "hosts_with_dkim")}})
+        row = {"domain": d, **{f: num(r.get(f)) for f in ("spf", "dmarc", "dkim", "caa", "hosts_with_spf", "hosts_with_dkim")}}
+        if ctx.scoped and ctx.scope.nested:
+            # the scanner counts these over every host ending in the apex, a nested scope domain's hosts included
+            row.update({f: scoping.NOT_GIVEN for f in ("dkim", "hosts_with_spf", "hosts_with_dkim")})
+        out.append(row)
     return {"run_id": run(run_id), "domains": out}, untrusted
 
 
@@ -314,7 +341,7 @@ def t_diff_runs(ctx, a):
     def go(c):
         if not (queries.run_exists(c, a["run_a"]) and queries.run_exists(c, a["run_b"])):
             raise ToolError("Both runs must exist in the snapshot.")
-        return queries.diff_runs(c, a["run_a"], a["run_b"], MAX_ROWS)
+        return queries.diff_runs(c, a["run_a"], a["run_b"], MAX_ROWS, **({"scoped": True} if ctx.scoped else {}))
     d = _snap_call(ctx, go)
     return {"run_a": a["run_a"], "run_b": a["run_b"], **{k: [x for x in v if key(x)] for k, v in d.items()}}, {}
 
@@ -335,13 +362,18 @@ def t_version_watch_status(ctx, a):
             r = published.watch_result(ctx.published_dir, i)
             res = r["result"]
             out.append({"watch_id": i, "defined": i in defined, "product": res["watch"]["product"] if res else None,
-                        "date": res["date"] if res else None, "headline": res["headline"] if res else None,
+                        "date": res["date"] if res else None,
+                        "headline": (scoping.NOT_GIVEN if ctx.scoped else res["headline"]) if res else None,
                         "suspect": bool(r["suspect"])})
         return {"watches": out}, {}
     r = published.watch_result(ctx.published_dir, wid)
     res = r["result"]
     if not r["folder"] or not res:
         raise ToolError("No published result for that watch.")
+    if ctx.scoped:      # the domain's hosts and changes; the headline and history count the estate
+        mine = [h for h in res["hosts"] if ctx.scope.has(h["hostname"])]
+        res = {**res, "hosts": mine, "headline": scoping.NOT_GIVEN, "history": scoping.NOT_GIVEN,
+               "changes": {**res["changes"], "items": [x for x in res["changes"]["items"] if ctx.scope.has(x["hostname"])]}}
     untrusted, hosts = {}, []
     for h in res["hosts"][:a.get("limit", 50)]:
         put(untrusted, h["hostname"], "server", h.get("server"), 100)
@@ -350,13 +382,15 @@ def t_version_watch_status(ctx, a):
     return {"watch_id": wid, "product": res["watch"]["product"], "cves": res["cves"], "floors": res["floors"],
             "date": res["date"], "headline": res["headline"], "suspect": bool(r["suspect"]),
             "hosts_total": len(res["hosts"]), "hosts": hosts,
-            "changes": res["changes"]["items"][:MAX_ROWS], "history": res["history"][-20:]}, untrusted
+            "changes": res["changes"]["items"][:MAX_ROWS], "history": res["history"] if ctx.scoped else res["history"][-20:]}, untrusted
 
 
 def t_hosts_held_back(ctx, a):
     hb = published.held_back(ctx.published_dir)
     if not hb:
         return {"held_back": None}, {}
+    if ctx.scoped:
+        hb = {**hb, "hosts": [h for h in hb["hosts"] if ctx.scope.has(h["host"])], "domains": [d for d in hb["domains"] if ctx.scope.has(d)]}
     return {"run_id": hb["run_id"], "inventory_run": hb["inventory_run"], "domains": hb["domains"][:MAX_ROWS],
             "hosts": [{"hostname": h["host"], "reason": h["reason"], "approved_ips": h["approved_ips"][:10],
                        "current_ips": h["current_ips"][:10]} for h in hb["hosts"][:MAX_ROWS]],
@@ -365,29 +399,40 @@ def t_hosts_held_back(ctx, a):
 
 def t_existing_marks(ctx, a):
     def go(c):
-        return marksm.with_staleness(ctx.app_db, c)
+        m = marksm.with_staleness(ctx.app_db, c)
+        if ctx.scoped:
+            hosts = queries.finding_hosts(c, set(m))
+            m = {k: v for k, v in m.items() if ctx.scope.has(hosts.get(k))}
+        return m
     m = _snap_call(ctx, go)
     untrusted, out = {}, []
     for k, v in list(m.items())[:MAX_ROWS]:
         if not key(k):
             continue
         from_proposal = bool(v.get("proposal_id"))
-        if not from_proposal:      # a reason a person typed; never the model's own text from an accepted proposal
+        left_out = not from_proposal and ctx.scope.names_other(v.get("reason"))
+        if not from_proposal and not left_out:      # a reason a person typed; never the model's own text from an accepted proposal
             put(untrusted, k, "mark_reason", v.get("reason"), 500)
         out.append({"finding_key": k, "kind": vocab(v.get("kind"), tuple(marksm.KINDS)), "run_id": run(v.get("run_id")),
                     "stale": bool(v.get("stale")), "created_at": pat(v.get("created_at"), DATE_RE),
-                    "from_accepted_analyst_proposal": from_proposal})
+                    "from_accepted_analyst_proposal": from_proposal, **({"mark_reason": scoping.TEXT_LEFT_OUT} if left_out else {})})
     return {"marks": out, "total": len(m)}, untrusted
 
 
 def t_accepted_notes(ctx, a):
-    rows = [dict(r) for r in ctx.app_db.execute("SELECT id, finding_key, body, source, created_at FROM notes ORDER BY id DESC LIMIT ?",
-                                                (MAX_ROWS,))]
+    if ctx.scoped:
+        got = [dict(r) for r in ctx.app_db.execute("SELECT id, finding_key, body, source, created_at, agent_run_id FROM notes "
+                                                   "ORDER BY id DESC LIMIT 1000")]
+        rows = _snap_call(ctx, lambda c: scoping.keep_notes(ctx.scope, ctx.app_db, c, got))[:MAX_ROWS]
+    else:
+        rows = [dict(r) for r in ctx.app_db.execute("SELECT id, finding_key, body, source, created_at FROM notes ORDER BY id DESC LIMIT ?",
+                                                    (MAX_ROWS,))]
     untrusted, out = {}, []
     for r in rows:
-        put(untrusted, f"note{r['id']}", "body", r["body"], 1000)
+        if not r.get("left_out"):
+            put(untrusted, f"note{r['id']}", "body", r["body"], 1000)
         out.append({"note_id": r["id"], "finding_key": key(r["finding_key"]), "source": vocab(r["source"], ("human", "agent")),
-                    "created_at": pat(r["created_at"], DATE_RE)})
+                    "created_at": pat(r["created_at"], DATE_RE), **({"body": scoping.TEXT_LEFT_OUT} if r.get("left_out") else {})})
     return {"notes": out}, untrusted
 
 
@@ -475,7 +520,7 @@ def t_candidate_cves(ctx, a):
     h, lim, off = a["hostname"], a.get("limit", CAND_DEFAULT), a.get("offset", 0)
 
     def go(c):
-        d = queries.asset(c, h)
+        d = queries.asset(c, h) if ctx.scope.has(h) else None
         if not d:
             raise ToolError("No host with that name in the snapshot.")
         got, kept = _pinned(ctx, c)
@@ -533,13 +578,17 @@ def t_stack_summary(ctx, a):
     lim = a.get("limit", MAX_ROWS)
 
     def go(c):
-        rows = queries.stack_components(c, STACK_ROWS_READ + 1)
+        rows = queries.stack_components(c, STACK_ROWS_READ + 1, **({"scoped": True} if ctx.scoped else {}))
         got, kept = _pinned(ctx, c)
         return rows, got, kept
     rows, got, kept = _snap_call(ctx, go)
     rows_capped = len(rows) > STACK_ROWS_READ
+    rows = rows[:STACK_ROWS_READ]
+    cand = got["rows"]
+    if ctx.scoped:      # the read above holds only the domain's hosts; only the candidates of a version one of them runs
+        cand = [r for r in cand if any(ctx.scope.has(h) for h in r.get("hosts") or ())]
     groups, hosts = {}, set()
-    for r in rows[:STACK_ROWS_READ]:
+    for r in rows:
         name, version = r.get("name"), r.get("version")
         if not isinstance(name, str) or not name or not isinstance(r.get("hostname"), str):
             continue
@@ -552,7 +601,7 @@ def t_stack_summary(ctx, a):
             g["eol"] = e
         g["eol_date"] = g["eol_date"] or pat(r.get("eol_date"), DATE_RE)
     per = {}
-    for r in got["rows"]:
+    for r in cand:
         p = per.setdefault((r["product"], r["version"]), {"n": 0, "kev": 0, "sev": None})
         p["n"] += 1
         p["kev"] += 1 if r["known_exploited"] else 0

@@ -29,6 +29,20 @@ VOLATILE_EVIDENCE_KEYS = {"timestamp", "ip", "epss-score", "epss-percentile", "e
 
 PER_PAGE = 50
 MAX_PAGE = 10000
+# The SQL function a scoped analyst run registers on its snapshot connection (analyst/scoping.py Scope.register): 1 when
+# a host name belongs to the run's domain. A query called with scoped=True adds it to its WHERE clause; called without,
+# its SQL is unchanged.
+SCOPE_FUNCTION = "momus_in_scope"
+
+
+def scope_sql(col):
+    """The scope test on one column. The value goes to the function as a BLOB, so a host name that is not valid UTF-8
+    (or not text at all) is never decoded by SQLite: the function reads it as outside the scope."""
+    return f"{SCOPE_FUNCTION}(CAST({col} AS BLOB))"
+
+
+def _in_scope(col, scoped):
+    return f" AND {scope_sql(col)}" if scoped else ""
 
 
 def _rows(db, sql, args=()):
@@ -161,17 +175,17 @@ def finding_cols(db, readable=False):
     return FINDING_COLS + READABLE_COLS + (REASON_COLS if has_reasons(db) else "")
 
 
-def band_counts(db):
+def band_counts(db, scoped=False):
     """Open findings by band from the snapshot alone (marks never enter this)."""
     out = {b: 0 for b in BANDS}
-    for r in _rows(db, f"SELECT o.band AS band, COUNT(*) AS n {finding_join(db)} WHERE f.status='open' GROUP BY o.band"):
+    for r in _rows(db, f"SELECT o.band AS band, COUNT(*) AS n {finding_join(db)} WHERE f.status='open'{_in_scope('f.hostname', scoped)} GROUP BY o.band"):
         if r["band"] in out:
             out[r["band"]] = r["n"]
     return out
 
 
 def findings(db, band=None, state=None, domain=None, klass=None, source=None, marked=None, marked_keys=(), sort="priority",
-             limit=200, offset=0, host=None, confidence=None, readable=False):
+             limit=200, offset=0, host=None, confidence=None, readable=False, scoped=False):
     """marked: None/'any', 'unmarked' or 'marked'; marked_keys: finding keys with a current (not stale) mark;
     confidence: one of reasons.CONFIDENCES (a snapshot without the column has no finding with a confidence)."""
     where, args = ["1=1"], []
@@ -190,6 +204,8 @@ def findings(db, band=None, state=None, domain=None, klass=None, source=None, ma
         where.append("f.source = ?"); args.append(source)
     if host:
         where.append("f.hostname = ?"); args.append(str(host)[:253])
+    if scoped:
+        where.append(scope_sql("f.hostname"))
     if confidence in reasons.CONFIDENCES:
         if has_reasons(db):
             where.append("o.confidence = ?"); args.append(confidence)
@@ -396,19 +412,26 @@ def inventory(db, run_id):
 
 
 # ---------------------------------------------------------------- for the analyst's tools and the run brief
-def components(db, host=None, limit=200):
+def components(db, host=None, limit=200, scoped=False):
     """Components (software, version, end of life) of the latest run that has them, optionally for one host."""
     run_id = _latest_run_with(db, "asset_components")
     if not run_id:
         return None, []
     sql = ("SELECT hostname, category, name, version, source, eol, eol_date FROM asset_components WHERE run_id=?"  # nosec B608 -- fixed SQL text; host and limit are bound parameters
-           + (" AND hostname=?" if host else "") + " ORDER BY hostname, category, name LIMIT ?")
+           + (" AND hostname=?" if host else "") + _in_scope("hostname", scoped) + " ORDER BY hostname, category, name LIMIT ?")
     args = (run_id, host, limit) if host else (run_id, limit)
     return run_id, _rows(db, sql, args)
 
 
-def stack_components(db, limit=200000):
-    """Every host's components from that host's newest run (the run the asset page shows), by host, name and version."""
+def stack_components(db, limit=200000, scoped=False):
+    """Every host's components from that host's newest run (the run the asset page shows), by host, name and version.
+    scoped: only the hosts of the run's domain, filtered before the row limit."""
+    if scoped:
+        return _rows(db, "SELECT c.hostname AS hostname, c.category AS category, c.name AS name, c.version AS version, c.eol AS eol, "  # nosec B608 -- fixed SQL text; the limit is bound
+                         "c.eol_date AS eol_date FROM asset_components c JOIN (SELECT hostname, run_id FROM (SELECT a.hostname AS hostname, "
+                         "a.run_id AS run_id, ROW_NUMBER() OVER (PARTITION BY a.hostname ORDER BY r.seq DESC) AS n FROM asset_observations a "
+                         "JOIN runs r ON r.run_id=a.run_id) WHERE n=1) h ON h.hostname=c.hostname AND h.run_id=c.run_id "
+                         f"WHERE {scope_sql('c.hostname')} ORDER BY c.hostname, c.name, c.version LIMIT ?", (int(limit),))
     return _rows(db, "SELECT c.hostname AS hostname, c.category AS category, c.name AS name, c.version AS version, c.eol AS eol, "
                      "c.eol_date AS eol_date FROM asset_components c JOIN (SELECT hostname, run_id FROM (SELECT a.hostname AS hostname, "
                      "a.run_id AS run_id, ROW_NUMBER() OVER (PARTITION BY a.hostname ORDER BY r.seq DESC) AS n FROM asset_observations a "
@@ -416,13 +439,13 @@ def stack_components(db, limit=200000):
                      "ORDER BY c.hostname, c.name, c.version LIMIT ?", (int(limit),))
 
 
-def expiring_certificates(db, days=30, limit=200):
+def expiring_certificates(db, days=30, limit=200, scoped=False):
     """Certificates of the latest run that has them, expiring within `days` (or already expired), soonest first."""
     run_id = _latest_run_with(db, "certificates")
     if not run_id:
         return None, []
-    return run_id, _rows(db, "SELECT hostname, port, issuer, subject, not_after, days_left, expired, self_signed FROM certificates "
-                             "WHERE run_id=? AND (expired=1 OR (days_left IS NOT NULL AND days_left <= ?)) "
+    return run_id, _rows(db, "SELECT hostname, port, issuer, subject, not_after, days_left, expired, self_signed FROM certificates "  # nosec B608 -- fixed SQL text; every value is a bound parameter
+                             "WHERE run_id=? AND (expired=1 OR (days_left IS NOT NULL AND days_left <= ?))" + _in_scope("hostname", scoped) + " "
                              "ORDER BY COALESCE(days_left, -100000), hostname, port LIMIT ?", (run_id, int(days), limit))
 
 
@@ -430,10 +453,14 @@ def run_exists(db, run_id):
     return run_seq(db, run_id) is not None
 
 
-def diff_runs(db, run_a, run_b, limit=200):
+def diff_runs(db, run_a, run_b, limit=200, scoped=False):
     """What changed between two runs, from the observations each run recorded: findings seen in b and not in a, seen
-    in a and not in b, observed as reopened in b, and marked fixed in b."""
+    in a and not in b, observed as reopened in b, and marked fixed in b. scoped: only findings whose host belongs to
+    the run's domain."""
     def keys(sql, args):
+        if scoped:
+            sql = sql.replace(" ORDER BY k LIMIT ?", f" AND finding_key IN (SELECT finding_key FROM findings WHERE {scope_sql('hostname')}) "  # nosec B608 -- fixed SQL text; values are bound
+                                                     "ORDER BY k LIMIT ?")
         return [r["k"] for r in _rows(db, sql, args)]
     obs = "SELECT DISTINCT finding_key AS k FROM finding_observations WHERE run_id=?"
     only_b = keys(f"{obs} AND finding_key NOT IN ({obs.replace('DISTINCT finding_key AS k', 'finding_key')}) ORDER BY k LIMIT ?",
@@ -445,12 +472,12 @@ def diff_runs(db, run_a, run_b, limit=200):
     return {"seen_only_in_b": only_b, "seen_only_in_a": only_a, "reopened_in_b": reopened, "fixed_in_b": fixed}
 
 
-def brief_facts(db, limit=200):
+def brief_facts(db, limit=200, scoped=False):
     """The numbers and lists a run brief page shows as fact, computed from the snapshot alone (never from the model):
     the latest scored run, the run before it, open findings by band, and the findings new, reopened and fixed in the
-    latest scored run."""
+    latest scored run. scoped: every number and list over the findings whose host belongs to the run's domain."""
     runs_ = _rows(db, "SELECT seq, run_id, kind, started FROM runs WHERE COALESCE(kind, 'full') != 'inventory' ORDER BY seq DESC LIMIT 2")
-    out = {"run_id": None, "previous_run_id": None, "bands": band_counts(db), "new": [], "reopened": [], "fixed": [],
+    out = {"run_id": None, "previous_run_id": None, "bands": band_counts(db, scoped), "new": [], "reopened": [], "fixed": [],
            "counts": {"new": 0, "reopened": 0, "fixed": 0}}
     if not runs_:
         return out
@@ -458,20 +485,51 @@ def brief_facts(db, limit=200):
     out["run_id"] = rid
     out["previous_run_id"] = runs_[1]["run_id"] if len(runs_) > 1 else None
     cols = "f.finding_key, f.hostname, f.title, o.band"
+    sc = _in_scope("f.hostname", scoped)
     for state in ("new", "reopened"):
         out[state] = _rows(db, f"SELECT {cols} FROM finding_observations o JOIN findings f ON f.finding_key=o.finding_key "  # nosec B608 -- cols is a fixed column list in this function; values are bound
-                               "WHERE o.run_id=? AND o.state=? ORDER BY f.finding_key LIMIT ?", (rid, state, limit))
-        n = _one(db, "SELECT COUNT(*) AS n FROM finding_observations WHERE run_id=? AND state=?", (rid, state))
+                               f"WHERE o.run_id=? AND o.state=?{sc} ORDER BY f.finding_key LIMIT ?", (rid, state, limit))
+        n = _one(db, "SELECT COUNT(*) AS n FROM finding_observations o JOIN findings f ON f.finding_key=o.finding_key "  # nosec B608 -- fixed SQL text; values are bound
+                     f"WHERE o.run_id=? AND o.state=?{sc}" if scoped else
+                 "SELECT COUNT(*) AS n FROM finding_observations WHERE run_id=? AND state=?", (rid, state))
         out["counts"][state] = (n or {}).get("n", 0)
     out["fixed"] = _rows(db, f"SELECT {cols} FROM findings f LEFT JOIN finding_observations o ON o.finding_key=f.finding_key "  # nosec B608 -- cols is a fixed column list in this function; values are bound
-                             "AND o.run_id=f.last_seen_run WHERE f.fixed_run=? ORDER BY f.finding_key LIMIT ?", (rid, limit))
-    n = _one(db, "SELECT COUNT(*) AS n FROM findings WHERE fixed_run=?", (rid,))
+                             f"AND o.run_id=f.last_seen_run WHERE f.fixed_run=?{sc} ORDER BY f.finding_key LIMIT ?", (rid, limit))
+    n = _one(db, f"SELECT COUNT(*) AS n FROM findings f WHERE f.fixed_run=?{sc}" if scoped else  # nosec B608 -- fixed SQL text; values are bound
+             "SELECT COUNT(*) AS n FROM findings WHERE fixed_run=?", (rid,))
     out["counts"]["fixed"] = (n or {}).get("n", 0)
     return out
 
 
-def known_ids(db):
-    """Every finding key, host name and run id in the snapshot: what the validator checks references against."""
+def known_ids(db, scoped=False):
+    """Every finding key, host name and run id in the snapshot: what the validator checks references against. scoped:
+    only the findings and hosts that belong to the run's domain (every run id)."""
+    if scoped:
+        return {"finding": {r["k"] for r in _rows(db, f"SELECT finding_key AS k FROM findings WHERE {scope_sql('hostname')} LIMIT 200000")},  # nosec B608 -- fixed SQL text
+                "host": {r["h"] for r in _rows(db, f"SELECT h FROM (SELECT hostname AS h FROM findings UNION SELECT hostname FROM asset_observations) "  # nosec B608 -- fixed SQL text
+                                                   f"WHERE {scope_sql('h')} LIMIT 200000")},
+                "run": {r["r"] for r in _rows(db, "SELECT run_id AS r FROM runs LIMIT 100000")}}
     return {"finding": {r["k"] for r in _rows(db, "SELECT finding_key AS k FROM findings LIMIT 200000")},
             "host": {r["h"] for r in _rows(db, "SELECT hostname AS h FROM findings UNION SELECT hostname FROM asset_observations LIMIT 200000")},
             "run": {r["r"] for r in _rows(db, "SELECT run_id AS r FROM runs LIMIT 100000")}}
+
+
+def finding_hosts(db, keys):
+    """{finding key: host name} for the given keys that are in the snapshot."""
+    keys = sorted(k for k in keys if isinstance(k, str))[:200000]
+    if not keys:
+        return {}
+    return {r["k"]: r["h"] for r in _rows(db, "SELECT finding_key AS k, hostname AS h FROM findings WHERE finding_key IN "
+                                              "(SELECT value FROM json_each(?)) LIMIT 200000", (json.dumps(keys),))}
+
+
+def run_changes(db, run_id):
+    """A scoped run's view of one scan run: its new and reopened observations and the findings it fixed, counted over
+    the findings whose host belongs to the run's domain (the connection carries the scope function)."""
+    def n(sql, args):
+        r = _one(db, sql, args)
+        return (r or {}).get("n", 0)
+    obs = (f"SELECT COUNT(*) AS n FROM finding_observations o JOIN findings f ON f.finding_key=o.finding_key "  # nosec B608 -- fixed SQL text; values are bound
+           f"WHERE o.run_id=? AND o.state=? AND {scope_sql('f.hostname')}")
+    return {"new": n(obs, (run_id, "new")), "reopened": n(obs, (run_id, "reopened")),
+            "fixed": n(f"SELECT COUNT(*) AS n FROM findings WHERE fixed_run=? AND {scope_sql('hostname')}", (run_id,))}  # nosec B608 -- fixed SQL text

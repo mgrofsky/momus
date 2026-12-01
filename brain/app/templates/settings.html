@@ -46,6 +46,7 @@
 <dt>ready</dt><dd id="analyst-ready">{% if analyst.ready %}yes{% else %}no: {{ analyst.problem }}{% endif %}</dd>
 {% for k, v in analyst.limits.items() %}<dt>{{ k|replace("_"," ") }}</dt><dd><code>{{ v }}</code></dd>{% endfor %}
 <dt>automatic brief for each new snapshot</dt><dd><code>{{ analyst.auto_brief }}</code></dd>
+<dt>automatic brief per verified domain</dt><dd><code>{{ analyst.auto_brief_per_domain }}</code> (<code>MOMUS_ANALYST_AUTO_BRIEF_PER_DOMAIN</code>; at most {{ analyst.auto_brief_max_domains }} domains per snapshot)</dd>
 <dt>accepted notes in prompts, at most (characters)</dt><dd><code>{{ analyst.memory_chars }}</code></dd>
 <dt>prompts and responses stored (debug)</dt><dd><code>{{ analyst.debug }}</code>{% if analyst.debug_requested and not analyst.debug %} (requested, but never in lab mode){% endif %}</dd>
 <dt>tokens used today (UTC)</dt><dd><code>{{ analyst.tokens_today }}</code> of <code>{{ analyst.limits.daily_token_budget }}</code>, in {{ analyst.runs_today }} run(s)</dd>

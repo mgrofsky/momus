@@ -39,6 +39,19 @@ def norm_name(host):
     return h
 
 
+def domain_of(host, domains):
+    """The scope domain a host belongs to: a domain the host name equals or ends in after a dot; when more than one
+    does, the longest. None for a host under none of them or a value that is not a valid lower-case host name. The one
+    rule for which domain a host belongs to (the analyst's brief scope reads only this)."""
+    if not isinstance(host, str) or norm_name(host) != host:
+        return None
+    best = None
+    for d in domains:
+        if isinstance(d, str) and d and (host == d or host.endswith("." + d)) and (best is None or len(d) > len(best)):
+            best = d
+    return best
+
+
 def clean_name(v, what="host name"):
     n = norm_name(v)
     if not n:

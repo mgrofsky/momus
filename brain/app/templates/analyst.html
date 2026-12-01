@@ -41,11 +41,16 @@
 <section class="analyst-section">
 <h2>Run brief</h2>
 {% if not d.state.problem %}
-<form method="post" action="/analyst/brief"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Write a brief now</button></form>
+<form method="post" action="/analyst/brief" class="row">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Domains <select name="domain"><option value="">All domains</option>{% for x in d.brief_domains %}<option value="{{ x }}">{{ x }}</option>{% endfor %}</select></label>
+  <button>Write a brief now</button>
+</form>
+<p class="note">A brief for one verified domain reads and sends only that domain's hosts and findings. A chat question reads all domains. <a href="/docs/analyst#a-brief-for-one-domain">How a brief for one domain works</a>.</p>
 {% endif %}
 {% set b = d.brief %}
 {% if b %}
-<p class="note">From analyst run <a href="/analyst/runs/{{ b.id }}">{{ b.id }}</a>, <span class="nowrap">{{ b.finished_at|t }}</span>, snapshot of scan run <code>{{ b.scan_run_id or "-" }}</code>.</p>
+<p class="note">From analyst run <a href="/analyst/runs/{{ b.id }}">{{ b.id }}</a>, <span class="nowrap">{{ b.finished_at|t }}</span>, snapshot of scan run <code>{{ b.scan_run_id or "-" }}</code>, scope: {{ b.scope }}.</p>
 {% if b.facts %}
 <h3>What changed (computed by the application from the snapshot)</h3>
 <p>Latest scored run <code>{{ b.facts.run_id or "-" }}</code>{% if b.facts.previous_run_id %}, compared with <code>{{ b.facts.previous_run_id }}</code>{% endif %}:
@@ -101,8 +106,8 @@ Open now: {% for band, n in b.facts.bands.items() %}{{ band }} {{ n }}{% if not 
 
 <section class="analyst-section">
 <h2>Analyst runs</h2>
-{% if d.runs %}<div class="scroll"><table><thead><tr><th>Run</th><th>Kind</th><th>Trigger</th><th>By</th><th>Status</th><th class="num">Steps</th><th class="num">Tokens in / out</th><th>Started</th></tr></thead><tbody>
-{% for r in d.runs %}<tr class="row-link"><td class="nowrap"><a class="row-open" href="/analyst/runs/{{ r.id }}">{{ r.id }}</a></td><td class="nowrap">{{ r.kind }}</td><td class="nowrap">{{ r.trigger }}</td><td class="clip">{{ r.requested_by or "-" }}</td>
+{% if d.runs %}<div class="scroll"><table><thead><tr><th>Run</th><th>Kind</th><th>Scope</th><th>Trigger</th><th>By</th><th>Status</th><th class="num">Steps</th><th class="num">Tokens in / out</th><th>Started</th></tr></thead><tbody>
+{% for r in d.runs %}<tr class="row-link"><td class="nowrap"><a class="row-open" href="/analyst/runs/{{ r.id }}">{{ r.id }}</a></td><td class="nowrap">{{ r.kind }}</td><td class="clip">{{ r.scope }}</td><td class="nowrap">{{ r.trigger }}</td><td class="clip">{{ r.requested_by or "-" }}</td>
 <td><span class="state s-{{ 'done' if r.status == 'done' else 'running' if r.status == 'running' else 'failed' }}">{{ r.status }}</span>{% if r.outcome and r.outcome != "ok" %}: {{ r.outcome }}{% endif %}</td>
 <td class="num">{{ r.steps }}</td><td class="num nowrap">{{ r.tokens_in }} / {{ r.tokens_out }}</td><td class="nowrap">{{ r.started_at|t }}</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<p class="note">No runs yet.</p>{% endif %}

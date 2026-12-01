@@ -1,7 +1,7 @@
 """Proposals, the only thing the analyst can write, and the validator that runs on every final answer.
 
 The validator drops any proposal or brief item that references a finding, host or run that does not exist in the
-snapshot the run used, and records each drop (what was dropped and the fixed reason; never the model's text). It
+snapshot the run used, or (for a run limited to one domain) a finding or host of another domain, and records each drop (what was dropped and the fixed reason; never the model's text). It
 proves existence, not correctness: a person decides every proposal.
 
 A proposal is stored as pending. A person accepts or rejects each one on its own page. Accepting a mark proposal calls
@@ -74,16 +74,26 @@ def finding_texts(d):
 
 # ---------------------------------------------------------------- the validator
 class Known:
-    """The identifiers in the run's snapshot."""
+    """The identifiers in the run's snapshot. outside: for a run limited to one domain, the snapshot's identifiers that
+    belong to another domain (never accepted; a drop for one of them says so)."""
 
-    def __init__(self, ids):
+    def __init__(self, ids, outside=None):
         self.ids = ids
+        self.outside = outside or {}
 
     def exists(self, ref):
         if not isinstance(ref, dict) or ref.get("kind") not in self.ids or not isinstance(ref.get("id"), str):
             return False
         rx = STRICT[ref["kind"]]
         return bool(rx(ref["id"])) and ref["id"] in self.ids[ref["kind"]]
+
+    def is_outside(self, ref):
+        return isinstance(ref, dict) and isinstance(ref.get("id"), str) and ref["id"] in self.outside.get(ref.get("kind"), ())
+
+    def why(self, bad, fallback):
+        """The fixed reason for references that failed: outside the run's domain when any of them is, else fallback."""
+        out = [r for r in bad if self.is_outside(r)]
+        return f"references {len(out)} id(s) outside this run's domain" if out else fallback
 
 
 def validate_final(kind, final, known, max_proposals):
@@ -95,7 +105,7 @@ def validate_final(kind, final, known, max_proposals):
         for i, item in enumerate(out.get("top", [])):
             bad = [r for r in item.get("references", []) if not known.exists(r)]
             if bad:
-                drops.append({"what": "top item", "index": i, "why": f"references {len(bad)} id(s) not in this run's snapshot"})
+                drops.append({"what": "top item", "index": i, "why": known.why(bad, f"references {len(bad)} id(s) not in this run's snapshot")})
             else:
                 keep.append(item)
         out["top"] = keep
@@ -103,7 +113,7 @@ def validate_final(kind, final, known, max_proposals):
         for i, item in enumerate(out.get("remediation", [])):
             bad = [r for r in item.get("references", []) if not known.exists(r)]
             if bad:
-                drops.append({"what": "remediation group", "index": i, "why": f"references {len(bad)} id(s) not in this run's snapshot"})
+                drops.append({"what": "remediation group", "index": i, "why": known.why(bad, f"references {len(bad)} id(s) not in this run's snapshot")})
             else:
                 keep.append(item)
         out["remediation"] = keep
@@ -111,7 +121,7 @@ def validate_final(kind, final, known, max_proposals):
         refs = out.get("references", [])
         bad = [r for r in refs if not known.exists(r)]
         if bad:
-            drops.append({"what": "answer references", "index": None, "why": f"{len(bad)} reference(s) not in this run's snapshot removed"})
+            drops.append({"what": "answer references", "index": None, "why": known.why(bad, f"{len(bad)} reference(s) not in this run's snapshot removed")})
         out["references"] = [r for r in refs if known.exists(r)]
     proposals = []
     for i, p in enumerate(out.get("proposals", [])):
@@ -120,11 +130,12 @@ def validate_final(kind, final, known, max_proposals):
             drops.append({"what": "proposal", "index": i, "why": "a mark proposal names no finding"})
             continue
         if fk and not (FINDING_KEY_RE.fullmatch(fk) and fk in known.ids["finding"]):
-            drops.append({"what": "proposal", "index": i, "why": "names a finding not in this run's snapshot"})
+            drops.append({"what": "proposal", "index": i, "why": "names a finding outside this run's domain"
+                          if known.is_outside({"kind": "finding", "id": fk}) else "names a finding not in this run's snapshot"})
             continue
         bad = [r for r in p.get("references", []) if not known.exists(r)]
         if bad:
-            drops.append({"what": "proposal", "index": i, "why": f"references {len(bad)} id(s) not in this run's snapshot"})
+            drops.append({"what": "proposal", "index": i, "why": known.why(bad, f"references {len(bad)} id(s) not in this run's snapshot")})
             continue
         if not (p.get("text") or "").strip():
             drops.append({"what": "proposal", "index": i, "why": "no reason or note text"})
@@ -169,10 +180,34 @@ REVIEW_AGAIN = marksm.REVIEW_AGAIN
 CLOSED_REASON = "closed as out of date: the analyst's reason was written about evidence that no longer exists"
 
 
-def out_of_date(snap, p):
+LEFT_SCOPE = "its finding or host no longer belongs to the domain the analyst run was limited to"
+
+
+def left_scope(db, snap, p):
+    """For a proposal of a run limited to one domain: whether its finding or a host it references no longer belongs to
+    that domain under the scope table as it is now (the domain was removed, or a domain was added under it)."""
+    from . import scoping
+    r = db.execute("SELECT scope_domain FROM agent_runs WHERE id=?", (p.get("agent_run_id"),)).fetchone()
+    domain = r[0] if r else None
+    if domain is None:
+        return False
+    names = [x[0] for x in db.execute("SELECT name FROM domains")]
+    if domain not in names:
+        return True
+    sc = scoping.Scope(domain, names)
+    hosts = [x.get("id") for x in p.get("references") or [] if isinstance(x, dict) and x.get("kind") == "host"]
+    if p.get("finding_key") and snap is not None:
+        hosts.append(queries.finding_hosts(snap, {p["finding_key"]}).get(p["finding_key"]))
+    return any(not sc.has(h) for h in hosts)
+
+
+def out_of_date(snap, p, db=None):
     """Why a proposal about a finding can no longer be accepted, or None: the finding is gone, its
-    evidence fingerprint differs from the one stored with the proposal, or it reopened after the proposal was made.
-    A note that names no finding is never out of date."""
+    evidence fingerprint differs from the one stored with the proposal, or it reopened after the proposal was made;
+    with db, also a proposal of a run limited to one domain whose finding or host has left that domain.
+    A note that names no finding and no host outside its run's domain is never out of date."""
+    if db is not None and left_scope(db, snap, p):
+        return LEFT_SCOPE
     fk = p.get("finding_key")
     if not fk:
         return None
@@ -224,7 +259,7 @@ def accept(db, snap, actor, pid, address, shown_fp, shown_sha, current_sha):
         raise ProposalError("No such proposal.")
     if p["status"] != "pending":
         raise ProposalError("That proposal was already decided.")
-    if out_of_date(snap, p):
+    if out_of_date(snap, p, db):
         raise ProposalError(OUT_OF_DATE)
     if not isinstance(shown_sha, str) or not current_sha or shown_sha != current_sha:
         raise ProposalError(REVIEW_AGAIN)
@@ -281,7 +316,7 @@ def close(db, snap, actor, pid, address):
     p = get(db, pid)
     if not p:
         raise ProposalError("No such proposal.")
-    why = out_of_date(snap, p)
+    why = out_of_date(snap, p, db)
     if not why:
         raise ProposalError("That proposal was already decided." if p["status"] != "pending" else REVIEW_AGAIN)
     db.execute("BEGIN IMMEDIATE")
@@ -298,9 +333,19 @@ def close(db, snap, actor, pid, address):
         raise
 
 
-def accepted_notes(db, max_chars):
-    """The notes later prompts include: newest first, up to max_chars of note text in all."""
+def accepted_notes(db, max_chars, keep=None):
+    """The notes later prompts include: newest first, up to max_chars of note text in all. keep: for a run limited to
+    one domain, the filter that leaves out every note of another domain (scoping.keep_notes), applied before the cap."""
     out, used = [], 0
+    if keep is not None:
+        rows = keep([dict(r) for r in db.execute("SELECT id, finding_key, body, agent_run_id FROM notes ORDER BY id DESC LIMIT 1000")])
+        for r in rows[:200]:
+            body = r["body"] or ""
+            if used + len(body) > max_chars:
+                break
+            used += len(body)
+            out.append({"id": r["id"], "finding_key": r["finding_key"], "body": r["body"]})
+        return out
     for r in db.execute("SELECT id, finding_key, body FROM notes ORDER BY id DESC LIMIT 200"):
         body = r["body"] or ""
         if used + len(body) > max_chars:
