@@ -7,7 +7,7 @@
 # rebuild never silently picks up a different base. Kali is a rolling release: update the pin at least monthly and
 # whenever a security fix lands in a package the scanner uses, as described in docs/base-image.md. The tag is kept
 # for readers only; the digest is what Docker uses.
-FROM kalilinux/kali-rolling@sha256:69a9a33d98a584a537bd0f7144d20c3b6d23f3bafa9ffcf0cadf4c5f186d02ff
+FROM kalilinux/kali-rolling@sha256:84f3e2652478d27ec240743a5935be6948c409e099207f407517f7891ab56321
 
 ARG DEBIAN_FRONTEND=noninteractive
 # Kali is a rolling release: a package version is removed from the mirror soon after a newer one lands, so pinned
