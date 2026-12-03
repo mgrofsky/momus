@@ -5,7 +5,7 @@
 # capabilities and no inbound port. /srv/seed is the only place it writes (and /tmp). It never mounts the scanner's
 # published folder: the scanner gives it the list of verified domains in a small volume of its own.
 # The same base image as the brain, pinned by digest.
-FROM python:3.13-slim@sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore
 # boto3 and what it requires, exact versions with hashes (the same pins as the brain's); no other package
 COPY seeder/requirements.txt /app/seeder/requirements.txt
