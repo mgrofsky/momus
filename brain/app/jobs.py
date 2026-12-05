@@ -52,14 +52,6 @@ JOB_MAX_BYTES = 1 << 20           # scanner/runner.py MAX_JOB_BYTES: the largest
                                   # the brain writes; also the bound of the jobs.document column (migration 0007)
 
 
-# a full job that carries no inventory approval: the scanner lists and fingerprints hosts only (recon.sh phases 1 to 5)
-QUEUED_NO_APPROVAL = ("Queued full job {job}. No inventory approval is in force, so it lists and fingerprints hosts only; the "
-                      "port scan, TLS scan, and templates run after an inventory is approved on the Scope page.")
-# the queue form's note on a full run while no approval is in force (the page adds the link to the Scope page)
-FULL_NEEDS_APPROVAL = ("A full run without an approved inventory lists and fingerprints hosts only. The port scan, TLS scan, "
-                       "and templates run after an inventory is approved on the Scope page.")
-WITHDRAWN = "Approval withdrawn: full runs list and fingerprint hosts only until an inventory is approved."
-
 # cancelling a job (cancel): the confirmation, the refusals, and the line shown after it was asked
 CANCEL_CONFIRM = "Confirm that this run should be stopped."
 CANCEL_UNKNOWN = "No job with that id was written by this brain."
@@ -93,8 +85,8 @@ def lab_cidr(settings, scanner_info=None):
 def remove_finished_job_files(db, settings):
     """Remove each job file whose job has a final status in published/ (or that the admin marked abandoned). The brain
     is the only writer of the jobs folder, and nothing reads a job file after its final status: the scanner lists job
-    files only to find work and skips final ones; the brain reads status files, never job files, for every page and
-    approval. So the MAX_JOB_FILES count covers live jobs only. Same care as the abandon path: only names that are
+    files only to find work and skips final ones; the brain reads status files, never job files, for every page. So
+    the MAX_JOB_FILES count covers live jobs only. Same care as the abandon path: only names that are
     <valid id>.json, unlink (which removes a link itself and never follows one), under the app database's write lock.
     Returns how many were removed."""
     own = not db.in_transaction
@@ -225,7 +217,6 @@ def build_scope(db):
     doms = [r for r in rows if r["kind"] == "domain"]
     lists = scopem.lists(db)
     prof = scopem.profile(db)
-    appr = scopem.approval(db)
     return {
         "domains": sorted(r["name"] for r in doms),
         "exclude": [r["value"] for r in lists["exclusions"]],
@@ -235,8 +226,6 @@ def build_scope(db):
         "asset_importance": importancem.for_job(db),
         "ownership": [{"apex": r["name"], "statement": r["statement"], "attested_by": r["attested_by"], "attested_at": r["attested_at"]}
                       for r in sorted(doms, key=lambda r: r["name"])],
-        "approval": {"approved_at": appr["approved_at"], "inventory_run": appr["inventory_run"], "approved_by": appr["approved_by"]}
-        if appr else None,
         "check_profile": prof["check_profile"], "rate_profile": prof["rate_profile"], "evidence": prof["evidence"],
     }
 
@@ -270,12 +259,8 @@ def build_job(db, settings, scanner_info, jtype, retention_days=30, job_id=None,
     elif jtype in NEEDS_DOMAIN and not scope["domains"]:
         raise QueueError("Add a domain (with the ownership statement) on the Scope page first."
                          + (" In lab mode only inventory, full and version-watch runs of lab targets are possible." if lab else ""))
-    if jtype == "recheck" and not scope["approval"]:
-        raise QueueError("A recheck needs an approved inventory (Scope page).")
     if jtype == "cve-check":
         from . import checks
-        if not scope["approval"]:
-            raise QueueError(checks.E_NEEDS_APPROVAL)
         try:
             job["options"] = checks.validate_options(options)
         except ValueError:
@@ -297,28 +282,14 @@ def build_job(db, settings, scanner_info, jtype, retention_days=30, job_id=None,
 
 
 def inventory_only(job):
-    """True when the job lists and fingerprints hosts only: an inventory, or a full job that carries no approval (the
-    scanner runs such a job as an inventory). Read from the job document alone."""
-    return job.get("type") == "inventory" or (job.get("type") == "full" and not (job.get("scope") or {}).get("approval"))
-
-
-def document_approval(text):
-    """Whether a job document (the jobs.document column) carries an inventory approval: True, False, or None when
-    there is no readable document."""
-    try:
-        doc = json.loads(text) if isinstance(text, str) else None
-    except (ValueError, RecursionError):
-        return None
-    sc = doc.get("scope") if isinstance(doc, dict) else None
-    if not isinstance(sc, dict) or "approval" not in sc:
-        return None
-    return isinstance(sc["approval"], dict)
+    """True when the job lists and fingerprints hosts only: an inventory job. Read from the job document alone."""
+    return job.get("type") == "inventory"
 
 
 def summarize(job):
     sc = job["scope"]
     parts = [f"{len(sc['domains'])} domain(s)", f"check {sc['check_profile']}", f"rate {sc['rate_profile']}",
-             f"evidence {sc['evidence']}", "approved inventory " + (sc["approval"]["inventory_run"] if sc["approval"] else "none")]
+             f"evidence {sc['evidence']}", f"{len(sc['approved_hosts'])} approved host(s)"]
     if "lab" in job:
         parts.append(f"lab targets {', '.join(job['lab']['targets'])}")
     if "watches" in job.get("options", {}):
@@ -430,46 +401,6 @@ def try_sync(db, settings, scanner_info, actor, trigger, address=None):
         return None
     db.execute("UPDATE settings SET value='0' WHERE key='scope_sync_pending'")
     return job
-
-
-# ---------------------------------------------------------------- inventory approval
-def approvable(c):
-    """Finished inventory jobs that match the current mode (lab or not), newest first, from the status files."""
-    lab = c.lab
-    out = []
-    for s in published.all_status(c.settings.published_dir):
-        if s["type"] == "inventory" and s["state"] == "done" and s["run_id"] and s["lab"] == lab:
-            out.append(s)
-    return out
-
-
-def approve(c, run_id):
-    # looked up by id (not through the capped list of newest status files), so an older inventory stays approvable
-    st = published.job_status(c.settings.published_dir, run_id) if isinstance(run_id, str) and ID_RE.fullmatch(run_id) else None
-    if not st or st["type"] != "inventory" or st["state"] != "done" or st["run_id"] != run_id or st["lab"] != c.lab:
-        raise QueueError("Not a finished inventory run of this scope (lab mode must match).")
-    c.db.execute("BEGIN IMMEDIATE")
-    try:
-        t = dbm.iso()
-        c.db.execute("UPDATE inventory_approvals SET withdrawn_at=?, withdrawn_by=? WHERE withdrawn_at IS NULL", (t, c.user))
-        c.db.execute("INSERT INTO inventory_approvals(inventory_run, approved_by, approved_at) VALUES(?,?,?)", (run_id, c.user, t))
-        audit.write(c.db, c.user, "inventory-approve", target=run_id,
-                    detail="active phases (port scans, TLS scan, templates) approved for the hosts and addresses this inventory listed",
-                    address=c.address)
-        c.db.execute("COMMIT")
-    except Exception:
-        c.db.execute("ROLLBACK")
-        raise
-
-
-def withdraw_approval(c):
-    c.db.execute("BEGIN IMMEDIATE")
-    n = c.db.execute("UPDATE inventory_approvals SET withdrawn_at=?, withdrawn_by=? WHERE withdrawn_at IS NULL", (dbm.iso(), c.user)).rowcount
-    if n:
-        audit.write(c.db, c.user, "inventory-withdraw", target="approval", address=c.address)
-    c.db.execute("COMMIT")
-    if not n:
-        raise QueueError("No approval to withdraw.")
 
 
 # ---------------------------------------------------------------- abandoning a job whose status file was lost
@@ -637,12 +568,9 @@ def queue_info(c):
             build_job(c.db, c.settings, c.scanner, t, job_id="preview-job")
         except QueueError as e:
             ok, note = False, str(e)
-        no_approval = ok and t == "full" and not scopem.approval(c.db)
-        if no_approval:
-            note = FULL_NEEDS_APPROVAL
         if ok and t == "update-templates":
             note = "Downloads the scanner's template set from the internet."
-        forms.append({"type": t, "label": LABELS[t], "enabled": ok and not busy, "note": note, "no_approval": no_approval})
+        forms.append({"type": t, "label": LABELS[t], "enabled": ok and not busy, "note": note})
     unverified = []
     ss = published.scope_status(c.settings.published_dir)
     for r in scopem.domains(c.db):
@@ -653,8 +581,7 @@ def queue_info(c):
     why = None
     if unverified and not lab:
         why = ("Not verified by the scanner yet: " + ", ".join(unverified[:10]) + ". The scanner sends nothing to an unverified "
-               "domain; the other domains are still scanned. A verified domain that the approved inventory did not cover gets "
-               "inventory checks only until a newer inventory that covers it is approved.")
+               "domain; the other domains are still scanned.")
     return {"ready": not busy, "busy": busy, "why": why, "forms": forms, "lab": lab, "sync_pending": sync_pending(c.db)}
 
 
@@ -743,10 +670,6 @@ class AbandonIn(BaseModel):
     confirm: StrictBool = False
 
 
-class ApproveIn(BaseModel):
-    inventory_run: str = Field(min_length=2, max_length=64)
-
-
 class NameIn(BaseModel):
     name: str = Field(min_length=1, max_length=253)
 
@@ -778,8 +701,7 @@ def register_pages(app, render, back, flash_url):
             job = queue(c.db, c.settings, c.scanner, type, c.user, "user", c.address, retention_days)
         except QueueError as e:
             return back(flash_url("/runs", err=str(e)))
-        msg = QUEUED_NO_APPROVAL.format(job=job["id"]) if type == "full" and inventory_only(job) else f"Queued {type} job {job['id']}."
-        return back(flash_url("/runs", msg=msg) + f"&job={job['id']}")
+        return back(flash_url("/runs", msg=f"Queued {type} job {job['id']}.") + f"&job={job['id']}")
 
     @app.post("/checks", include_in_schema=False)
     def queue_check(cve: str = Form(""), product: str = Form(""), version: str = Form(""), host: str = Form(""),
@@ -846,22 +768,6 @@ def register_pages(app, render, back, flash_url):
         c.db.execute("UPDATE settings SET value='0' WHERE key='scope_sync_pending'")
         return back(flash_url("/scope", msg=f"Queued scope-sync job {job['id']}: the scanner checks every domain's TXT record."))
 
-    @app.post("/scope/approve", include_in_schema=False)
-    def approve_page(inventory_run: str = Form(""), c: Ctx = Depends(get_ctx)):
-        try:
-            approve(c, inventory_run)
-        except QueueError as e:
-            return back(flash_url("/scope", err=str(e)))
-        return back(flash_url("/scope", msg=f"Approved inventory {inventory_run}. The next full run carries this approval."))
-
-    @app.post("/scope/approve/withdraw", include_in_schema=False)
-    def withdraw_page(c: Ctx = Depends(get_ctx)):
-        try:
-            withdraw_approval(c)
-        except QueueError as e:
-            return back(flash_url("/scope", err=str(e)))
-        return back(flash_url("/scope", msg=WITHDRAWN))
-
 
 def register_api(app):
     V1 = "/api/v1"
@@ -925,19 +831,3 @@ def register_api(app):
             raise HTTPException(409, str(e))
         c.db.execute("UPDATE settings SET value='0' WHERE key='scope_sync_pending'")
         return {"ok": True, "job_id": job["id"]}
-
-    @app.post(f"{V1}/scope/approve", summary="Approve active phases after reviewing a finished inventory run")
-    def api_approve(body: ApproveIn, c: Ctx = Depends(get_ctx)):
-        try:
-            approve(c, body.inventory_run)
-        except QueueError as e:
-            raise HTTPException(400, str(e))
-        return {"ok": True}
-
-    @app.post(f"{V1}/scope/approve/withdraw", summary="Withdraw the inventory approval")
-    def api_withdraw(c: Ctx = Depends(get_ctx)):
-        try:
-            withdraw_approval(c)
-        except QueueError as e:
-            raise HTTPException(400, str(e))
-        return {"ok": True}

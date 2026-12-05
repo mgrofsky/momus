@@ -3,7 +3,7 @@
 # the lab stack: scanner, demo target and brain on internal Docker networks, plus a test-only browser container
 # (tests/browser/Dockerfile) that joins only the brain's internal network and opens http://brain:8080. Nothing is
 # published on the host. The driver (tests/browser/browser_driver.py) clicks and types through the first account,
-# the Scope page (a new domain's DNS proof record must appear without a reload), an inventory, its approval, a full
+# the Scope page (a new domain's DNS proof record must appear without a reload), an inventory, the approval of the lab target it found, a full
 # run (with the activity strip watched on Overview, Findings and Scope while it runs and when it ends), the assets, a
 # finding's evidence, the analyst's Check connection on Settings (the lab's mock provider), the favicon links and
 # files on the first-run page and signed in, and sign-out, then visits every page at desktop and narrow widths in light

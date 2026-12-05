@@ -55,7 +55,7 @@ def good_job(jid="full-1", jtype="full", **over):
                      "strict_sla_hosts": ["pay.example.test"],
                      "ownership": [{"apex": "example.test", "statement": S.OWNERSHIP_STATEMENT, "attested_by": "Ada Owner",
                                     "attested_at": "2030-01-01T00:00:00Z"}],
-                     "approval": None, "check_profile": "safe", "rate_profile": "low", "evidence": "minimal"}}
+                     "check_profile": "safe", "rate_profile": "low", "evidence": "minimal"}}
     job.update(over)
     return job
 
@@ -160,13 +160,16 @@ class Validation(unittest.TestCase):
         j = good_job(); j["scope"]["ownership"].append(dict(j["scope"]["ownership"][0]))
         self.bad(j, contains="listed twice")
 
-    def test_approval(self):
-        j = good_job(); j["scope"]["approval"] = {"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1", "approved_by": "Ada"}
-        self.assertEqual(self.ok(j)["scope"]["approval"]["inventory_run"], "inv-1")
-        j["scope"]["approval"]["inventory_run"] = "../../etc"
-        self.bad(j, contains="scope.approval.inventory_run")
-        j["scope"]["approval"] = {"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1"}
-        self.bad(j, contains="needs approved_at")
+    def test_an_approval_in_the_scope_is_an_unknown_field(self):
+        """There is no inventory approval: the approved-hosts list is the one approval. A job carrying scope.approval,
+        with any value, is refused for every job type."""
+        appr = {"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1", "approved_by": "Ada"}
+        for t in R.JOB_TYPES:
+            for v in (appr, None, {}, "inv-1", False):
+                j = good_job(jid=f"{t}-1", jtype=t); j["scope"]["approval"] = v
+                msg = self.bad(j, contains="scope: unknown field 'approval'")
+                self.assertNotIn("inv-1", msg)
+        self.assertNotIn("approval", self.ok(good_job())["scope"])
 
     def test_profiles_enumerated(self):
         for k, v in (("check_profile", "aggressive"), ("rate_profile", "max"), ("evidence", "full")):
@@ -322,64 +325,23 @@ class Scope(Base):
         tok = S.derive_token(self.r.secret, "example.test")
         self.assertEqual(S.check_proof("example.test", tok, [("ns1", "8.8.8.8", [ss["example.test"]["txt_value"]])], S.strict_ip_check)[0], "match")
 
-    def inventory_run(self, run_id, domains=("example.test",), hosts=None, lab_targets=()):
-        run = os.path.join(self.root, "runs", run_id)
-        os.makedirs(run, exist_ok=True)
-        R.write_json(os.path.join(run, "manifest.json"), {"run_id": run_id, "rc": 0, "inventory": {
-            "domains": list(domains), "lab_targets": list(lab_targets),
-            "hosts": hosts if hosts is not None else {"www.example.test": {"ips": ["8.8.8.8"], "class": "owned"}}}})
-
-    def test_approval_needs_the_inventory_run(self):
-        j = good_job(); j["scope"]["approval"] = {"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1", "approved_by": "Ada"}
-        job = R.validate_job(j, "full-1")
-        with self.assertRaises(R.Invalid):
-            self.r.write_scope(job)
-        run = os.path.join(self.root, "runs", "inv-1")
-        os.makedirs(run)
-        for f in ("manifest.json", "assets.jsonl"):
-            wr(os.path.join(run, f), "{}\n")
-        with self.assertRaises(R.Invalid):          # a run folder is not enough: the run must have recorded an inventory
-            self.r.write_scope(job)
-        self.inventory_run("inv-1")
-        self.r.write_scope(job)
-        a = rj(os.path.join(self.root, "scope", "approval.json"))
-        self.assertEqual({k: a[k] for k in ("approved_at", "inventory_run", "approved_by")},
-                         {"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1", "approved_by": "Ada"})
-        self.assertEqual(a["inventory"]["hosts"], {"www.example.test": {"ips": ["8.8.8.8"], "class": "owned"}})
-
-    def test_approval_naming_another_domains_inventory_is_refused(self):
-        self.inventory_run("inv-other", domains=("unrelated.test",))
-        j = good_job(); j["scope"]["approval"] = {"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-other", "approved_by": "Ada"}
+    def test_a_queued_job_carrying_an_approval_is_rejected_before_any_scope_is_written(self):
+        j = good_job(); j["scope"]["approval"] = None
         self.put("full-1.json", j)
         with mock.patch.object(R.Runner, "job_full") as jf:
             self.r.step()
             jf.assert_not_called()
         st = self.status("full-1")
-        self.assertEqual(st["state"], "rejected")
-        self.assertIn("covers none of this scope's domains", st["reason"])
-        self.assertNotIn("unrelated", st["reason"])
-        self.assertFalse(os.path.islink(os.path.join(self.root, "scope")))    # the scope was not switched
+        self.assertEqual((st["state"], st["reason"]), ("rejected", "scope: unknown field 'approval'"))
+        self.assertFalse(os.path.lexists(os.path.join(self.root, "scope")))      # the scope was not switched
+        self.assertFalse(os.path.exists(os.path.join(self.root, "runs", "full-1")))
 
-    def test_approval_only_written_for_active_jobs(self):
-        self.inventory_run("inv-1")
-        for jt in ("inventory", "scope-sync"):
-            j = good_job(jid=f"{jt}-1", jtype=jt)
-            j["scope"]["approval"] = {"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-gone", "approved_by": "Ada"}
-            self.r.write_scope(R.validate_job(j, f"{jt}-1"))      # never refused for a stale approval: nothing active runs
-            self.assertFalse(os.path.exists(os.path.join(self.root, "scope", "approval.json")))
-
-    def test_lab_approval_bound_to_lab_targets(self):
-        r = R.Runner(self.root, self.jobs, self.pub, lab_env=LAB, keep_snapshots=2, app=self.tmp, log=self.logs.append, trace=self.traces.append)
-        self.inventory_run("inv-notice", domains=(), hosts={}, lab_targets=("notice.demo.test",))
-        lab = {"targets": ["notice.demo.test", "target.demo.test"], "cidr": "10.89.47.0/24"}
-        j = good_job(jid="full-1", lab=lab)
-        j["scope"]["approval"] = {"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-notice", "approved_by": "Ada"}
-        with self.assertRaises(R.Invalid):
-            r.write_scope(R.validate_job(j, "full-1", LAB))
-        self.inventory_run("inv-both", domains=(), hosts={}, lab_targets=("notice.demo.test", "target.demo.test"))
-        j["scope"]["approval"]["inventory_run"] = "inv-both"
-        r.write_scope(R.validate_job(j, "full-1", LAB))
-        self.assertTrue(os.path.exists(os.path.join(self.root, "scope", "approval.json")))
+    def test_no_approval_file_is_written_for_any_job_type(self):
+        for t in ("inventory", "full", "recheck", "cve-check", "scope-sync"):
+            self.r.write_scope(R.validate_job(good_job(jid=f"{t}-1", jtype=t), f"{t}-1"))
+            self.assertFalse(os.path.exists(os.path.join(self.root, "scope", "approval.json")), t)
+            self.assertEqual(rd(os.path.join(self.root, "scope", "approved_hosts.txt")), "www.example.test\n")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "state", "approved_inventory.json")))
 
 
 class Queue(Base):
@@ -611,125 +573,97 @@ class Hostile(Base):
 
 
 class HeldBackPublished(Base):
-    def test_published_file_carries_names_and_fixed_codes_only(self):
-        self.put("full-1.json", good_job())
+    """published/held_back.json (momus-held-back-v2) from the run's held_back.json: the hosts waiting for approval with
+    the fixed reason and their validated addresses; the status gets four counts, never names."""
+
+    def run_full(self, run_file=None, apexes=None, jtype="full", jid="full-1", job=None):
+        self.put(f"{jid}.json", job or good_job(jid=jid, jtype=jtype))
         calls, fake = self.fake_steps({})
 
-        def recon_writes_held(self_, key, job, phase, argv, logname, extra_env=None, cwd=None):
+        def recon(self_, key, job, phase, argv, logname, extra_env=None, cwd=None):
             if phase == "recon":
                 run = os.path.join(self.root, "runs", job["id"])
                 os.makedirs(run, exist_ok=True)
-                R.write_json(os.path.join(run, S.HELD_BACK_FILE), {"inventory_run": "inv-1", "hosts": {
-                    "new.example.test": S.HELD_NEW, "Bad Name;rm": S.HELD_NEW, "odd.example.test": "<script>x</script>"}})
+                if run_file is not None:
+                    R.write_json(os.path.join(run, S.HELD_BACK_FILE), run_file)
+                if apexes is not None:
+                    wr(os.path.join(run, "apexes.txt"), apexes)
             return fake(self_, key, job, phase, argv, logname, extra_env, cwd)
-        with mock.patch.object(R.Runner, "run_step", recon_writes_held):
+        with mock.patch.object(R.Runner, "run_step", recon):
             self.r.step()
-        hb = rj(os.path.join(self.pub, "held_back.json"))
-        self.assertEqual(hb["schema"], "momus-held-back-v1")
-        self.assertEqual((hb["run_id"], hb["inventory_run"]), ("full-1", "inv-1"))
-        self.assertEqual(hb["hosts"], [{"host": "new.example.test", "reason": S.HELD_NEW, "approved_ips": [], "current_ips": []}])   # bad name, unknown code dropped
-        self.assertEqual(hb["domains"], [])
+        return self.status(jid)
+
+    def published(self):
+        return rj(os.path.join(self.pub, "held_back.json"))
+
+    def test_published_file_carries_validated_names_addresses_and_the_fixed_code_only(self):
+        st = self.run_full({
+            "hosts": {"new.example.test": "not-approved", "Bad Name;rm": "not-approved", "odd.example.test": "<script>x</script>",
+                      "old.example.test": "new-since-approved-inventory", "num.example.test": 7, "v6.example.test": "not-approved"},
+            "addresses": {"new.example.test": ["8.8.4.4", "not-an-ip", 5, "<b>", "8.8.4.4"], "v6.example.test": "2001:db8::1",
+                          "odd.example.test": ["1.1.1.1"]},
+            "scanned": 4,
+            "domains": {"scanned": ["example.test", "Bad Name;x"], "pending": ["other.test"]}})
+        hb = self.published()
+        self.assertEqual(set(hb), {"schema", "updated_at", "run_id", "hosts"})
+        self.assertEqual((hb["schema"], hb["run_id"]), ("momus-held-back-v2", "full-1"))
+        self.assertTrue(R.ISO_RE.fullmatch(hb["updated_at"]))
+        self.assertEqual(hb["hosts"], [{"host": "new.example.test", "reason": "not-approved", "ips": ["8.8.4.4"]},
+                                       {"host": "v6.example.test", "reason": "not-approved", "ips": []}])
         self.assertNotIn("script", json.dumps(hb))
-        st = self.status("full-1")
-        self.assertEqual(st["state"], "done")
-        self.assertEqual(st["counts"]["held_back"], 1)              # survives the snapshot counts written later
-        self.assertEqual(st["counts"]["findings_open"], 1)
-
-    def three_domain_job(self, jid="full-1"):
-        j = good_job(jid=jid)
-        j["scope"]["domains"] = ["example.test", "other.test", "added.test"]
-        j["scope"]["ownership"] = [dict(j["scope"]["ownership"][0], apex=d) for d in j["scope"]["domains"]]
-        j["scope"]["approval"] = {"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1", "approved_by": "Ada"}
-        return j
-
-    def test_added_domain_does_not_block_the_job_and_is_published_as_held_back(self):
-        Scope.inventory_run(self, "inv-1", domains=("example.test", "other.test"))
-        self.put("full-1.json", self.three_domain_job())
-        calls, fake = self.fake_steps({})
-
-        def recon(self_, key, job, phase, argv, logname, extra_env=None, cwd=None):
-            if phase == "recon":
-                run = os.path.join(self.root, "runs", job["id"])
-                os.makedirs(run, exist_ok=True)
-                R.write_json(os.path.join(run, S.HELD_BACK_FILE), {
-                    "inventory_run": "inv-1",
-                    "hosts": {"shop.added.test": S.HELD_DOMAIN, "www.example.test": S.HELD_ADDRESS},
-                    "addresses": {"shop.added.test": {"approved": [], "now": ["8.8.4.4", "not-an-ip", "<b>"]},
-                                  "www.example.test": {"approved": ["8.8.8.8"], "now": ["2001:db8::1", 5]}},
-                    "domains": {"scanned": ["example.test"], "held_back": ["added.test", "Bad Name;x"], "pending": ["other.test"]}})
-            return fake(self_, key, job, phase, argv, logname, extra_env, cwd)
-        with mock.patch.object(R.Runner, "run_step", recon):
-            self.r.step()
-        st = self.status("full-1")
-        self.assertEqual(st["state"], "done")
-        self.assertEqual({k: st["counts"][k] for k in ("held_back", "domains_scanned", "domains_held_back", "domains_pending")},
-                         {"held_back": 2, "domains_scanned": 1, "domains_held_back": 1, "domains_pending": 1})
-        self.assertNotIn("added", json.dumps(st))                            # the status carries numbers only
-        hb = rj(os.path.join(self.pub, "held_back.json"))
-        self.assertEqual(hb["domains"], [{"domain": "added.test", "reason": S.HELD_DOMAIN}])
-        self.assertEqual(hb["hosts"], [
-            {"host": "shop.added.test", "reason": S.HELD_DOMAIN, "approved_ips": [], "current_ips": ["8.8.4.4"]},
-            {"host": "www.example.test", "reason": S.HELD_ADDRESS, "approved_ips": ["8.8.8.8"], "current_ips": ["2001:db8::1"]}])
         self.assertNotIn("<b>", json.dumps(hb))
+        self.assertEqual(st["state"], "done")
+        self.assertEqual({k: st["counts"][k] for k in R.HELD_COUNT_KEYS},
+                         {"hosts_scanned": 4, "hosts_waiting": 2, "domains_scanned": 1, "domains_pending": 1})
+        self.assertEqual(st["counts"]["findings_open"], 1)               # the counts survive the snapshot counts
+        for gone in ("held_back", "domains_held_back"):
+            self.assertNotIn(gone, st["counts"])
+        self.assertNotIn("example.test", json.dumps(st["counts"]))       # numbers only
 
-    def test_inventory_covering_none_of_the_scope_is_rejected(self):
-        Scope.inventory_run(self, "inv-1", domains=("unrelated.test",))
-        self.put("full-1.json", self.three_domain_job())
-        with mock.patch.object(R.Runner, "job_full") as jf:
-            self.r.step()
-            jf.assert_not_called()
-        st = self.status("full-1")
-        self.assertEqual((st["state"], st["reason"]), ("rejected", "scope.approval.inventory_run: that inventory covers none of "
-                                                                    "this scope's domains; approve an inventory of this scope"))
+    def test_hosts_and_addresses_are_capped(self):
+        hosts = {f"h{i:02d}.example.test": "not-approved" for i in range(10)}
+        addrs = {h: [f"8.8.4.{n}" for n in range(1, 10)] for h in hosts}
+        with mock.patch.object(R, "MAX_HELD_HOSTS", 3), mock.patch.object(R, "MAX_HELD_IPS", 2):
+            self.run_full({"hosts": hosts, "addresses": addrs, "scanned": 0, "domains": {"scanned": [], "pending": []}})
+        hb = self.published()
+        self.assertEqual([x["host"] for x in hb["hosts"]], ["h00.example.test", "h01.example.test", "h02.example.test"])
+        self.assertTrue(all(x["ips"] == ["8.8.4.1", "8.8.4.2"] for x in hb["hosts"]), hb["hosts"])
 
-    def test_run_without_active_phases_counts_only_pending_domains(self):
-        self.put("full-1.json", good_job())          # no approval: inventory-only
+    def test_a_scanned_count_that_is_not_a_count_is_zero(self):
+        for n, bad in enumerate((True, -1, "3", 2.5, None)):
+            st = self.run_full({"hosts": {}, "scanned": bad, "domains": {"scanned": [], "pending": []}}, jid=f"full-{n + 1}")
+            self.assertEqual(st["counts"]["hosts_scanned"], 0, bad)
+
+    def test_a_run_stopped_before_the_hold_back_publishes_an_empty_list_and_its_pending_domains(self):
+        j = good_job(); j["scope"]["domains"] = ["example.test", "other.test"]
+        st = self.run_full(None, apexes="example.test\n", job=j)     # other.test did not pass the DNS proof this run
+        hb = self.published()
+        self.assertEqual((hb["schema"], hb["run_id"], hb["hosts"]), ("momus-held-back-v2", "full-1", []))
+        self.assertEqual({k: st["counts"][k] for k in R.HELD_COUNT_KEYS},
+                         {"hosts_scanned": 0, "hosts_waiting": 0, "domains_scanned": 0, "domains_pending": 1})
+
+    def test_a_recheck_publishes_and_an_inventory_job_does_not(self):
+        self.run_full({"hosts": {"w.example.test": "not-approved"}, "scanned": 1, "domains": {"scanned": [], "pending": []}},
+                      jtype="inventory", jid="inv-1")
+        self.assertFalse(os.path.exists(os.path.join(self.pub, "held_back.json")))
+        recheck = {"recheck-targets": lambda job: wr(os.path.join(self.root, "scope", "recheck_base.txt"), "full-0\n")}
+        self.put("rc-1.json", good_job(jid="rc-1", jtype="recheck"))
         calls, fake = self.fake_steps({})
 
-        def recon(self_, key, job, phase, argv, logname, extra_env=None, cwd=None):
+        def run_step(self_, key, job, phase, argv, logname, extra_env=None, cwd=None):
+            if phase in recheck:
+                recheck[phase](job)
             if phase == "recon":
-                run = os.path.join(self.root, "runs", job["id"])
-                os.makedirs(run, exist_ok=True)
-                wr(os.path.join(run, "apexes.txt"), "")       # example.test did not pass the DNS proof this run
+                os.makedirs(os.path.join(self.root, "runs", job["id"]), exist_ok=True)
+                R.write_json(os.path.join(self.root, "runs", job["id"], S.HELD_BACK_FILE),
+                             {"hosts": {"w.example.test": "not-approved"}, "addresses": {}, "scanned": 2,
+                              "domains": {"scanned": ["example.test"], "pending": []}})
             return fake(self_, key, job, phase, argv, logname, extra_env, cwd)
-        with mock.patch.object(R.Runner, "run_step", recon):
+        with mock.patch.object(R.Runner, "run_step", run_step):
             self.r.step()
-        st = self.status("full-1")
-        self.assertEqual({k: st["counts"][k] for k in ("domains_scanned", "domains_held_back", "domains_pending")},
-                         {"domains_scanned": 0, "domains_held_back": 0, "domains_pending": 1})
-        self.assertEqual(rj(os.path.join(self.pub, "held_back.json"))["domains"], [])
-
-    def test_inventory_only_run_publishes_an_empty_list(self):
-        self.put("full-1.json", good_job())
-        calls, fake = self.fake_steps({})
-        with mock.patch.object(R.Runner, "run_step", fake):
-            self.r.step()
-        hb = rj(os.path.join(self.pub, "held_back.json"))
-        self.assertEqual((hb["hosts"], hb["inventory_run"]), ([], None))
-
-    def test_approval_survives_retention_of_the_inventory_run(self):
-        run = os.path.join(self.root, "runs", "inv-1")
-        os.makedirs(run)
-        R.write_json(os.path.join(run, "manifest.json"), {"rc": 0, "inventory": {"domains": ["example.test"], "lab_targets": [],
-                                                                                  "hosts": {"www.example.test": {"ips": ["8.8.8.8"], "class": "owned"}}}})
-        appr = {"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1", "approved_by": "Ada"}
-        j = good_job(); j["scope"]["approval"] = appr
-        self.r.write_scope(R.validate_job(j, "full-1"))
-        self.r.write_scope(R.validate_job(good_job(jid="inv-2", jtype="inventory"), "inv-2"))   # a job without approval between
-        shutil.rmtree(run)                                       # retention removes the inventory's raw run folder
-        j2 = good_job(jid="full-2"); j2["scope"]["approval"] = appr
-        self.r.write_scope(R.validate_job(j2, "full-2"))         # still accepted, from the kept copy
-        a = rj(os.path.join(self.root, "scope", "approval.json"))
-        self.assertEqual(a["inventory"]["hosts"], {"www.example.test": {"ips": ["8.8.8.8"], "class": "owned"}})
-        self.assertEqual(os.stat(os.path.join(self.root, "state", "approved_inventory.json")).st_mode & 0o777, 0o600)
-        j3 = good_job(jid="full-3"); j3["scope"]["domains"] = ["new.test"]          # the kept copy is still re-bound
-        j3["scope"]["ownership"] = []
-        j3["scope"]["approval"] = appr
-        with self.assertRaises(R.Invalid):
-            self.r.write_scope(R.validate_job(j3, "full-3"))
-        j4 = good_job(jid="full-4"); j4["scope"]["approval"] = dict(appr, inventory_run="inv-9")   # another id: not reused
-        with self.assertRaises(R.Invalid):
-            self.r.write_scope(R.validate_job(j4, "full-4"))
+        self.assertEqual(self.status("rc-1")["state"], "done")
+        self.assertEqual(self.published()["hosts"], [{"host": "w.example.test", "reason": "not-approved", "ips": []}])
+        self.assertEqual(self.status("rc-1")["counts"]["hosts_scanned"], 2)
 
 
 class JobFiles(Base):
@@ -1005,14 +939,20 @@ class Jobctl(Base):
         job = R.validate_job(rj(os.path.join(self.jobs, "chk-9.json")), "chk-9")
         self.assertEqual(job["options"], {"cves": ["CVE-2099-0001"], "hosts": ["www.example.test"]})
 
-    def test_approve_needs_finished_inventory(self):
+    def test_no_approve_command_and_jobs_carry_no_approval(self):
         self.jc("attest", "example.test", "--by", "Ada")
-        self.assertEqual(self.jc("approve", "inv-1", "--by", "Ada")[0], 2)
-        R.write_json(os.path.join(self.pub, "status", "inv-1.json"), {"job_id": "inv-1", "type": "inventory", "state": "done", "run_id": "inv-1"})
-        self.assertEqual(self.jc("approve", "inv-1", "--by", "Ada")[0], 0)
-        self.jc("submit", "full", "--id", "full-2")
-        doc = rj(os.path.join(self.jobs, "full-2.json"))
-        self.assertEqual(doc["scope"]["approval"]["inventory_run"], "inv-1")
+        with self.assertRaises(SystemExit):
+            self.jc("approve", "inv-1", "--by", "Ada")
+        # a state file from before keeps an approval record: it is dropped, and no job carries one
+        st = rj(os.path.join(self.tmp, "state", "brain.json"))
+        st["approval"] = {"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1", "approved_by": "Ada"}
+        wr(os.path.join(self.tmp, "state", "brain.json"), json.dumps(st))
+        for t in ("full", "recheck", "cve-check"):
+            extra = ("--cve", "CVE-2099-0001", "--check-host", "www.example.test") if t == "cve-check" else ()
+            self.assertEqual(self.jc("submit", t, "--id", f"{t}-2", "--approved-host", "www.example.test", *extra)[0], 0)
+            doc = rj(os.path.join(self.jobs, f"{t}-2.json"))
+            self.assertNotIn("approval", doc["scope"])
+            self.assertEqual(R.validate_job(doc, f"{t}-2")["scope"]["approved_hosts"], ["www.example.test"])
 
     def test_wait(self):
         R.write_json(os.path.join(self.pub, "status", "a-1.json"), {"job_id": "a-1", "state": "done"})
@@ -1155,8 +1095,7 @@ class NoTrailingNewline(Base):
                               (lambda j: j.update(created_at="2030-01-01T00:00:00Z\n"), "created_at"),
                               (lambda j: j["scope"]["ownership"][0].update(attested_by="Ada Owner\n"), "attested_by"),
                               (lambda j: j["scope"]["domains"].append("a\n.test"), "scope.domains[1]"),
-                              (lambda j: j["scope"].update(approval={"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1\n",
-                                                                     "approved_by": "Ada"}), "inventory_run")):
+                              (lambda j: j["scope"]["approved_hosts"].append("b\n.example.test"), "scope.approved_hosts[1]")):
             j = good_job()
             mutate(j)
             with self.assertRaises(R.Invalid, msg=where) as cm:
@@ -1600,8 +1539,7 @@ class CheckValidation(unittest.TestCase):
         j = R.validate_job(good_job(jid="chk-1", jtype="cve-check", options=dict(CHECK), lab=lab), "chk-1", LAB)
         self.assertEqual(j["lab"]["targets"], ["target.demo.test"])
 
-    def test_a_cve_check_job_runs_under_its_lanes_and_binds_its_approval(self):
-        self.assertIn("cve-check", R.ACTIVE_TYPES)
+    def test_a_cve_check_job_runs_under_its_lanes(self):
         lanes = [x["key"] for x in R.new_progress("cve-check", False)["phases"]]
         self.assertEqual(lanes, ["scope", "recon:0-preflight", "recon:8-nuclei", "recon:9-manifest", "ingest", "snapshot",
                                  "report", "publish-report"])
@@ -1626,20 +1564,15 @@ class CheckJob(Base):
                 os.makedirs(os.path.join(self.root, "reports"), exist_ok=True)
                 wr(os.path.join(self.root, "reports", f"{job['id']}.html"), "<html></html>")
             return 0
-        appr = {"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1", "approved_by": "Ada"}
         job = good_job(jid="chk-1", jtype="cve-check", options=dict(CHECK))
-        job["scope"]["approval"] = appr
-        inv = os.path.join(self.root, "runs", "inv-1")
-        os.makedirs(inv, exist_ok=True)
-        wr(os.path.join(inv, "manifest.json"), json.dumps({"rc": 0, "inventory_only": True, "inventory": {
-            "domains": ["example.test"], "lab_targets": [], "hosts": {"www.example.test": {"ips": ["198.51.100.7"], "class": "owned"}}}}))
-        wr(os.path.join(inv, ".done"), "")
         self.put("chk-1.json", job)
         with mock.patch.object(R.Runner, "run_step", run_step):
             self.r.step()
         return self.status("chk-1"), calls
 
     def test_every_refusal_is_a_rejection_with_its_fixed_reason_and_nothing_after_recon(self):
+        self.assertEqual(set(R.CHECK_REFUSALS), {"dns-proof", "host-scope", "host-gate", "host-class", "held-back", "cve-not-in-index"})
+        self.assertIn("not approved", R.CHECK_REFUSALS["held-back"])
         for code, reason in R.CHECK_REFUSALS.items():
             shutil.rmtree(os.path.join(self.root, "state", "finished"), ignore_errors=True)
             for d in ("status",):
@@ -1827,8 +1760,7 @@ class CancelJobs(Base):
             if phase == "recon":          # the step ended cleanly, then the marker arrived
                 rdir = os.path.join(self.root, "runs", job["id"])
                 os.makedirs(rdir, exist_ok=True)
-                R.write_json(os.path.join(rdir, "manifest.json"), {"rc": 0, "inventory": {"domains": ["example.test"],
-                                                                                          "lab_targets": [], "hosts": {}}})
+                R.write_json(os.path.join(rdir, "manifest.json"), {"rc": 0})
                 self.cancel(job["id"])
             return rc
         with mock.patch.object(R.Runner, "run_step", fake):
@@ -1836,12 +1768,7 @@ class CancelJobs(Base):
         self.assertEqual(self.status("inv-1")["state"], "cancelled")
         self.assertEqual([c[0] for c in calls], ["recon"])
         self.assertEqual(rd(os.path.join(self.pub, "snapshots", "latest.json")), latest)
-        # the run's manifest says rc 0, but a cancelled run is never an inventory an approval may name
-        with self.assertRaises(S.ScopeError) as e:
-            R.A.inventory_record(self.root, "inv-1")
-        self.assertIn("was cancelled", str(e.exception))
-        os.unlink(os.path.join(self.root, "runs", "inv-1", R.RUN_CANCELLED_FILE))    # control: the same folder without it
-        self.assertEqual(R.A.inventory_record(self.root, "inv-1")["domains"], ["example.test"])
+        self.assertTrue(os.path.exists(os.path.join(self.root, "runs", "inv-1", R.RUN_CANCELLED_FILE)))
 
     def test_cancel_after_ingest_began_is_ignored(self):
         self.put("full-1.json", good_job())
@@ -1880,8 +1807,7 @@ class CancelJobs(Base):
         self.assertEqual(set(first) | {"retention"}, set(R.JOB_TYPES))
         for n, (jtype, phase) in enumerate(sorted(first.items())):
             jid = f"job-{n}"
-            over = {"scope": dict(good_job()["scope"], approval=None)}
-            self.put(f"{jid}.json", good_job(jid=jid, jtype=jtype, **over))
+            self.put(f"{jid}.json", good_job(jid=jid, jtype=jtype))
             calls, fake = self.steps({phase: lambda job: self.cancel(job["id"])})
             with mock.patch.object(R.Runner, "run_step", fake):
                 self.r.step()

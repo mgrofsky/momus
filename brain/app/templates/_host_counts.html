@@ -1,0 +1,2 @@
+{#- A done full or recheck job's host counts (services.host_counts): numbers and fixed words, the waiting part linked to the Scope page when not zero. -#}
+{{ j.hosts.scanned_text }}, {% if j.hosts.waiting %}<a href="/scope#waiting">{{ j.hosts.waiting_text }}</a>{% else %}{{ j.hosts.waiting_text }}{% endif %}

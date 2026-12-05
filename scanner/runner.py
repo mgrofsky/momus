@@ -28,9 +28,9 @@ recheck, version-watch, update-templates, retention, cve-check. The job carries 
 into $SCAN_ROOT/scope atomically (a new folder, then one rename of the "scope" link). Verification state stays with
 the scanner and a job can never set it. DNS proof tokens are derived by the scanner from its install secret
 ($SCAN_ROOT/state/install_secret, created on first start, 0600, never published; see scope.py); a job that carries
-a token is rejected. An approval in a full or recheck job is accepted only when the inventory run it names covers at
-least one domain of the job's scope (lab jobs: every lab target); the approval then keeps that inventory's hosts. A
-scope domain that inventory did not cover gets no active phase (held back as domain-not-in-approved-inventory).
+a token is rejected. Active phases (port scan, TLS scan, templates) of a full, recheck or cve-check job reach only the
+hosts an admin authorized: an address in the scope's owned ranges, or the name in its approved hosts (recon.sh's
+hold-back holds every other live host back as not-approved).
 
 Job files are untrusted. Writers put a job in place by writing a dot-prefixed temporary name in the jobs folder and
 renaming it to <job id>.json; dot-files are never read. Each file is opened without following links and without
@@ -44,8 +44,7 @@ whole session (the step and every tool it started) is stopped, SIGTERM then SIGK
 job ends "cancelled" with the fixed reason CANCELLED. Only the marker's name is looked at, never its content. A cancel
 takes effect until the job starts storing or publishing its results (ingest of a run, the version-watch step, the
 retention step, the switch to a downloaded template set); after that it is ignored and the job finishes. A cancelled
-run is not ingested: no snapshot, no report, nothing in scan.sqlite; its run folder holds cancelled.json, and an
-approval naming it is refused (approve.py).
+run is not ingested: no snapshot, no report, nothing in scan.sqlite; its run folder holds cancelled.json.
 Lab fields are accepted only when the container was started with SCAN_LAB=1, and their CIDR must equal
 SCAN_LAB_CIDR (the one range the firewall allows).
 
@@ -83,7 +82,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PIPE = os.path.join(HERE, "pipeline")
 sys.path.insert(0, PIPE)
 import scope as S     # noqa: E402  name rules, ownership file, DNS proof record
-import approve as A   # noqa: E402  inventory approval
 import version_watch as VW   # noqa: E402  the watch rules (validate_watches) and the state folder's file names
 import feeds as FD    # noqa: E402  the EPSS and KEV feeds: checked cached copies and the derived published files
 import template_index as TI   # noqa: E402  the template set's index and the derived published/templates/index.json
@@ -97,7 +95,6 @@ RUN_TYPES = SCAN_TYPES + ("cve-check",)   # job types that make a run (run id = 
 LAB_TYPES = ("inventory", "full", "version-watch", "cve-check")
 LAB_FEEDS = "/opt/lab-feeds"   # lab mode: the fixture EPSS and KEV pair, mounted read-only by compose.lab.yaml
 LAB_TEMPLATES = "/opt/lab-templates"   # lab mode: the lab's detection template, mounted read-only by compose.lab.yaml
-ACTIVE_TYPES = ("full", "recheck", "cve-check")      # job types whose approval is bound and written (active phases)
 FINAL = ("done", "failed", "rejected", "interrupted", "cancelled")
 STATES = ("queued", "running") + FINAL
 CHECK_PROFILES, RATE_PROFILES, EVIDENCE_LEVELS = ("safe", "active"), ("low", "normal", "fast"), ("minimal", "excerpt")
@@ -111,15 +108,14 @@ MAX_JOB_BYTES = 1 << 20
 LIMITS = {"domains": 200, "exclude": 1000, "owned_ranges": 256, "approved_hosts": 5000, "ownership": 200,
           "strict_sla_hosts": 5000, "lab_targets": 64}
 TOP_KEYS = {"schema", "id", "type", "created_at", "scope", "lab", "options"}
-SCOPE_KEYS = {"domains", "exclude", "owned_ranges", "approved_hosts", "ownership", "approval", "check_profile",
+SCOPE_KEYS = {"domains", "exclude", "owned_ranges", "approved_hosts", "ownership", "check_profile",
               "rate_profile", "evidence", "strict_sla_hosts", "asset_importance"}
 OWNERSHIP_KEYS = {"apex", "statement", "attested_by", "attested_at"}
-APPROVAL_KEYS = {"approved_at", "inventory_run", "approved_by"}
 ABANDONED_SUFFIX = ".abandoned"         # <job id>.abandoned in the jobs folder: the brain abandoned that id; never run it
 CANCEL_SUFFIX = ".cancel"               # <job id>.cancel in the jobs folder: an admin cancelled that id; stop or never start it
 CANCEL_GRACE_SECONDS = 10               # after SIGTERM to a cancelled step's session, SIGKILL follows this much later
 CANCELLED = "cancelled by an admin; the job stopped and stored nothing from this run"
-RUN_CANCELLED_FILE = "cancelled.json"   # in a cancelled run's folder: approve.py refuses an approval naming that run
+RUN_CANCELLED_FILE = "cancelled.json"   # in a cancelled run's folder
 JOB_MAX_AGE_HOURS = 72                  # default for SCAN_JOB_MAX_AGE_HOURS (1 to 8760)
 TOO_OLD = ("job: created longer ago than the scanner's job age limit (SCAN_JOB_MAX_AGE_HOURS); it was not run. "
            "Queue it again if it is still wanted.")
@@ -129,8 +125,9 @@ TOO_NEW = ("job: dated in the future (more than five minutes ahead of the scanne
            "brain's and the scanner's clocks, then queue it again.")
 MAX_FUTURE = dt.timedelta(minutes=5)
 HEARTBEAT_BUSY_SECONDS = 30            # scanner.json refresh while a job step runs (and at every phase change)
-MAX_HELD_IPS = 64                       # addresses per host and per side in published/held_back.json
-HELD_COUNT_KEYS = ("held_back", "domains_scanned", "domains_held_back", "domains_pending")   # status counts kept past ingest
+MAX_HELD_IPS = 64                       # addresses per host in published/held_back.json
+MAX_HELD_HOSTS = 5000                   # hosts in published/held_back.json
+HELD_COUNT_KEYS = ("hosts_scanned", "hosts_waiting", "domains_scanned", "domains_pending")   # status counts kept past ingest
 LAB_KEYS = {"targets", "cidr"}
 
 # ---- live progress (the "progress" object of a status file). Everything in it comes from these fixed tuples, from
@@ -142,7 +139,7 @@ RECON_LANES = tuple(f"recon:{n}-{name}" for n, name in RECON_PHASES)
 # a phase start exactly as recon.sh's log() writes it: a whole line, its timestamp, the marker. recon.log also holds tool
 # output, so a line of that form could still be imitated; it can then set only the phase string, to one of ten values.
 RECON_LOG_START = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z === phase (\d) ([a-z]+) start$", re.M)
-ACTIVE_LANES = RECON_LANES[6:9]            # port scan, TLS, nuclei: only under an approval
+ACTIVE_LANES = RECON_LANES[6:9]            # port scan, TLS, nuclei: skipped by an inventory job
 SCAN_TAIL = ("ingest", "snapshot", "report", "publish-report")
 JOB_LANES = {
     "scope-sync": ("scope", "dns-proof"),
@@ -157,7 +154,7 @@ JOB_LANES = {
 PROGRESS_PHASE_KEYS = ("scope", "dns-proof", "recheck-targets") + RECON_LANES + SCAN_TAIL + ("version-watch", "retention",
                                                                                              "update-templates")
 LANE_STATES = ("waiting", "running", "done", "skipped", "failed")
-SKIP_REASONS = ("inventory", "no-approval", "lab", "not-run", "cancelled")
+SKIP_REASONS = ("inventory", "lab", "not-run", "cancelled")
 PROGRESS_TOOLS = ("dig", "seed", "subfinder", "assetfinder", "crtsh", "dnsrecon", "dnsx", "httpx", "classify", "whatweb",
                   "wafw00f", "enrich", "hold-back", "nmap", "sslscan", "nuclei", "nuclei-stack", "curl")
 LANE_TOOLS = {"dns-proof": "dig", "version-watch": "curl", "update-templates": "nuclei"}   # runner lanes: one tool each
@@ -187,8 +184,6 @@ CHECK_JOB_FILE, CHECK_RESULT_FILE = "cve_job.json", "cve_check_result.json"
 CHECK_REFUSALS = {
     "dns-proof": "cve-check: the domain of a host did not pass the DNS proof in this job; the job was refused whole and "
                  "nothing was sent to any host.",
-    "no-approval": "cve-check: no valid inventory approval for this scope; the job was refused whole and nothing was sent "
-                   "to any host. Approve an inventory first.",
     "host-scope": "cve-check: a host is outside the approved scope (name gate); the job was refused whole and nothing was "
                   "sent to any host.",
     "host-gate": "cve-check: a host failed the CNAME or address gate; the job was refused whole and nothing was sent to "
@@ -196,8 +191,8 @@ CHECK_REFUSALS = {
     "host-class": "cve-check: a host is not in the newest snapshot, or its class there gets no CVE templates in a full "
                   "run (only owned, cdn_fronted and unverified hosts do); the job was refused whole and nothing was sent "
                   "to any host.",
-    "held-back": "cve-check: a host is held back from active checks (not in the approved inventory, or its address "
-                 "changed); the job was refused whole and nothing was sent to any host.",
+    "held-back": "cve-check: a host is held back from active checks (not approved: no owned range covers it and it is not "
+                 "in the approved hosts); the job was refused whole and nothing was sent to any host.",
     "cve-not-in-index": "cve-check: a CVE id has no check in the current template set's index; the job was refused whole "
                         "and nothing was sent to any host.",
 }
@@ -455,16 +450,6 @@ def validate_job(doc, file_id, lab_env=None):
     except IM.ImportanceError as e:
         raise Invalid(str(e))
     o["asset_importance"] = [{"host": h, "importance": imp[h]} for h in sorted(imp)]
-    appr = sc.get("approval")
-    if appr is not None:
-        _only(appr, APPROVAL_KEYS, "scope.approval")
-        if set(appr) != APPROVAL_KEYS:
-            raise Invalid("scope.approval: needs approved_at, inventory_run and approved_by")
-        if not isinstance(appr["inventory_run"], str) or not ID_RE.fullmatch(appr["inventory_run"]):
-            raise Invalid("scope.approval.inventory_run: not a valid run id")
-        appr = {"approved_at": _iso(appr["approved_at"], "scope.approval.approved_at"), "inventory_run": appr["inventory_run"],
-                "approved_by": _person(appr["approved_by"], "scope.approval.approved_by")}
-    o["approval"] = appr
     for key, allowed, default in (("check_profile", CHECK_PROFILES, "safe"), ("rate_profile", RATE_PROFILES, "low"),
                                   ("evidence", EVIDENCE_LEVELS, "minimal")):
         v = sc.get(key, default)
@@ -671,8 +656,7 @@ def read_recon_progress(path):
 
 def progress_recon(p, doc, jtype):
     """Apply recon's progress file to the recon lanes of p: a phase with a start runs, a phase with an end and an exit
-    code is done (0) or failed; the tool shows on the current phase only; counts are copied by allowlisted key, clamped.
-    A full or recheck job that recon ran as an inventory (no valid approval) gets its active lanes skipped."""
+    code is done (0) or failed; the tool shows on the current phase only; counts are copied by allowlisted key, clamped."""
     if not isinstance(doc, dict):
         return
     lanes = {x["key"]: x for x in _lanes(p)}
@@ -682,7 +666,6 @@ def progress_recon(p, doc, jtype):
     raw = doc.get("counts") if isinstance(doc.get("counts"), dict) else {}
     counts = {k: _count(raw.get(k)) for k in PROGRESS_COUNT_KEYS if _count(raw.get(k)) is not None}
     p["counts"] = counts
-    no_approval = jtype in ACTIVE_TYPES and doc.get("inventory_only") == 1 and doc.get("approved") == 0
     for (n, _), key in zip(RECON_PHASES, RECON_LANES):
         lane = lanes.get(key)
         if lane is None or lane["state"] == "skipped":
@@ -690,8 +673,6 @@ def progress_recon(p, doc, jtype):
         rec = phases.get(str(n))
         start = _epoch_iso(rec[0]) if isinstance(rec, list) and rec else None
         if start is None:
-            if no_approval and key in ACTIVE_LANES and lane["state"] == "waiting":
-                lane.update(state="skipped", skip="no-approval")
             continue
         end = _epoch_iso(rec[1]) if len(rec) >= 3 else None
         rc = _count(rec[2], 255) if len(rec) >= 3 else None
@@ -1001,29 +982,6 @@ class Runner:
                 old = S.load_ownership(cur)
             except S.ScopeError:
                 old = {}
-        # approval first: for a full or recheck job it must be bound to an inventory that covers this scope; that is
-        # decided before anything is written, so a refused approval leaves the scope as it was
-        approval = None
-        if sc["approval"] and job["type"] in ACTIVE_TYPES:
-            a = sc["approval"]
-            try:
-                inv = A.inventory_record(self.root, a["inventory_run"])
-            except S.ScopeError:
-                # retention may have removed the run folder since it was approved: the approval in force keeps a
-                # copy of that inventory, which is used (and re-bound below) when it names the same run
-                inv = self.kept_inventory(a["inventory_run"])
-                if inv is None:
-                    raise Invalid("scope.approval.inventory_run: no finished inventory run with that id on this scanner")
-            lab_targets = (job.get("lab") or {}).get("targets")
-            try:
-                A.bind_inventory(inv, sc["domains"], lab_targets)
-            except S.ScopeError:
-                if lab_targets:
-                    raise Invalid("scope.approval.inventory_run: that inventory does not cover every lab target of this job; "
-                                  "approve an inventory of these lab targets")
-                raise Invalid("scope.approval.inventory_run: that inventory covers none of this scope's domains; "
-                              "approve an inventory of this scope")
-            approval = A.approval_doc(a["inventory_run"], a["approved_by"], a["approved_at"], inv)
         entries = {}
         for e in sc["ownership"]:
             prev = old.get(e["apex"])
@@ -1054,10 +1012,6 @@ class Runner:
             with open(os.path.join(tmp, name), "w") as fh:
                 fh.write(text)
         S.save_ownership(tmp, entries)
-        if approval:
-            with open(os.path.join(tmp, "approval.json"), "w") as fh:
-                json.dump(approval, fh, indent=1)
-            write_atomic(os.path.join(self.state_dir, "approved_inventory.json"), json.dumps(approval, indent=1) + "\n", mode=0o600)
         final = os.path.join(base, gen)
         os.rename(tmp, final)
         if os.path.isdir(cur) and not os.path.islink(cur):   # a plain folder from before the runner: keep it aside
@@ -1069,18 +1023,6 @@ class Runner:
             if d != gen and not d.startswith("legacy-"):
                 shutil.rmtree(os.path.join(base, d), ignore_errors=True)
         self.publish_scope_status()
-
-    def kept_inventory(self, run_id):
-        """The inventory copy kept from the last accepted approval ($SCAN_ROOT/state/approved_inventory.json), when it
-        names run_id; else None. Kept outside the scope generations, so jobs without an approval do not drop it."""
-        try:
-            with open(os.path.join(self.state_dir, "approved_inventory.json")) as fh:
-                d = json.load(fh)
-            if isinstance(d, dict) and d.get("inventory_run") == run_id and isinstance(d.get("inventory"), dict):
-                return A.normalize_inventory(d["inventory"])
-        except (OSError, ValueError, S.ScopeError):
-            pass
-        return None
 
     def publish_scope_status(self):
         """published/scope_status.json: for every domain of the current scope, the exact TXT record to publish (its
@@ -1420,12 +1362,7 @@ class Runner:
         self.log(f"job {jid} ({jtype}) started")
         codes = {}
         try:
-            try:
-                self.write_scope(job)
-            except Invalid as e:   # only the approval check can fail here, before anything ran
-                self.set_status(key, state="rejected", reason=str(e), ended_at=iso(), phase=None)
-                self.log(f"job {jid} rejected: {e}")
-                return
+            self.write_scope(job)
             state = getattr(self, "job_" + jtype.replace("-", "_"))(key, job, codes)
         except Cancelled:
             state = "cancelled"
@@ -1457,7 +1394,7 @@ class Runner:
         self.log(f"job {jid} {state}")
 
     def mark_run_cancelled(self, job):
-        """A cancelled run's folder records that it was cancelled (approve.py refuses an approval naming it)."""
+        """A cancelled run's folder records that it was cancelled."""
         if job["type"] not in RUN_TYPES:
             return
         rdir = os.path.join(self.root, "runs", job["id"])
@@ -1532,7 +1469,7 @@ class Runner:
         return "done"
 
     def job_cve_check(self, key, job, codes):
-        """recon.sh --cve-check: the DNS proof and the approval (phase 0), then every host through the name, CNAME and
+        """recon.sh --cve-check: the DNS proof (phase 0), then every host through the name, CNAME and
         address gates and the hold-back, every CVE id through the template index, and only then the indexed templates
         on the URLs the scan found for those hosts (pipeline/cve_check.py, phase 8). A refusal anywhere rejects the
         whole job with a fixed reason before any request reaches a host. Results are ingested as a cve-check run."""
@@ -1621,51 +1558,50 @@ class Runner:
             return False
 
     def publish_held_back(self, key, run_id):
-        """published/held_back.json from <run>/held_back.json: host names, fixed reason codes and addresses (each
-        validated), and the scope domains held back, so the UI can show them as awaiting approval. Written after every
-        full or recheck run (empty lists when none). The status gets the counts only (numbers, never names)."""
-        hosts, domains, inv_run, doms = [], [], None, None
+        """published/held_back.json from <run>/held_back.json: the hosts waiting for approval, each with the fixed
+        reason code and its addresses (validated), so the UI can list them for approval. Written after every full or
+        recheck run (an empty list when none, or when the run stopped before the hold-back). The status gets the counts
+        only (numbers, never names): hosts scanned and waiting, scope domains scanned and pending."""
+        hosts, scanned, doms = [], 0, None
         try:
             with open(os.path.join(self.root, "runs", run_id, S.HELD_BACK_FILE)) as fh:
                 d = json.load(fh)
-            inv_run = d.get("inventory_run") if isinstance(d.get("inventory_run"), str) and ID_RE.fullmatch(d["inventory_run"]) else None
             addrs = d.get("addresses") if isinstance(d.get("addresses"), dict) else {}
 
             def ips(v):
                 v = v if isinstance(v, list) else []
                 return sorted({str(o) for o in (S.parse_ip(x) for x in v[:MAX_HELD_IPS] if isinstance(x, str)) if o is not None})
-            for h, r in sorted((d.get("hosts") or {}).items()):
+            for h, r in sorted((d.get("hosts") or {}).items())[:MAX_HELD_HOSTS]:
                 n = S.norm_name(h)
                 if n and r in S.HELD_REASONS:
-                    a = addrs.get(h) if isinstance(addrs.get(h), dict) else {}
-                    hosts.append({"host": n, "reason": r, "approved_ips": ips(a.get("approved")), "current_ips": ips(a.get("now"))})
+                    hosts.append({"host": n, "reason": r, "ips": ips(addrs.get(h))})
+            if isinstance(d.get("scanned"), int) and not isinstance(d.get("scanned"), bool) and d["scanned"] >= 0:
+                scanned = d["scanned"]
             dd = d.get("domains") if isinstance(d.get("domains"), dict) else None
             if dd is not None:
                 doms = {k: sorted({n for n in (S.norm_name(x) for x in (dd.get(k) or []) if isinstance(x, str)) if n})
-                        for k in ("scanned", "held_back", "pending")}
-                domains = [{"domain": n, "reason": S.HELD_DOMAIN} for n in doms["held_back"]]
+                        for k in ("scanned", "pending")}
         except (OSError, ValueError, AttributeError, TypeError):
             pass
-        if doms is None:   # no approval (inventory-only) or stopped before phase 6: nothing scanned, nothing held
-            doms = self.unapproved_domain_summary(run_id)
+        if doms is None:   # stopped before the hold-back: nothing scanned
+            doms = self.unscanned_domain_summary(run_id)
         write_json(os.path.join(self.pub, "held_back.json"),
-                   {"schema": "momus-held-back-v1", "updated_at": iso(), "run_id": run_id, "inventory_run": inv_run,
-                    "hosts": hosts, "domains": domains})
+                   {"schema": "momus-held-back-v2", "updated_at": iso(), "run_id": run_id, "hosts": hosts})
         st = self.read_status(key) or {}
         counts = dict(st.get("counts") or {})
-        counts["held_back"] = len(hosts)
+        counts.update(hosts_scanned=scanned, hosts_waiting=len(hosts))
         counts.update({f"domains_{k}": len(v) for k, v in doms.items()})
         self.set_status(key, counts=counts)
 
-    def unapproved_domain_summary(self, run_id):
-        """Domain summary for a run that reached no active phase: none scanned or held back; pending = the scope's
-        domains that did not pass this run's DNS proof (<run>/apexes.txt)."""
+    def unscanned_domain_summary(self, run_id):
+        """Domain summary for a run that reached no active phase: none scanned; pending = the scope's domains that did
+        not pass this run's DNS proof (<run>/apexes.txt)."""
         try:
             scope_domains = {n for n in (S.norm_name(x) for x in S.read_list(os.path.join(self.scope_dir(), "domains.txt"))) if n}
             verified = {n for n in (S.norm_name(x) for x in S.read_list(os.path.join(self.root, "runs", run_id, "apexes.txt"))) if n}
         except (OSError, S.ScopeError):
             scope_domains, verified = set(), set()
-        return {"scanned": [], "held_back": [], "pending": sorted(scope_domains - verified)}
+        return {"scanned": [], "pending": sorted(scope_domains - verified)}
 
     def job_scope_sync(self, key, job, codes):
         """Write the scope (done by run_job), check the DNS proof of every domain, publish scope_status.json. No scan

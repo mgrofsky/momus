@@ -1,4 +1,3 @@
-{% from "_approval.html" import full_needs_approval %}
 <section class="card">
 <h2>Queue a job</h2>
 <p class="note">What leaves this machine during a scan, and to whom: <a href="/docs/data-flows">data flows</a>.</p>
@@ -11,7 +10,7 @@
       <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="type" value="{{ fm.type }}">
       <button{% if not fm.enabled %} disabled{% endif %}>{{ fm.label }}</button>
     </form>
-    {% if fm.no_approval %}{{ full_needs_approval() }}{% elif fm.note %}<p class="note">{{ fm.note }}</p>{% endif %}
+    {% if fm.note %}<p class="note">{{ fm.note }}</p>{% endif %}
   </li>
 {% endfor %}
 </ul>{% endif %}

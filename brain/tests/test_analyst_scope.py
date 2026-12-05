@@ -70,10 +70,9 @@ def two_domains(tmp_path, **kw):
     edit_snapshot(s.published_dir, _other_rows())
     pub = s.published_dir
     with open(os.path.join(pub, "held_back.json"), "w") as fh:
-        json.dump({"schema": "momus-held-back-v1", "run_id": "full-2", "inventory_run": "inv-1",
-                   "hosts": [{"host": "new.demo.test", "reason": "new-since-approved-inventory", "approved_ips": [], "current_ips": ["10.89.47.20"]},
-                             {"host": "new.other.test", "reason": "address-changed", "approved_ips": ["10.89.47.40"], "current_ips": ["10.89.47.41"]}],
-                   "domains": [{"domain": OTHER, "reason": "domain-not-in-approved-inventory"}]}, fh)
+        json.dump({"schema": "momus-held-back-v2", "updated_at": "2030-01-01T00:00:00Z", "run_id": "full-2",
+                   "hosts": [{"host": "new.demo.test", "reason": "not-approved", "ips": ["10.89.47.20"]},
+                             {"host": "new.other.test", "reason": "not-approved", "ips": ["10.89.47.41"]}]}, fh)
     rows = fixtures.watch_doc(fixtures.WATCH_ID, "2030-01-02")["hosts"] + [
         {"hostname": WWW, "domain": OTHER, "version": "8.2.1", "verdict": "FAIL", "reason": "8.2.1 is below 8.2.20", "read_from": "http x-powered-by",
          "https_status": 200, "http_status": None, "server": "Other-httpd", "scan_db_version": "8.2.1", "source": "both"}]
@@ -262,8 +261,8 @@ GOLDEN_TOOLS = {
     "8:diff_runs:meta": "9e90762970f6bbffd6504ea2a76b720b88caeae9ab3f8dcd8300ddcd528db030",
     "9:version_watch_status:full": "4362d60bfc9ed3d1118068d47b0b53bc9b9e7920850ca6f14685c29cb4bad1b1",
     "9:version_watch_status:meta": "1116c1072d77e481628c3f0b360b22fab1e10a117cf0d0c7027d9d17bdb698e9",
-    "10:hosts_held_back:full": "2ec70970106a5e5b1e554f6e131700df168d9199fd0477328f47121cf81b21e5",
-    "10:hosts_held_back:meta": "cf5318a857524b1b6b78c0be43210dab62c589f5685bb2bf1c6d943979acad88",
+    "10:hosts_held_back:full": "4d18984907e4b4f5c0f175edb7177329d5367421b0254f6ff0853ddb0ce9e107",
+    "10:hosts_held_back:meta": "d7246c86c729766bdef30b319d01d3a4914ef999565c802393863c203d115b5d",
     "11:existing_marks:full": "a4a1a3396c0a3bc8d2b9d2da7bba2e6942b013c8cfe0f9273d28c7d57b0bd446",
     "11:existing_marks:meta": "82f385eb792fbb9bc5c40745d80ebb8618e5b2842570987d214f36f90e81ad5f",
     "12:accepted_notes:full": "9bab255ca276ac6cf0a4286af4d5a4ad8b5a61677bf07de0f486f3fe5d7a0ca2",
@@ -286,8 +285,8 @@ GOLDEN_TOOLS = {
     "20:list_components:meta": "b08d4fb476046da7e8015bc38fa245c28a95da3fac1d5d70c85628f9b81e5d07",
 }
 GOLDEN_RUNS = {
-    "brief:prompts": "64f16b1c4c6f3438a65a53b8550d89ec081a2a00900cf07768ea6ff156c177fe",
-    "brief:stored": "581d8b35366a99e4ede08c88a87ce4479218b898f25fd7ee89540925f1bf7861",
+    "brief:prompts": "b332d533d1d1d80393517205506143c147be3c127c3ac076563c9de7819e8fb3",
+    "brief:stored": "83543ebf65f7b688cb15625468f6c3c17a683e09df0df121d9c578af50b7d6ee",
     "chat:prompts": "f1afeb366b2145d5910f3e2c7d08de7a3c73f808eff264c2f04e4749d812d88a",
     "chat:stored": "9e6bb98c5d347a407855f08f405fbb303a2892b04eb49613ac31ab626708452a",
 }
@@ -325,8 +324,8 @@ GOLDEN_NESTED = {
     "8:diff_runs:meta": "9e90762970f6bbffd6504ea2a76b720b88caeae9ab3f8dcd8300ddcd528db030",
     "9:version_watch_status:full": "4362d60bfc9ed3d1118068d47b0b53bc9b9e7920850ca6f14685c29cb4bad1b1",
     "9:version_watch_status:meta": "1116c1072d77e481628c3f0b360b22fab1e10a117cf0d0c7027d9d17bdb698e9",
-    "10:hosts_held_back:full": "2ec70970106a5e5b1e554f6e131700df168d9199fd0477328f47121cf81b21e5",
-    "10:hosts_held_back:meta": "cf5318a857524b1b6b78c0be43210dab62c589f5685bb2bf1c6d943979acad88",
+    "10:hosts_held_back:full": "4d18984907e4b4f5c0f175edb7177329d5367421b0254f6ff0853ddb0ce9e107",
+    "10:hosts_held_back:meta": "d7246c86c729766bdef30b319d01d3a4914ef999565c802393863c203d115b5d",
     "11:existing_marks:full": "d7fe1081c6cea05d35b0414ee97e935107868b68b6141b323f58ac3129999f02",
     "11:existing_marks:meta": "dfddea00148b75d467e9ab64f92658f59cef132c626ac54af2091ba30e035ce9",
     "12:accepted_notes:full": "de71f0b752d7b33ffa5e0bdcd7ca4495166b8aff34a102a4c73e9a3b9372958b",
@@ -347,8 +346,8 @@ GOLDEN_NESTED = {
     "19:candidate_cves:meta": "5b3c0ba0ce713cca5682bf82156a7bbf90cbed155c656dbbadd5b0c198a998ef",
     "20:list_components:full": "94a7b7b7da3c923b3fd84e7f886adeca6c58453fc53c6f86747a200a51d793f7",
     "20:list_components:meta": "b08d4fb476046da7e8015bc38fa245c28a95da3fac1d5d70c85628f9b81e5d07",
-    "brief:prompts": "5a0e376c3a0f6960be24997d701f98ae4513888cfcfdb57005e907a6df16618c",
-    "brief:stored": "8482015463fa8184d86a5b2304399c791d89869cde676d793e17c1571ec3dd02",
+    "brief:prompts": "70c0b30d5b544c21f4c178dfaafdb76c00cd349f5363b795431b3396c27be196",
+    "brief:stored": "4ba53aac5f8dec1118ecc2049cbd466eef00ea94738fe3ea6f764ff2d6818462",
     "chat:prompts": "6e6b75873f63b69f82cdc4c954d05129439b697739315a21b543e163fa499ae0",
     "chat:stored": "21104e0689338f9e6107de68c2fe8d2cd4a85b8634e90c6a59ae342ce6db1d5a",
 }
@@ -462,7 +461,8 @@ def test_what_each_tool_returns_under_a_scope(tmp_path):
     assert {x["hostname"] for x in vw["changes"]} == {"target.demo.test", "notice.demo.test"}
     assert all(w["headline"] == scoping.NOT_GIVEN for w in call(o, "version_watch_status")["watches"])
     hb = call(o, "hosts_held_back")
-    assert [h["hostname"] for h in hb["hosts"]] == ["new.other.test"] and hb["hosts_total"] == 1 and hb["domains"] == [OTHER]
+    assert [h["hostname"] for h in hb["hosts"]] == ["new.other.test"] and hb["hosts_total"] == 1 and hb["domains"] == []
+    assert hb["hosts"][0]["current_ips"] == ["10.89.47.41"] and hb["hosts"][0]["approved_ips"] == [] and hb["inventory_run"] is None
     hb = call(d, "hosts_held_back")
     assert [h["hostname"] for h in hb["hosts"]] == ["new.demo.test"] and hb["hosts_total"] == 1 and hb["domains"] == []
     # marks and notes: only those on the domain's findings

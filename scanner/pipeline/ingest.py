@@ -210,21 +210,18 @@ def load_coverage(run_dir, manifest):
     recorded = manifest.get("coverage") if isinstance(manifest.get("coverage"), dict) else {}
     for src in COVERAGE_SOURCES + tuple(x for x in NUCLEI_PASS_SOURCES if x in recorded):
         cov[src] = set(read_list(os.path.join(run_dir, "coverage", src + ".txt")))
-    # hosts held back from active phases (not in the approved inventory, or their address moved) were not looked at
-    # by any active tool this run, whatever a coverage file says: their findings stay open
-    held, held_domains = set(), set()
+    # hosts held back from active phases (classed unverified and not approved: they wait for an admin) were not looked
+    # at by any active tool this run, whatever a coverage file says: their findings stay open
+    held = set()
     try:
         with open(os.path.join(run_dir, SC.HELD_BACK_FILE)) as fh:
             hd = json.load(fh)
         held = set((hd.get("hosts") or {}).keys())
-        held_domains = {d for d in ((hd.get("domains") or {}).get("held_back") or []) if isinstance(d, str) and d}
     except (OSError, ValueError, AttributeError, TypeError):
         pass
-    def under_held_domain(h):   # every name under a domain the approved inventory did not cover is held back too
-        return any(h == d or h.endswith("." + d) for d in held_domains)
     for src in ACTIVE_COVERAGE_SOURCES:
         if src in cov:
-            cov[src] = {h for h in cov[src] - held if not under_held_domain(h)}
+            cov[src] = cov[src] - held
     return cov
 
 def template_roots(templates_dir):

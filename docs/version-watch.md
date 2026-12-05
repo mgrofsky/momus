@@ -15,7 +15,7 @@ Before any request, every host must pass four checks, in this order:
 
 A host that fails the name gate, or whose CNAME chain reaches an excluded name, is left out of the results; the scanner's log names it.
 
-Hosts under a domain that is **held back from active checks** (added after the inventory you approved) are still watched. This probe sends no more than the web inventory already does.
+Hosts **waiting for approval** (held back from active checks) are still watched. This probe sends no more than the web inventory already does.
 
 The user agent is `momus-version-watch`, so the requests are easy to find in WAF and access logs.
 

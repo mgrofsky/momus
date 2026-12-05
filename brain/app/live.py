@@ -8,7 +8,7 @@ LABELS = {
     "scope": "Write the scope",
     "dns-proof": "Check the DNS proof",
     "recheck-targets": "Pick the hosts to recheck",
-    "recon:0-preflight": "Check scope, DNS proof, approval",
+    "recon:0-preflight": "Check scope and DNS proof",
     "recon:1-enumerate": "Find host names",
     "recon:2-resolve": "Resolve names",
     "recon:3-probe": "Probe web servers",
@@ -38,57 +38,16 @@ FIGURES = {
 
 SKIP_TEXT = {
     "inventory": "an inventory runs no active checks",
-    "no-approval": "no approved inventory, so the job ran as an inventory",
     "lab": "a lab job checks no DNS proof",
     "not-run": "the job ended before this phase",
     "cancelled": "the job was cancelled during this phase",
 }
 
-# The sentence above the lanes when a full or recheck job did not get its active phases, or some of them, for want of
-# an approval that covers the scope. Decided in services.approval_notice (services.approval_case for a full job that
-# runs as an inventory) from the brain's own job document, the status file's skip reasons and state, the scanner's
-# fixed refusal reasons, the snapshot's run kind, and the domain counts. "-ahead": the job has not ended (what it
-# does); without the suffix: it is done (what it did). Every sentence ends with a link to the Scope page's approval
-# section.
-APPROVAL_NOTICES = {
-    "no-approval-ahead": "This run carries no inventory approval, so the scanner lists and fingerprints hosts only and "
-                         "skips the port scan, TLS scan, and templates. They run after an inventory run is approved on the",
-    "no-approval": "The port scan, TLS scan, and templates were skipped in this run: no inventory approval was in force when "
-                   "it was queued, so the scanner listed and fingerprinted hosts only. They run after an inventory run is "
-                   "approved on the",
-    "not-valid-ahead": "The scanner found no valid inventory approval for this scope, so this run lists and fingerprints "
-                       "hosts only and skips the port scan, TLS scan, and templates. They run after an inventory run that "
-                       "covers this scope is approved on the",
-    "not-valid": "The port scan, TLS scan, and templates were skipped in this run: the scanner found no valid inventory "
-                 "approval for this scope, so it listed and fingerprinted hosts only. They run after an inventory run that "
-                 "covers this scope is approved on the",
-    "missing-inventory": "The scanner refused this job before sending anything: it does not have the inventory run that the "
-                         "approval names. Queue an inventory run, then approve it on the",
-    "uncovered": "The scanner refused this job before sending anything: the approved inventory covers none of the domains "
-                 "now in scope. Queue an inventory run, then approve it on the",
-    "lab-uncovered": "The scanner refused this job before sending anything: the approved inventory does not cover every lab "
-                     "target now in scope. Queue an inventory run, then approve it on the",
-    "held-back": "{n} domain(s) in scope are not in the approved inventory: their hosts got no port scan, TLS scan, or "
-                 "templates in this run. To include them, queue an inventory run, then approve it on the",
-}
-# A full job that failed or was interrupted makes no claim about what ran: one line under its reason says what it carried.
-APPROVAL_LINES = {
-    "no-approval": "This job carried no inventory approval.",
-    "not-valid": "The scanner found no valid inventory approval for this job.",
-}
-# The Overview's line on the newest finished full run that ran as an inventory (shown only while no approval is in force)
-OVERVIEW_LINES = {
-    "no-approval": "listed and fingerprinted hosts only: no inventory approval was in force when it was queued, so the port "
-                   "scan, TLS scan, and templates did not run.",
-    "not-valid": "listed and fingerprinted hosts only: the scanner found no valid inventory approval for it, so the port "
-                 "scan, TLS scan, and templates did not run.",
-}
-# the start of the scanner's fixed reasons for refusing an approval (scanner/runner.py write_scope)
-APPROVAL_REFUSALS = (
-    ("scope.approval.inventory_run: no finished inventory run with that id", "missing-inventory"),
-    ("scope.approval.inventory_run: that inventory covers none of this scope's domains", "uncovered"),
-    ("scope.approval.inventory_run: that inventory does not cover every lab target", "lab-uncovered"),
-)
+# The line on a done full or recheck job's page and in the Runs list: how many hosts got the active phases and how many
+# wait for approval, from the status file's counts only (numbers, never names); the page links the second part to the
+# Scope page's list of waiting hosts when it is not zero.
+HOSTS_SCANNED = "{n} host(s) scanned"
+HOSTS_WAITING = "{n} waiting for approval"
 
 TOOL_NAMES = {"crtsh": "crt.sh", "hold-back": "hold-back check", "classify": "classifier", "enrich": "enrichment",
               "seed": "seed list", "nuclei-stack": "nuclei, stack pass"}
@@ -236,7 +195,6 @@ ENDED_STATES = ("done", "failed", "rejected", "interrupted", "cancelled", "aband
 # Domains read only the published snapshot, which job_scan publishes at its "snapshot" phase).
 NOTE_SCAN = "Results here are from the last scan until this run publishes its own."
 NOTE_INVENTORY = "An inventory adds no findings; its hosts reach Assets and Scope when it publishes."
-NOTE_NO_APPROVAL = "No approved inventory, so it runs as an inventory and adds no findings."
 NOTE_PUBLISHED = "Its results are published; reload a page to see them."
 NOTE_PUBLISHED_AUTO = "Its results are published; this page refreshes when it ends."
 NOTE_ENDED = "Its results are published."
@@ -311,8 +269,6 @@ def activity(j, now=None):
             note, note_auto = NOTE_PUBLISHED, NOTE_PUBLISHED_AUTO
         elif jtype == "inventory":
             note = NOTE_INVENTORY
-        elif any(x["state"] == "skipped" and x["skip_text"] == SKIP_TEXT["no-approval"] for x in lanes):
-            note = NOTE_NO_APPROVAL
         else:
             note = NOTE_SCAN
     elif jtype in NOTE_OTHER:

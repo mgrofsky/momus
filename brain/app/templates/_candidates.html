@@ -19,4 +19,5 @@
 {% if r.check_form.allowed %}{% for v in versions %}<form method="post" action="/checks" class="check-form">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="cve" value="{{ r.id }}"><input type="hidden" name="product" value="{{ v.product }}"><input type="hidden" name="version" value="{{ v.version }}"><input type="hidden" name="origin" value="{{ origin }}">{% if host %}<input type="hidden" name="host" value="{{ host }}">{% endif %}
 <button class="small">Check this{% if versions|length > 1 %} ({{ v.product_name }} {{ v.version }}){% endif %}</button>{% if (v.hosts or 1) > 50 %} <span class="note">checks the first 50 of {{ v.hosts }} hosts</span>{% endif %}</form>{% endfor %}
+{% elif r.check_form.why == "no approved host" %}<br><a class="note no-approved-host" href="/scope#waiting">no approved host</a>
 {% elif r.check_form.why == "needs the active check profile" %}<br><span class="note">needs the active check profile (Scope page)</span>{% endif %}</td>{% endmacro %}

@@ -24,10 +24,10 @@ followed straight away by another fetches the page's data once per job, and a hi
 Two-step sign-in: a second account sets TOTP up from the key the page shows (the test computes each code from it),
 keeps its backup codes, signs out, and signs in with the password and a code; the enrolment page, the backup codes
 page and the code step are checked and photographed at both widths in both themes.
-The Runs page's queue form shows the note that a full run without an approved inventory lists and fingerprints hosts
-only, with its link to the Scope page, before the inventory is approved and not after, at both widths in both themes.
-A full run queued before the approval says, once done, on its job page, in its Jobs row, and on the Overview that it
-listed and fingerprinted hosts only, at both widths in both themes.
+After the inventory, the Scope page's "Hosts waiting for approval" card lists both lab targets, each with its own
+Approve button, and Findings says why it is empty, at both widths in both themes. The test approves target.demo.test
+with its Approve button and leaves notice.demo.test waiting. After the full run, its job page and its Jobs row say how
+many hosts were scanned and that one waits for approval, the waiting part linked to the Scope page's waiting card.
 """
 import argparse
 import base64
@@ -1132,84 +1132,107 @@ def live_checks(page, ctx, base, jid, watch, shots):
     strip_stubbed(browser, base, state)
 
 
-APPROVAL_NOTE = "A full run without an approved inventory lists and fingerprints hosts only."
+WAITING_NOTE = "These hosts got discovery and fingerprinting only."                      # scope.html, card id="waiting"
+NO_AUTHORIZED_HOST = "No findings yet: no host is approved for port scans, TLS scans, and templates."   # findings.html
+HOST_COUNTS_RE = re.compile(r"(\d+) host\(s\) scanned, (\d+) waiting for approval")   # live.HOSTS_SCANNED, HOSTS_WAITING
 
 
-def approval_note_checks(page, base, watch, shots, approved):
-    """The Runs page's queue form at both widths in both themes: the note beside "Queue a full run" shows while no
-    inventory approval is in force and not once one is; with it, a link to the Scope page's approval section, no
-    sideways scroll."""
-    state = "with an approval" if approved else "without an approval"
+def waiting_row(page, host):
+    """The row of the Scope page's "Hosts waiting for approval" card that names host."""
+    return page.locator("section#waiting tbody tr").filter(has=page.locator("code", has_text=host))
+
+
+def approve_waiting(page, host):
+    """Approve one host with its own Approve button in the Scope page's waiting card; True when it worked."""
+    row = waiting_row(page, host)
+    if not row.count():
+        return False
+    with page.expect_navigation():
+        row.first.get_by_role("button", name="Approve", exact=True).click()
+    return not page.locator(".flash.err").count()
+
+
+def waiting_card_checks(page, base, watch, shots):
+    """After the inventory, before any host is approved: the Scope page's "Hosts waiting for approval" card lists every
+    lab target with its own Approve button and the Approve all form, at both widths in both themes, and the Findings
+    page says why it is empty, with a link to that card."""
     for wname, (w, h) in WIDTHS.items():
         for theme in THEMES:
             page.set_viewport_size({"width": w, "height": h})
             page.emulate_media(color_scheme=theme)
-            page.goto(base + "/runs")
-            row = page.locator("li.queue-row").filter(has=page.get_by_role("button", name="Queue a full run"))
-            note = row.locator("p.no-approval-note")
-            name = f"browser 3a queue form {state}, {wname} {theme}"
-            if approved:
-                check(f"{name}: no approval note beside the full run", row.count() == 1 and note.count() == 0
-                      and APPROVAL_NOTE not in page.inner_text("main"), row.inner_text() if row.count() else "no full row")
-            else:
-                ok = (row.count() == 1 and note.count() == 1 and note.is_visible() and APPROVAL_NOTE in note.inner_text()
-                      and note.get_by_role("link", name="Scope page").get_attribute("href") == "/scope#approval")
-                check(f"{name}: the approval note shows beside the full run, with its link to the Scope page", ok,
-                      note.inner_text() if note.count() else "no note")
+            page.goto(base + "/scope")
+            card = page.locator("section#waiting")
+            name = f"browser 3a waiting card after the inventory, {wname} {theme}"
+            check(f"{name}: the card shows its heading and note",
+                  card.count() == 1 and card.get_by_role("heading", name="Hosts waiting for approval").is_visible()
+                  and WAITING_NOTE in card.inner_text(), card.inner_text()[:300] if card.count() else "no card")
+            for t in TARGETS:
+                row = waiting_row(page, t)
+                check(f"{name}: {t} is listed with its own Approve button",
+                      row.count() == 1 and row.get_by_role("button", name="Approve", exact=True).count() == 1,
+                      card.inner_text()[:400] if card.count() else "no card")
+            check(f"{name}: the Approve all form covers the listed hosts",
+                  card.locator('form[action="/scope/unverified/approve-all"]').count() == 1
+                  and card.get_by_role("button", name="Approve all").count() == 1)
             sw, cw = page.evaluate("() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]")
             check(f"{name}: no sideways scroll", sw <= cw, f"{sw} > {cw}")
-            if shots and row.count():
-                row.scroll_into_view_if_needed()
-                page.locator("section.card").filter(has=page.get_by_role("heading", name="Queue a job")).screenshot(
-                    path=os.path.join(shots, f"queue-note-{'approved' if approved else 'none'}-{wname}-{theme}.png"))
+            if shots and card.count():
+                card.scroll_into_view_if_needed()
+                card.screenshot(path=os.path.join(shots, f"waiting-card-{wname}-{theme}.png"))
             page_clean(watch, name)
     page.set_viewport_size({"width": WIDTHS["desktop"][0], "height": WIDTHS["desktop"][1]})
     page.emulate_media(color_scheme="light")
+    page.goto(base + "/findings")
+    empty = page.locator("main p.no-authorized-host")
+    check("browser 3a with no host approved, Findings says why it is empty and links to the waiting card",
+          empty.count() == 1 and NO_AUTHORIZED_HOST in empty.inner_text()
+          and empty.get_by_role("link", name="Scope page").get_attribute("href") == "/scope#waiting",
+          empty.inner_text() if empty.count() else page.inner_text("main")[:300])
+    page_clean(watch, "browser 3a findings before any approval")
 
 
-def no_approval_run_checks(page, ctx, base, watch, shots):
-    """A full run queued before any inventory is approved: the line after queueing says it lists and fingerprints hosts
-    only; once done, its job page says so above the lanes, its Jobs row reads "inventory only: no approval", and the
-    Overview names it once, each with a link to the Scope page's approval section. Checked at both widths in both
-    themes, with screenshots."""
-    jid = queue_job(page, ctx, base, "Queue a full run")
-    ok_line = page.locator(".flash.ok").filter(has_text="No inventory approval is in force, so it lists and fingerprints hosts only")
-    check("browser 3n the line after queueing a full run with no approval says it lists and fingerprints hosts only",
-          ok_line.count() == 1, page.locator(".flash").all_inner_texts())
-    st = job_state_in_page(page, jid, 900) if jid else None
-    check("browser 3n the full run with no approval reaches done", st == "done", st)
-    if not jid:
-        return
-    views = (("job", f"/runs/{jid}", "#job-live .approval-notice"), ("runs", "/runs", None), ("overview", "/", "main .approval-notice"))
+def host_counts_checks(page, base, watch, shots, jid, waiting_host):
+    """After the full run: its job page and its Jobs row on the Runs page say how many hosts were scanned and how many
+    wait for approval; the waiting part links to the Scope page's waiting card, which lists waiting_host (the lab
+    target no one approved). Checked at both widths in both themes."""
+    views = (("job", f"/runs/{jid}", "#job-live p.host-counts"), ("runs", "/runs", None))
     for wname, (w, h) in WIDTHS.items():
         for theme in THEMES:
             page.set_viewport_size({"width": w, "height": h})
             page.emulate_media(color_scheme=theme)
             for key, path, sel in views:
                 page.goto(base + path)
-                name = f"browser 3n {key} page after a full run with no approval, {wname} {theme}"
+                name = f"browser 3h {key} page after the full run, {wname} {theme}"
                 if key == "runs":
                     row = page.locator("#jobs-live tbody tr").filter(has=page.locator("code", has_text=jid)).first
-                    target = row.locator("td").nth(1)
-                    check(f"{name}: the Jobs row reads full, inventory only: no approval",
-                          row.count() and "inventory only: no approval" in target.inner_text() and target.inner_text().startswith("full"),
-                          target.inner_text() if row.count() else "no row")
+                    target = row.locator(".host-counts")
                 else:
                     target = page.locator(sel)
-                    text = target.inner_text() if target.count() else ""
-                    want = "were skipped in this run" if key == "job" else f"The last full run, {jid}, listed and fingerprinted hosts only"
-                    check(f"{name}: the notice shows once, says what happened, and links to the Scope page",
-                          target.count() == 1 and target.is_visible() and want in text
-                          and target.get_by_role("link", name="Scope page").get_attribute("href") == "/scope#approval", text)
+                text = target.first.inner_text() if target.count() else ""
+                m = HOST_COUNTS_RE.search(text)
+                link = target.first.locator('a[href="/scope#waiting"]') if target.count() else target
+                check(f"{name}: the host line says at least one host scanned and one waiting for approval, the waiting part "
+                      "linked to the Scope page's waiting card",
+                      target.count() == 1 and m is not None and int(m.group(1)) >= 1 and m.group(2) == "1"
+                      and link.count() == 1 and link.inner_text().strip() == "1 waiting for approval", text or "no host line")
                 sw, cw = page.evaluate("() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]")
                 check(f"{name}: no sideways scroll", sw <= cw, f"{sw} > {cw}")
                 if shots and (wname, theme) in (("desktop", "light"), ("narrow", "dark")) and target.count():
-                    target.scroll_into_view_if_needed()
-                    shot = target if key != "runs" else page.locator("#jobs-live")
-                    shot.screenshot(path=os.path.join(shots, f"no-approval-{key}-{wname}-{theme}.png"))
+                    target.first.scroll_into_view_if_needed()
+                    shot = target.first if key == "job" else page.locator("#jobs-live")
+                    shot.screenshot(path=os.path.join(shots, f"host-counts-{key}-{wname}-{theme}.png"))
                 page_clean(watch, name)
     page.set_viewport_size({"width": WIDTHS["desktop"][0], "height": WIDTHS["desktop"][1]})
     page.emulate_media(color_scheme="light")
+    page.goto(base + f"/runs/{jid}")
+    link = page.locator('#job-live p.host-counts a[href="/scope#waiting"]')
+    if link.count():
+        with page.expect_navigation():
+            link.first.click()
+    check(f"browser 3h following the waiting link lands on the Scope page's waiting card, which lists {waiting_host}",
+          link.count() == 1 and urllib.parse.urlsplit(page.url).path == "/scope" and urllib.parse.urlsplit(page.url).fragment == "waiting"
+          and waiting_row(page, waiting_host).count() == 1, page.url)
+    page_clean(watch, "browser 3h scope after the full run")
 
 
 def flows(page, ctx, base, token, watch, shots=""):
@@ -1270,7 +1293,7 @@ def flows(page, ctx, base, token, watch, shots=""):
           ok and still, f"record={facts} {why}" if facts else f"no record in the page after 300s; {why}")
     page_clean(watch, "browser 2 scope")
 
-    # 3. runs: inventory, approval, full run
+    # 3. runs: inventory, approval of one lab target from the waiting card, full run
     inv = queue_job(page, ctx, base, "Queue an inventory run")
     status = page.locator(".flash[role=status]").filter(has_text="A job is in progress")
     cls = status.first.get_attribute("class") if status.count() else ""
@@ -1282,23 +1305,13 @@ def flows(page, ctx, base, token, watch, shots=""):
     check("browser 3 the inventory job reaches done in the Runs page without a reload", st == "done" and still, f"state={st} {why}")
     page_clean(watch, "browser 3 runs (inventory)")
 
-    approval_note_checks(page, base, watch, shots, approved=False)
-    no_approval_run_checks(page, ctx, base, watch, shots)
+    waiting_card_checks(page, base, watch, shots)
     nav(page, "Scope")
-    item = page.locator("li").filter(has=page.locator("code", has_text=inv or "-"))
-    with page.expect_navigation():
-        item.get_by_role("button", name="Approve after review").click()
-    check("browser 3 the inventory is approved", "(approved)" in item.first.inner_text() and not page.locator(".flash.err").count(),
-          page.locator(".flash").all_inner_texts())
-    approval_note_checks(page, base, watch, shots, approved=True)
-    nav(page, "Scope")
+    ok = approve_waiting(page, TARGETS[0])
     approved = page.locator("section.card").filter(has=page.get_by_role("heading", name="Approved hosts (port scans allowed)"))
-    approved.get_by_label("Add", exact=True).fill("target.demo.test")
-    with page.expect_navigation():
-        approved.get_by_role("button", name="Add", exact=True).click()
-    check("browser 3 the lab target is approved for port scans",
-          approved.locator("code", has_text="target.demo.test").first.is_visible() and not page.locator(".flash.err").count(),
-          page.locator(".flash").all_inner_texts())
+    check(f"browser 3 the lab target {TARGETS[0]} is approved with its Approve button in the waiting card; {TARGETS[1]} still waits",
+          ok and approved.locator("code", has_text=TARGETS[0]).first.is_visible() and not waiting_row(page, TARGETS[0]).count()
+          and waiting_row(page, TARGETS[1]).count() == 1, page.locator(".flash").all_inner_texts())
     profile = page.locator('form[action="/scope/profile"]').filter(has=page.get_by_label("Rate"))
     profile.get_by_label("Rate").select_option("fast")
     with page.expect_navigation():
@@ -1314,6 +1327,8 @@ def flows(page, ctx, base, token, watch, shots=""):
     st = job_state_in_page(page, full, 2400) if full else None
     check(f"browser 3 the full job reaches done in the Runs page ({int(time.time() - t0)}s)", st == "done", st)
     page_clean(watch, "browser 3 runs (full)")
+    if full and st == "done":
+        host_counts_checks(page, base, watch, shots, full, TARGETS[1])
 
     # 3b. a Jobs row opens the job page: click a cell that is not a link (the job's type)
     nav(page, "Runs")
@@ -1919,10 +1934,8 @@ def check_flow(browser, page, ctx, base, watch, shots):
     inv = queue_job(page, ctx, base, "Queue an inventory run")
     check("check 1 the inventory of the three lab targets reaches done", job_state_in_page(page, inv, 900) == "done")
     nav(page, "Scope")
-    item = page.locator("li").filter(has=page.locator("code", has_text=inv or "-"))
-    with page.expect_navigation():
-        item.get_by_role("button", name="Approve after review").click()
-    check("check 1 that inventory is approved", not page.locator(".flash.err").count(), page.locator(".flash").all_inner_texts())
+    check(f"check 1 {CHECK_HOST} waits for approval after that inventory, and is approved with its Approve button",
+          approve_waiting(page, CHECK_HOST) and not waiting_row(page, CHECK_HOST).count(), page.locator(".flash").all_inner_texts())
     full = queue_job(page, ctx, base, "Queue a full run")
     check("check 1 the full run of the three lab targets reaches done", job_state_in_page(page, full, 2400) == "done")
     page.goto(base + f"/assets/{CHECK_HOST}#candidates")

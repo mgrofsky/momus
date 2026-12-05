@@ -23,8 +23,8 @@ def lanes(st):
     return [(x["key"], x["state"], x.get("skip")) for x in st["progress"]["phases"]]
 
 
-def recon_doc(phases, cur=0, tool="", counts=None, inventory_only=0, approved=1):
-    return {"phase": cur, "tool": tool, "inventory_only": inventory_only, "approved": approved,
+def recon_doc(phases, cur=0, tool="", counts=None, inventory_only=0):
+    return {"phase": cur, "tool": tool, "inventory_only": inventory_only,
             "phases": {str(k): v for k, v in phases.items()}, "counts": counts or {}}
 
 
@@ -122,19 +122,33 @@ class Transitions(Base):
                 + [(k, "skipped", "not-run") for k in TAIL])
         self.assertEqual(lanes(st), want)
 
-    def test_full_job_run_as_inventory_skips_the_active_lanes_for_no_approval(self):
+    def test_full_recheck_and_cve_check_lanes_are_never_skipped_for_an_approval(self):
+        """A full job is never inventory-only: recon's progress file cannot skip its active lanes, even one written by an
+        older recon.sh that still says inventory_only 1 and approved 0."""
+        self.assertNotIn("no-approval", R.SKIP_REASONS)
+        ph = {n: v for n, v in ALL_DONE.items() if n < 6}
+        for jtype in ("full", "recheck", "cve-check"):
+            p = R.new_progress(jtype, False)
+            R.progress_recon(p, dict(recon_doc(ph, cur=5, inventory_only=1), approved=0), jtype)
+            active = [(x["key"], x["state"]) for x in p["phases"] if x["key"] in R.ACTIVE_LANES]
+            self.assertTrue(active and all(state == "waiting" for _, state in active), (jtype, active))
+            self.assertFalse([x for x in p["phases"] if x.get("skip")], jtype)
+        p = R.new_progress("inventory", False)                 # control: an inventory job skips them from the start
+        self.assertEqual({x.get("skip") for x in p["phases"] if x["key"] in R.ACTIVE_LANES}, {"inventory"})
+
+    def test_full_job_that_left_out_the_active_phases_marks_them_not_run(self):
         self.put("full-1.json", good_job())
         ph = {n: v for n, v in ALL_DONE.items() if n not in (6, 7, 8)}
-        calls, fake = self.recon_fake(recon_doc(ph, cur=9, inventory_only=1, approved=0))
+        calls, fake = self.recon_fake(recon_doc(ph, cur=9, inventory_only=1))
         with mock.patch.object(R.Runner, "run_step", fake):
             self.r.step()
         st = self.status("full-1")
-        self.assertEqual([x for x in lanes(st) if x[1] != "done"], [(k, "skipped", "no-approval") for k in R.ACTIVE_LANES])
+        self.assertEqual([x for x in lanes(st) if x[1] != "done"], [(k, "skipped", "not-run") for k in R.ACTIVE_LANES])
 
     def test_inventory_job_skips_the_active_lanes_from_the_start(self):
         self.put("inv-1.json", good_job(jid="inv-1", jtype="inventory"))
         ph = {n: v for n, v in ALL_DONE.items() if n not in (6, 7, 8)}
-        calls, fake = self.recon_fake(recon_doc(ph, cur=9, inventory_only=1, approved=0))
+        calls, fake = self.recon_fake(recon_doc(ph, cur=9, inventory_only=1))
         with mock.patch.object(R.Runner, "run_step", fake):
             self.r.step()
         st = self.status("inv-1")
@@ -164,14 +178,12 @@ class Transitions(Base):
         self.assertEqual(seen, [[("scope", "done", None), ("dns-proof", "running", None)], "dig"])
         self.assertNotIn("tool", self.status("sync-1")["progress"]["phases"][1])
 
-    def test_rejected_for_its_approval(self):
-        self.put("full-1.json", good_job(scope=dict(good_job()["scope"], approval={
-            "approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-none", "approved_by": "Ada"})))
+    def test_rejected_for_an_approval_field(self):
+        self.put("full-1.json", good_job(scope=dict(good_job()["scope"], approval=None)))
         self.r.step()
         st = self.status("full-1")
-        self.assertEqual(st["state"], "rejected")
-        self.assertEqual(lanes(st)[0], ("scope", "failed", None))
-        self.assertTrue(all(x[1:] == ("skipped", "not-run") for x in lanes(st)[1:]))
+        self.assertEqual((st["state"], st["reason"]), ("rejected", "scope: unknown field 'approval'"))
+        self.assertNotIn("progress", st)                # refused by the validator, before any lane exists
 
     def test_interrupted_job_closes_its_lanes(self):
         self.put("full-1.json", good_job())

@@ -165,11 +165,12 @@ def test_no_list_or_api_carries_progress(admin, published):
     assert P.job_status(published, "live-1")["progress"]["domains"]          # only the single-job read keeps it
     inv = fixtures.live_status("inv-live")
     inv.update(type="inventory", state="done", lab=False)
-    put(published, "inv-live", inv)                                         # an approvable inventory with progress
+    put(published, "inv-live", inv)                                         # a finished inventory with progress
     r = admin.get("/api/v1/runs")
     assert r.status_code == 200 and any(j["job_id"] == "live-1" for j in r.json()["jobs"])
+    assert any(j["job_id"] == "inv-live" for j in r.json()["jobs"])
     s = admin.get("/api/v1/scope")
-    assert s.status_code == 200 and any(j["job_id"] == "inv-live" for j in s.json()["approvable"])
+    assert s.status_code == 200
     for resp in (r, s):
         assert '"progress"' not in resp.text and "outside-scope.test" not in resp.text
 

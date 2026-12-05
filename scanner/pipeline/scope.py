@@ -5,9 +5,8 @@ Scope directory ($SCAN_ROOT/scope/):
   domains.txt         approved apexes (a subdomain you control is also allowed as an entry); required, never empty
   exclude.txt         names, name suffixes (".example.test"), single addresses or CIDRs; never touched
   owned_ranges.txt    CIDRs approved for port scans
-  approved_hosts.txt  hosts approved for port scans after a human reviewed the inventory
+  approved_hosts.txt  host names an admin approved for active phases (port scan, TLS scan, templates)
   ownership.json      one entry per apex: the owner's statement plus the DNS proof (see approve.py)
-  approval.json       inventory approval for active phases (read by recon.sh, written by approve.py)
 
 Rules:
   name_allowed(host)            under an approved, owned, DNS-verified apex on a label boundary, and not excluded
@@ -47,11 +46,12 @@ OWNERSHIP_STATEMENT = "I own this domain and the systems it points to."
 VERIFY_LABEL, VERIFY_PREFIX = "_scan-verify", "scan-verify="
 GRACE_DAYS = 7
 HELD_BACK_FILE = "held_back.json"
-# fixed reason codes for hosts held back from active phases (published in held_back.json)
-HELD_NEW, HELD_ADDRESS = "new-since-approved-inventory", "address-changed"
-HELD_DOMAIN = "domain-not-in-approved-inventory"   # the host's domain was added to the scope after that inventory
-HELD_REASONS = (HELD_NEW, HELD_ADDRESS, HELD_DOMAIN)
-NO_PORTSCAN_CNAME_CLASSES = ("cdn_fronted", "third_party")   # classes that never get a port scan
+# the fixed reason code for hosts held back from active phases (published in held_back.json): a live host classed
+# unverified (no owned range, no provider match, not in approved_hosts.txt) waits for an admin to approve its name
+HELD_NOT_APPROVED = "not-approved"
+HELD_REASONS = (HELD_NOT_APPROVED,)
+WAITING_CLASSES = ("unverified",)                         # classes held back as not-approved
+SCANNED_CLASSES = ("owned", "cdn_fronted", "third_party")  # classes that reach active phases (each by its class rules)
 ACTIVE_TAGS = ("default-login", "sqli", "rce", "lfi", "ssrf", "xss", "injection")
 
 _LABEL = re.compile(r"^(?!-)[a-z0-9_-]{1,63}(?<!-)$")
@@ -226,15 +226,13 @@ class Scope:
         self.ownership = load_ownership(scope_dir)
         # hosts held back from active phases this run (written by approve.py hold-back after phase 5); every gate
         # from then on refuses them
-        self.held, self.held_domains = {}, set()
+        self.held = {}
         hp = os.path.join(run_dir, HELD_BACK_FILE) if run_dir else None
         if hp and os.path.exists(hp):
             try:
                 with open(hp) as fh:
                     hd = json.load(fh)
                 self.held = {norm_name(h): r for h, r in (hd.get("hosts") or {}).items() if norm_name(h)}
-                # domains of the scope the approved inventory did not cover: every name under them is held back
-                self.held_domains = {norm_name(d) for d in ((hd.get("domains") or {}).get("held_back") or []) if norm_name(d)}
             except (OSError, ValueError, AttributeError, TypeError):
                 raise ScopeError(f"{hp}: unreadable; refusing to guess which hosts are held back")
 
@@ -259,9 +257,7 @@ class Scope:
         if e:
             return False, f"excluded by exclude.txt ({e})"
         if h in self.held:
-            return False, f"held back from active phases ({self.held[h]}): awaiting approval of a newer inventory"
-        if self.held_domains and self.apex_of(h) in self.held_domains:
-            return False, f"held back from active phases ({HELD_DOMAIN}): awaiting approval of a newer inventory"
+            return False, f"held back from active phases ({self.held[h]}): waiting for an admin to approve the host"
         if self.lab_net is not None and h in self.lab_hosts:
             return True, "lab target (no DNS proof needed in lab mode)"
         ax = self.apex_of(h)
@@ -735,47 +731,16 @@ def dns_map(run_dir):
     return dns_records(run_dir)[0]
 
 
-def suffix_of(cnames, suffix):
-    """True when one of cnames is suffix or a name under it."""
-    sfx = (suffix or "").lower().rstrip(".")
-    return bool(sfx) and any(isinstance(c, str) and (c.lower().rstrip(".") == sfx or c.lower().rstrip(".").endswith("." + sfx))
-                             for c in cnames or ())
-
-
-def compute_held_back(inv_hosts, assets, owned_nets, provider_nets, held_domains=(), apex_of=None):
-    """{host: reason code} for live hosts of this run that may not reach active phases:
-      HELD_DOMAIN   its domain (apex_of(host)) is in held_domains: the approved inventory did not cover it;
-      HELD_NEW      absent from the approved inventory;
-      HELD_ADDRESS  an address the approved inventory did not list for it that is in neither the owned ranges nor the
-                    provider ranges. Not applied to a host the inventory classed cdn_fronted or third_party by its
-                    CNAME target ("via_cname") that is still in one of those classes with a CNAME under the same
-                    provider suffix: edge addresses rotate, and those classes never get a port scan.
-    inv_hosts: {host: {"ips": [...], "class": ..., "via_cname": suffix (optional)}}; assets: assets.jsonl records
-    ({"hostname", "ips", "class", "cnames"})."""
+def compute_held_back(assets):
+    """{host: HELD_NOT_APPROVED} for the live hosts of this run classed unverified (classify.py): no address in an
+    owned range, no provider match, and not in approved_hosts.txt. They get the inventory phases only; every gate from
+    phase 6 on refuses them. An approved host is classed owned and is scanned at the addresses it resolves to this run.
+    assets: assets.jsonl records ({"hostname", "class", ...})."""
     out = {}
-    held_domains = set(held_domains or ())
     for a in assets:
-        h = norm_name(a.get("hostname", ""))
-        if not h or a.get("class") not in ("owned", "cdn_fronted", "third_party", "unverified"):
-            continue
-        if held_domains and apex_of and apex_of(h) in held_domains:
-            out[h] = HELD_DOMAIN
-            continue
-        rec = inv_hosts.get(h)
-        if rec is None:
-            out[h] = HELD_NEW
-            continue
-        if (rec.get("class") in NO_PORTSCAN_CNAME_CLASSES and rec.get("via_cname")
-                and a.get("class") in NO_PORTSCAN_CNAME_CLASSES and suffix_of(a.get("cnames"), rec["via_cname"])):
-            continue
-        known = {str(parse_ip(x)) for x in rec.get("ips", []) if parse_ip(x) is not None}
-        for ip in a.get("ips") or []:
-            o = parse_ip(ip)
-            if o is None or str(o) in known:
-                continue
-            if not any(o.version == n.version and o in n for n in list(owned_nets) + list(provider_nets)):
-                out[h] = HELD_ADDRESS
-                break
+        h = norm_name(a.get("hostname", "")) if isinstance(a, dict) else None
+        if h and a.get("class") in WAITING_CLASSES:
+            out[h] = HELD_NOT_APPROVED
     return out
 
 

@@ -23,14 +23,17 @@ def test_the_job_page_shows_each_state(admin, published, state):
     _status(published, "full-7", state=state, phase="templates" if state == "running" else None,
             reason="the scanner stopped" if state in ("failed", "rejected", "interrupted") else None,
             started_at="2030-01-05T00:01:00Z", ended_at="2030-01-05T00:30:00Z" if state != "running" else None,
-            counts={"assets": 4, "domains_scanned": 2, "domains_held_back": 1, "domains_pending": 0}, exit_codes={"nuclei": "0"})
+            counts={"assets": 4, "domains_scanned": 2, "domains_pending": 1, "hosts_scanned": 3, "hosts_waiting": 2},
+            exit_codes={"nuclei": "0"})
     r = admin.get("/runs/full-7")
     assert r.status_code == 200
     page = r.text
     assert f'<span class="state s-{state}">{state}</span>' in page
     assert "<h1>Job <code>full-7</code></h1>" in page
     assert "<dt>Counts</dt><dd>assets 4;" in page and "nuclei <code>0</code>" in page
-    assert "<dt>Domains</dt><dd>2 scanned, 1 held back (added after the approved inventory), 0 pending (not verified)</dd>" in page
+    assert "<dt>Domains</dt><dd>2 scanned, 1 pending (not verified)</dd>" in page
+    # the host counts line only once the job is done
+    assert ('3 host(s) scanned, <a href="/scope#waiting">2 waiting for approval</a>' in page) == (state == "done")
     if state == "running":
         assert "<dt>Phase</dt><dd>templates</dd>" in page
     if state in ("failed", "rejected", "interrupted"):

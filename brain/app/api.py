@@ -32,7 +32,7 @@ class EntryIn(BaseModel):
 
 class ApproveAllIn(BaseModel):
     confirm: StrictBool = False
-    # the host names the caller saw (GET /api/v1/scope, unverified), any order
+    # the host names the caller saw (GET /api/v1/scope, waiting), any order
     hosts: list[Annotated[str, Field(max_length=300)]] = Field(max_length=10000)
 
 
@@ -159,7 +159,7 @@ def register(app):
         from . import jobs
         return {**services.runs(c, runs_page, jobs_page), "queue": jobs.queue_info(c)}
 
-    @app.get(f"{V1}/scope", summary="Domains with the scanner's verification state, lists, profiles, approval, inventory")
+    @app.get(f"{V1}/scope", summary="Domains with the scanner's verification state, lists, profiles, hosts waiting for approval")
     def scope(c: Ctx = Depends(get_ctx)):
         return services.scope_page(c)
 
@@ -174,7 +174,7 @@ def register(app):
             raise HTTPException(400, str(e))
         return {"ok": True, "value": v}
 
-    @app.post(f"{V1}/scope/unverified/approve-all", summary="Approve every unverified host of the newest snapshot for port scans")
+    @app.post(f"{V1}/scope/unverified/approve-all", summary="Approve every host waiting for approval (port scans, TLS scan, templates)")
     def scope_approve_unverified(body: ApproveAllIn, c: Ctx = Depends(get_ctx)):
         try:
             added = services.approve_unverified(c, body.confirm, names=body.hosts)

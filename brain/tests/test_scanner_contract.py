@@ -49,7 +49,7 @@ def _job(watches):
             "scope": {"domains": ["example.test"], "exclude": [], "owned_ranges": [], "approved_hosts": [], "strict_sla_hosts": [],
                       "ownership": [{"apex": "example.test", "statement": scanner_scope.OWNERSHIP_STATEMENT, "attested_by": "admin",
                                      "attested_at": "2030-01-01T00:00:00Z"}],
-                      "approval": None, "check_profile": "safe", "rate_profile": "low", "evidence": "minimal"},
+                      "check_profile": "safe", "rate_profile": "low", "evidence": "minimal"},
             "options": {"watches": watches}}
 
 

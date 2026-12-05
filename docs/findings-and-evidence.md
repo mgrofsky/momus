@@ -227,13 +227,13 @@ A run marks an open finding fixed only when every one of these holds:
 1. **The host was in this run's reach.** For a full run, the finding's domain passed the DNS proof in this run. For a recheck, the host was on the recheck's list.
 2. **The phase that produces the finding ran and exited without error.** For example, a run whose port scan did not run cannot fix a port finding.
 3. **For nuclei findings, every pass that can observe findings was configured to run** (the generic, technology, third-party, and DNS passes).
-4. **The host was handed to the tool that observes the finding.** The scanner records, per tool and per nuclei pass, which hosts each tool was given. A nuclei finding needs the pass that observed it: a DNS template needs the DNS pass, a finding on a third-party host needs the third-party pass, and anything else needs the generic and technology passes. For HTTP findings, only hosts that answered the HTTP probe count. A host held back from active checks counts as not tested.
+4. **The host was handed to the tool that observes the finding.** The scanner records, per tool and per nuclei pass, which hosts each tool was given. A nuclei finding needs the pass that observed it: a DNS template needs the DNS pass, a finding on a third-party host needs the third-party pass, and anything else needs the generic and technology passes. For HTTP findings, only hosts that answered the HTTP probe count. A host held back from active checks (waiting for approval) counts as not tested.
 5. **For nuclei findings, the pass finished without error and no request the check depends on failed** (next section).
 6. **An active-only check is fixed only by a run with the `active` check profile.** A `safe` run does not send those checks, so it cannot fix their findings.
 
 If any condition fails, the finding stays open, and ingest prints how many findings it kept open for each reason.
 
-The tests that show it: `scanner/pipeline/test_ingest.py::TestFixedRule::test_pure_rule`, `scanner/pipeline/test_ingest.py::TestFixedRule::test_load_coverage`, `scanner/pipeline/test_ingest.py::TestFixedEndToEnd::test_skipped_host_and_active_tags`, `scanner/pipeline/test_ingest.py::TestFixedEndToEnd::test_held_back_hosts_are_not_covered`, `scanner/pipeline/test_ingest.py::TestFixedEndToEnd::test_hosts_under_a_held_back_domain_are_not_covered`, `scanner/pipeline/test_ingest.py::TestFixedEndToEnd::test_dns_pass_coverage_does_not_fix_an_http_finding`, `scanner/pipeline/test_ingest.py::TestFixedEndToEnd::test_dns_finding_fixed_by_the_dns_pass_only`.
+The tests that show it: `scanner/pipeline/test_ingest.py::TestFixedRule::test_pure_rule`, `scanner/pipeline/test_ingest.py::TestFixedRule::test_load_coverage`, `scanner/pipeline/test_ingest.py::TestFixedEndToEnd::test_skipped_host_and_active_tags`, `scanner/pipeline/test_ingest.py::TestFixedEndToEnd::test_held_back_hosts_are_not_covered`, `scanner/pipeline/test_ingest.py::TestFixedEndToEnd::test_dns_pass_coverage_does_not_fix_an_http_finding`, `scanner/pipeline/test_ingest.py::TestFixedEndToEnd::test_dns_finding_fixed_by_the_dns_pass_only`.
 
 ### Targeted checks
 

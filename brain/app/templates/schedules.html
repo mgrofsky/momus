@@ -1,6 +1,5 @@
 {% extends "base.html" %}
 {% block title %}Schedules{% endblock %}
-{% from "_approval.html" import full_needs_approval %}
 {% block body %}
 <h1>Schedules</h1>
 {% include "_flash.html" %}
@@ -17,7 +16,7 @@
   <label>Minute <input type="number" name="minute" min="0" max="59" value="{{ r.minute }}"></label>
   <button>Save</button>
 </form>
-{% if r.kind == "monthly-full" %}<p class="note">In a month without that day, the run happens on the month's last day.</p>{% if not d.approval %}{{ full_needs_approval() }}{% endif %}{% endif %}
+{% if r.kind == "monthly-full" %}<p class="note">In a month without that day, the run happens on the month's last day.</p>{% endif %}
 {% if r.kind == "daily-version-watch" %}<p class="note">Carries every watch on the <a href="/version-watch">Version watch</a> page; with none defined, the slot is recorded as not queued.</p>{% endif %}
 </section>
 {% endfor %}

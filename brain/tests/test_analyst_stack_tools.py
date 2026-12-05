@@ -34,8 +34,8 @@ GOLDEN = {
     "get_asset:meta": "ba1dc20d72fa489d8bc7024e5d8ec7d5c60367192384ce867fcc901ab685a557",
     "get_finding:full": "b361badb4597c64911d9f0eed5e481ee460f4de404a17d57bfc10e5a8cd2ddc9",
     "get_finding:meta": "b9284d9df8a643fb0d72981fdb2e07dccc7dca6425ea242a74f850c862c46393",
-    "hosts_held_back:full": "c8160d7f54951d3891c8041efdba8758f82de0f0869512cac00390d0c9e9dfe9",
-    "hosts_held_back:meta": "c293ed13f4adaf870da5a63a63bc805c4df17c636a815d3ddaa3cfe755357ca9",
+    "hosts_held_back:full": "328ee1eb2ed9c21302f01ea6632638ea045b2ee089938348249404c4ba550b18",
+    "hosts_held_back:meta": "1793a0c30484ea309c5a5e61f20a7493e2cb50db018de0c72652368259787ec0",
     "list_components:full": "3ecd6c249c035da22b0e43118b8234e17a119584910bb34589fc8fe771e12e25",
     "list_components:meta": "98e06c2caf6bd9c8f076b80c964d32bb31826080cb99362521e77a217253f173",
     "list_runs:full": "f54ec5868abb7e28857ecb51480ec3578dd025c0ca379fb7672a6060a5f5e9f9",
@@ -53,9 +53,8 @@ def old_ctx(tmp_path, **kw):
     s = lab_settings(tmp_path)
     fixtures.build_published(s.published_dir, hostile=True)
     with open(os.path.join(s.published_dir, "held_back.json"), "w") as fh:
-        json.dump({"schema": "momus-held-back-v1", "run_id": "full-2", "inventory_run": "inv-1",
-                   "hosts": [{"host": "new.demo.test", "reason": "new-since-approved-inventory", "approved_ips": [], "current_ips": ["10.89.47.20"]}],
-                   "domains": []}, fh)
+        json.dump({"schema": "momus-held-back-v2", "updated_at": "2030-01-01T00:00:00Z", "run_id": "full-2",
+                   "hosts": [{"host": "new.demo.test", "reason": "not-approved", "ips": ["10.89.47.20"]}]}, fh)
     create_app(s, start_background=False)
     from app import db as dbm
     w = dbm.connect(s.db_path)

@@ -443,8 +443,7 @@ def test_the_page_states_what_the_probe_sends_and_links_the_docs(admin):
     assert ("One GET / per host per run, over https and then http, response headers only. It follows at most three redirects, "
             "and only to the same host name; such a redirect may lead to another path or port on that host. It starts no request "
             "to any other path, and uses no other method and no request body. Hosts are probed only under domains whose DNS proof passed in that job. Hosts "
-            "under a domain held back from active checks are still watched, because this probe is no more than the web inventory "
-            "already sends.") in t
+            "waiting for approval are still watched, because this probe is no more than the web inventory already sends.") in t
     # the helper sentence's own link (every page's sidebar now links /docs/version-watch too)
     assert '<a href="/docs/version-watch">how verdicts are reached</a>' in t
     d = admin.get("/docs/version-watch")

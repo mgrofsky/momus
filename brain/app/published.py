@@ -234,9 +234,6 @@ def _status(d, key):
         "exit_codes": {s(k, 40): s(v, 40) for k, v in list(codes.items())[:20] if isinstance(k, str)},
         "report_files": i(d.get("report_files")),
         "progress": progress,
-        # the scanner skipped the active lanes because the job had no valid inventory approval (runner.py progress_recon);
-        # kept when a list drops the lanes
-        "no_approval": any(x["skip"] == "no-approval" for x in progress["phases"]),
         "cve_check": clean_check(d.get("cve_check")) if s(d.get("type"), 30) == "cve-check" else None,
     }
 
@@ -285,7 +282,7 @@ RECON_LANES = ("recon:0-preflight", "recon:1-enumerate", "recon:2-resolve", "rec
 PROGRESS_PHASE_KEYS = ("scope", "dns-proof", "recheck-targets") + RECON_LANES + (
     "ingest", "snapshot", "report", "publish-report", "version-watch", "retention", "update-templates")
 LANE_STATES = ("waiting", "running", "done", "skipped", "failed")
-SKIP_REASONS = ("inventory", "no-approval", "lab", "not-run", "cancelled")
+SKIP_REASONS = ("inventory", "lab", "not-run", "cancelled")
 PROGRESS_TOOLS = ("dig", "seed", "subfinder", "assetfinder", "crtsh", "dnsrecon", "dnsx", "httpx", "classify", "whatweb",
                   "wafw00f", "enrich", "hold-back", "nmap", "sslscan", "nuclei", "nuclei-stack", "curl")
 PROGRESS_COUNT_KEYS = ("hosts_found", "hosts_resolved", "hosts_answering", "sources_failed", "bursts_done", "bursts_total",
@@ -708,13 +705,13 @@ def watch_result(pub, watch_id):
     return out
 
 
-# ---------------------------------------------------------------- hosts held back from active phases (latest full or recheck run)
-HELD_REASONS = {"new-since-approved-inventory": "new since the approved inventory",
-                "address-changed": "address changed since the approved inventory",
-                "domain-not-in-approved-inventory": "its domain was added after the approved inventory"}
-HELD_DOMAIN = "domain-not-in-approved-inventory"
-HELD_DOMAIN_TEXT = "This domain was added after the inventory you approved. Approve a newer inventory to scan it."
+# ---------------------------------------------------------------- hosts waiting for approval (latest full or recheck run)
+# scanner/runner.py writes published/held_back.json after every full or recheck run: the hosts it kept from the port
+# scan, TLS scan, and templates because they are classed unverified and are not approved hosts.
+HELD_SCHEMA = "momus-held-back-v2"
+HELD_REASONS = {"not-approved": "not approved"}
 UNKNOWN_REASON = "unknown reason"
+MAX_HELD_HOSTS = 5000
 
 
 def _ips(v, limit=64):
@@ -730,33 +727,40 @@ def _ips(v, limit=64):
 
 
 def held_back(pub):
+    """{"updated_at", "run_id", "hosts": [{"host", "reason", "why", "ips"}]} from published/held_back.json, or None when
+    there is none or it is not a momus-held-back-v2 document. Every host must be a host name (others are dropped, as
+    are repeats); a reason other than "not-approved" is kept as "unknown"; addresses are parsed, at most 64 a host."""
     d = read_json(os.path.join(pub, "held_back.json"), 4 * 1024 * 1024)
-    if not isinstance(d, dict) or not isinstance(d.get("hosts"), list):
+    if not isinstance(d, dict) or d.get("schema") != HELD_SCHEMA or not isinstance(d.get("hosts"), list):
         return None
-    hosts = []
-    # hosts and domains must be host names; a reason other than the fixed codes is kept and shown as "unknown reason"
-    for h in d["hosts"][:5000]:
-        if isinstance(h, dict) and is_hostname(h.get("host")):
-            known = h.get("reason") in HELD_REASONS
-            hosts.append({"host": h["host"], "reason": h["reason"] if known else "unknown", "why": HELD_REASONS[h["reason"]] if known else UNKNOWN_REASON,
-                          "approved_ips": _ips(h.get("approved_ips")), "current_ips": _ips(h.get("current_ips"))})
-    domains, other_domains = [], []
-    for x in (d.get("domains") if isinstance(d.get("domains"), list) else [])[:1000]:
-        if isinstance(x, dict) and is_hostname(x.get("domain")):
-            (domains if x.get("reason") == HELD_DOMAIN else other_domains).append(x["domain"])
+    hosts, seen = [], set()
+    for h in d["hosts"][:MAX_HELD_HOSTS]:
+        if isinstance(h, dict) and is_hostname(h.get("host")) and h["host"] not in seen:
+            seen.add(h["host"])
+            known = isinstance(h.get("reason"), str) and h["reason"] in HELD_REASONS
+            hosts.append({"host": h["host"], "reason": h["reason"] if known else "unknown",
+                          "why": HELD_REASONS[h["reason"]] if known else UNKNOWN_REASON, "ips": _ips(h.get("ips"))})
     rid = d.get("run_id")
-    inv = d.get("inventory_run")
-    return {"updated_at": s(d.get("updated_at"), 40), "run_id": rid if is_id(rid) else None,
-            "inventory_run": inv if is_id(inv) else None, "hosts": hosts, "domains": sorted(set(domains)),
-            "other_domains": sorted(set(other_domains) - set(domains))}
+    return {"updated_at": s(d.get("updated_at"), 40), "run_id": rid if is_id(rid) else None, "hosts": hosts}
 
 
-DOMAIN_COUNT_KEYS = ("domains_scanned", "domains_held_back", "domains_pending")
+DOMAIN_COUNT_KEYS = ("domains_scanned", "domains_pending")
+HOST_COUNT_KEYS = ("hosts_scanned", "hosts_waiting")
+
+
+def _clamped(st, keys, prefix):
+    c = (st or {}).get("counts") or {}
+    if not all(isinstance(c.get(k), int) and not isinstance(c.get(k), bool) for k in keys):
+        return None
+    return {k[len(prefix):]: min(max(c[k], 0), MAX_COUNT) for k in keys}
 
 
 def domain_counts(st):
-    """{"scanned", "held_back", "pending"} from a full or recheck job's status counts (numbers only), or None."""
-    c = (st or {}).get("counts") or {}
-    if not all(isinstance(c.get(k), int) for k in DOMAIN_COUNT_KEYS):
-        return None
-    return {k[len("domains_"):]: min(max(c[k], 0), MAX_COUNT) for k in DOMAIN_COUNT_KEYS}
+    """{"scanned", "pending"} from a full or recheck job's status counts (numbers only), or None."""
+    return _clamped(st, DOMAIN_COUNT_KEYS, "domains_")
+
+
+def host_counts(st):
+    """{"scanned", "waiting"} from a full or recheck job's status counts (numbers only), or None: the live hosts that
+    may reach the active phases, and the hosts waiting for approval."""
+    return _clamped(st, HOST_COUNT_KEYS, "hosts_")

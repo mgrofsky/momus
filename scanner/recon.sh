@@ -9,8 +9,8 @@
 #        recon.sh --print-config                                            print the resolved profiles and tool numbers
 #
 # Scope ($SCAN_ROOT/scope, see pipeline/scope.py): domains.txt (required), exclude.txt, owned_ranges.txt,
-# approved_hosts.txt, ownership.json (statement + DNS proof per apex, written by pipeline/approve.py),
-# approval.json (inventory approved; without it the run is inventory-only), profile.json (optional profiles).
+# approved_hosts.txt (host names an admin approved for active phases), ownership.json (statement + DNS proof per apex,
+# written by pipeline/approve.py), profile.json (optional profiles).
 # Every target list is passed through scope.py immediately before the tool that uses it; rejections are logged to
 # scope_rejected.jsonl and the hosts actually handed to each source are written to coverage/<source>.txt.
 #
@@ -25,14 +25,14 @@
 # recheck/base_run so ingest marks fixed only what was re-tested and carries the rest forward.
 #
 # Targeted check (--cve-check JOB_FILE, the cve-check job; JOB_FILE holds {"cves": [...], "hosts": [...]}): phase 0
-# as below, with a failed DNS proof or a missing approval refusing the job; then phase 8 only (phase_cve_check, with
+# as below, with a failed DNS proof refusing the job; then phase 8 only (phase_cve_check, with
 # pipeline/cve_check.py): every host through the name gate, a dnsx lookup, the CNAME and address gates and the
 # hold-back, every CVE id through the template index, then nuclei with only the indexed templates for those ids on the
 # URLs the newest snapshot holds for those hosts. Any refusal writes cve_check_result.json {"refused": CODE} and ends
 # the run with exit code 3 before any request reaches a host. No discovery, no port scan, no TLS scan, no other pass.
 #
 # Phases:
-#   0 start       ownership rule, profiles, scope check, DNS proof re-check of every apex, approval check
+#   0 start       ownership rule, profiles, scope check, DNS proof re-check of every apex
 #   1 enumerate   seed names ($SCAN_SEED_DIR/seed_hosts.txt, untrusted) + subfinder + assetfinder + crt.sh + dnsrecon
 #                 -> name gate -> subdomains.txt
 #   2 resolve     dnsx (A/AAAA/CNAME) -> dns.jsonl ; apex MX/TXT/NS/CAA/SOA + _dmarc -> dns_apex.jsonl ;
@@ -40,10 +40,12 @@
 #   3 probe       httpx-toolkit on hosts whose every address passes the address gate -> httpx.jsonl
 #   4 classify    classify.py -> assets.jsonl + target lists (owned / cdn_fronted / unverified / third_party)
 #   5 fingerprint whatweb + wafw00f on live URLs + enrich.py (ASN, end-of-life feeds) -> technology inventory
-#   --- inventory-only stops here (also when scope/approval.json is missing) ---
+#   --- an inventory job (--inventory-only) stops here ---
+#   hold-back     approve.py hold-back: live hosts classed unverified (not in an owned range, no provider match, not in
+#                 approved_hosts.txt) wait for approval; every gate from here on refuses them -> held_back.json
 #   6 portscan    nmap on addresses that pass scope.portscan_allowed only
-#   7 tls         sslscan on every https host
-#   8 nuclei      owned+cdn_fronted+unverified: non-intrusive set ; third_party: takeover/misconfig/dns ;
+#   7 tls         sslscan on every https host that is not held back
+#   8 nuclei      owned+cdn_fronted: non-intrusive set ; third_party: takeover/misconfig/dns ;
 #                 fp: info-level technology-detect templates (inventory only, never a finding) ;
 #                 stack: per host, the indexed templates whose product is mapped from a component detected on that
 #                 host in this run (pipeline/stack.py, config/stack_products.txt)
@@ -248,13 +250,10 @@ gate(){
 # called only from the phase functions, which are started by name; shellcheck cannot follow that
 # shellcheck disable=SC2329
 cover_reset(){ local s; for s in "$@"; do : > "$RUN_DIR/coverage/$s.txt"; done; }
-# the approval must carry the inventory it was bound to, and that inventory must cover at least one domain in the
-# scope as it is now (in lab mode: every lab target); a domain it does not cover is held back. approve.py is the one
-# place that decides
-approval_ok(){
-  local lab=(); [ "$LAB" -eq 1 ] && lab=(--lab-targets-file "$TARGETS_FILE")
-  python3 -I -B "$PIPE/approve.py" --root "$BASE" --scope "$SCOPE" check-approval "${lab[@]}" >/dev/null 2>>"$LOG"
-}
+# active phases run only after the hold-back of this run wrote held_back.json (approve.py hold-back)
+# called only from the phase functions, which are started by name; shellcheck cannot follow that
+# shellcheck disable=SC2329
+held_back_ok(){ [ -f "$RUN_DIR/held_back.json" ]; }
 exclude_tags(){
   # fail closed: nuclei never runs with an empty excluded-tags list
   [ -r "$EXCLUDE_TAGS_FILE" ] || { echo "excluded-tags file $EXCLUDE_TAGS_FILE missing or unreadable" >&2; return 1; }
@@ -279,8 +278,8 @@ pg_write(){
       else ph="$ph${ph:+,}\"$n\":[${PG_S[$n]}]"; fi
     done
     for k in $PG_KEYS; do v="PG_C_$k"; c="$c${c:+,}\"$k\":${!v}"; done
-    printf '{"phase":%d,"tool":"%s","inventory_only":%d,"approved":%d,"phases":{%s},"counts":{%s}}\n' \
-      "$PG_PHASE" "$PG_TOOL" "$INVENTORY_ONLY" "$APPROVED" "$ph" "$c" > "$RUN_DIR/.progress.json.tmp" \
+    printf '{"phase":%d,"tool":"%s","inventory_only":%d,"phases":{%s},"counts":{%s}}\n' \
+      "$PG_PHASE" "$PG_TOOL" "$INVENTORY_ONLY" "$ph" "$c" > "$RUN_DIR/.progress.json.tmp" \
       && mv -f "$RUN_DIR/.progress.json.tmp" "$RUN_DIR/progress.json"
   } >/dev/null 2>&1
   return 0
@@ -335,9 +334,8 @@ refuse(){ printf '{"refused": "%s"}\n' "$1" > "$RUN_DIR/cve_check_result.json"; 
 
 trap 'log "signal received"; finish 130' INT TERM
 NUCLEI_TEMPLATES=$(python3 -I -B -c 'import json,os;print(json.load(open(os.path.expanduser("~/.config/nuclei/.templates-config.json")))["nuclei-templates-directory"])' 2>/dev/null || echo "$HOME/.local/nuclei-templates")
-APPROVED=0
 
-# ---------------------------------------------------------------- 0 start: rule, profiles, scope, DNS proof, approval
+# ---------------------------------------------------------------- 0 start: rule, profiles, scope, DNS proof
 pg_start 0
 log "rule: $(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import scope; print(scope.OWNERSHIP_RULE)' "$PIPE")"
 log "$PROFILE_LINE"
@@ -368,13 +366,6 @@ else
   log "dns proof: $(count apexes.txt) of $(count scope_apexes.txt) apex(es) usable: $(paste -sd, - < apexes.txt)"
 fi
 rm -f "$RUN_DIR/held_back.json"
-if approval_ok; then APPROVED=1; fi
-[ -z "$CVE_JOB" ] || [ "$APPROVED" -eq 1 ] || refuse no-approval
-if [ "$INVENTORY_ONLY" -eq 0 ] && [ "$APPROVED" -eq 0 ]; then
-  [ -z "$RECHECK_BASE" ] || fatal "--recheck runs active phases and needs a valid scope/approval.json (pipeline/approve.py inventory RUN_ID --by NAME)"
-  INVENTORY_ONLY=1; INVENTORY_REASON="no valid scope/approval.json"
-  log "inventory-only: scope/approval.json is missing or invalid (not bound to an inventory that covers this scope); no port scan, no nuclei. Review this run's inventory, then: approve.py inventory $RUN_ID --by 'Your Name'"
-fi
 APEXES=$(cat apexes.txt)
 
 # ---------------------------------------------------------------- 1 enumerate
@@ -641,7 +632,7 @@ print("\n".join(sorted(best.values())))' > waf_targets_raw.txt
 # shellcheck disable=SC2329
 phase_portscan(){
   cover_reset nmap
-  approval_ok || { echo "no valid scope/approval.json: port scan refused"; return 1; }
+  held_back_ok || { echo "no held_back.json for this run: port scan refused"; return 1; }
   grep -v ':' owned_ips.txt > owned_ips_v4_raw.txt || true   # nmap needs -6 for IPv6; dual-stack hosts are covered via v4
   gate portscan portscan owned_ips_v4_raw.txt owned_ips_v4.txt nmap || return 1
   if [ "$(count owned_ips_v4.txt)" -eq 0 ]; then echo "no IPv4 addresses approved for port scans; skipping nmap"; return 0; fi
@@ -673,6 +664,7 @@ phase_portscan(){
 # shellcheck disable=SC2329
 phase_tls(){
   cover_reset sslscan
+  held_back_ok || { echo "no held_back.json for this run: TLS scan refused"; return 1; }
   gate tls hostports https_hosts.txt sslscan_targets.txt sslscan || return 1
   if [ "$(count sslscan_targets.txt)" -eq 0 ]; then echo "no https hosts"; return 0; fi
   # One XML per host, SSLSCAN_PARALLEL at a time; ingest merges sslscan*.xml.
@@ -737,8 +729,7 @@ phase_cve_check(){
   local templates=${SCAN_NUCLEI_TEMPLATES:-$NUCLEI_TEMPLATES}
   [ -d "$templates" ] || { echo "nuclei templates directory $templates not found (templates are baked into the image)"; return 1; }
   local lab=() rc
-  [ "$LAB" -eq 1 ] && lab=(--lab-targets-file "$TARGETS_FILE")
-  [ "$LAB" -eq 1 ] && [ -n "${SCAN_LAB_TEMPLATES:-}" ] && lab+=(--lab-templates "$SCAN_LAB_TEMPLATES")
+  [ "$LAB" -eq 1 ] && [ -n "${SCAN_LAB_TEMPLATES:-}" ] && lab=(--lab-templates "$SCAN_LAB_TEMPLATES")
   python3 -I -B "$PIPE/cve_check.py" names --scope "$SCOPE" --run-dir "$RUN_DIR" --job "$CVE_JOB"; rc=$?
   [ "$rc" -eq 3 ] && finish 3
   [ "$rc" -eq 0 ] || return 1
@@ -780,7 +771,7 @@ phase_nuclei(){
   # coverage per pass: a finding is only marked fixed by a pass that could have observed it (ingest.py)
   cover_reset nuclei nuclei_tp nuclei_dns nuclei_fp nuclei_stack
   rm -f nuclei_errors_*.jsonl nuclei_failed_passes.txt nuclei_stack.jsonl stack_targets.txt stack_plan.json stack_result.json
-  approval_ok || { echo "no valid scope/approval.json: nuclei refused"; return 1; }
+  held_back_ok || { echo "no held_back.json for this run: nuclei refused"; return 1; }
   local etags
   etags=$(exclude_tags) || return 1
   etags=$etags${PROFILE_ETAGS:+,$PROFILE_ETAGS}
@@ -876,7 +867,7 @@ PY
   fi
   pass_done fp
   if want stack; then
-    # stack pass: per host of class owned, cdn_fronted or unverified, the indexed templates whose declared product
+    # stack pass: per host that reaches nuclei (class owned or cdn_fronted, not held back), the indexed templates whose declared product
     # config/stack_products.txt maps from a component detected on that host in this run (pipeline/stack.py). Template
     # files are named one by one (-t), plain HTTP templates only (-pt http), the excluded tags and the profile's as in
     # every pass; hosts with the same list share one call; the tech pass's rates. Each call's -stats lines give the
@@ -919,10 +910,10 @@ PY
 phase_manifest(){
   local rc=${1:-0}
   python3 -I -B - "$RUN_DIR" "$RUN_ID" "$rc" "$INVENTORY_ONLY" "${SCAN_NUCLEI_TEMPLATES:-$NUCLEI_TEMPLATES}" "$NUCLEI_PASSES" "$RECHECK_BASE" \
-    "$CHECK_PROFILE" "$RATE_PROFILE" "$PROFILE_SOURCE" "$INVENTORY_REASON" "$LAB" "${LAB_NET:-}" "$APPROVED" "$BASE" "$EVIDENCE_LEVEL" \
+    "$CHECK_PROFILE" "$RATE_PROFILE" "$PROFILE_SOURCE" "$INVENTORY_REASON" "$LAB" "${LAB_NET:-}" "$BASE" "$EVIDENCE_LEVEL" \
     "$([ -n "$CVE_JOB" ] && echo 1 || echo 0)" <<'PY'
 import sys,os,json,subprocess,glob,re
-run,run_id,rc,inv,tdir,passes,recheck_base,check_p,rate_p,prof_src,inv_reason,lab,lab_net,approved,root,evidence,cve=sys.argv[1:18]
+run,run_id,rc,inv,tdir,passes,recheck_base,check_p,rate_p,prof_src,inv_reason,lab,lab_net,root,evidence,cve=sys.argv[1:17]
 ANSI=re.compile(r"\x1b\[[0-9;]*[A-Za-z]"); VER=re.compile(r"\bv?\d+\.\d+(?:\.\d+)?\b")
 def ver(cmd):
     # the ProjectDiscovery tools print banners with colour codes on stderr and the version on a middle line
@@ -960,28 +951,6 @@ if lab=="1":
     try: lab_doc=json.load(open(os.path.join(run,"lab.json")))
     except Exception: lab_doc={}
     lab_doc={"lab":True,"cidr":lab_net,"targets":len(lab_doc.get("hosts",[])),"dns_proof":"not required in lab mode"}
-try:
-    appr=json.load(open(os.path.join(root,"scope","approval.json"))) if approved=="1" else None
-    appr={k:appr.get(k) for k in ("approved_at","inventory_run","approved_by")} if isinstance(appr,dict) else None
-except Exception: appr=None
-# the inventory this run recorded (approve.py binds an approval to it): domains covered (the apexes that passed the
-# DNS proof), lab targets, and every classified host with its addresses, class and, when classed by a CNAME suffix,
-# that suffix (via_cname). Only when classify succeeded.
-inventory=None
-if any(p.get("phase")==4 and p.get("rc")==0 for p in phases) and os.path.exists(os.path.join(run,"assets.jsonl")):
-    hosts={}
-    for l in open(os.path.join(run,"assets.jsonl"),errors="ignore"):
-        try: a=json.loads(l)
-        except Exception: continue
-        if isinstance(a,dict) and a.get("hostname"):
-            hosts[a["hostname"]]={"ips":sorted(set(a.get("ips") or [])),"class":a.get("class")}
-            if isinstance(a.get("via_cname"),str) and a.get("class") in ("cdn_fronted","third_party"):
-                hosts[a["hostname"]]["via_cname"]=a["via_cname"]   # classed by its CNAME suffix (classify.py)
-    labt=[]
-    if lab=="1":
-        try: labt=sorted(json.load(open(os.path.join(run,"lab.json"))).get("hosts",[]))
-        except Exception: labt=[]
-    inventory={"domains":sorted(lines("apexes.txt")),"lab_targets":labt,"hosts":hosts}
 try: held=json.load(open(os.path.join(run,"held_back.json")))
 except Exception: held=None
 try: dnsv=json.load(open(os.path.join(run,"dns_verification.json")))
@@ -1013,9 +982,7 @@ m={
  "check_profile":check_p,"rate_profile":rate_p,"profile_source":prof_src,
  "evidence":evidence,
  "lab":lab_doc,
- "approval":appr,
- "inventory":inventory,
- "held_back":({"inventory_run":held.get("inventory_run"),"count":len(held.get("hosts") or {}),
+ "held_back":({"count":len(held.get("hosts") or {}),"scanned":held.get("scanned") if isinstance(held.get("scanned"),int) else 0,
                "domains":{k:len(v) for k,v in (held.get("domains") or {}).items() if isinstance(v,list)}} if isinstance(held,dict) else None),
  "dns_verification":dnsv,
  "seed":seed,
@@ -1050,16 +1017,17 @@ run_phase 2 resolve
 run_phase 3 probe
 run_phase 4 classify
 run_phase 5 fingerprint
-if [ "$INVENTORY_ONLY" -eq 1 ]; then log "inventory-only ($INVENTORY_REASON): stopping after fingerprint (no port scan, no nuclei)"; finish 0; fi
-# Hosts the approved inventory did not list, whose address moved outside the owned and provider ranges (CDN and
-# third-party hosts classed by a CNAME still under the same suffix excepted), or under a verified domain the approved
-# inventory did not cover, are held back: from here on every scope gate refuses them (held_back.json), so they reach
-# no active tool this run.
-HB_LAB=(); [ "$LAB" -eq 1 ] && HB_LAB=(--lab-targets-file "$TARGETS_FILE")
+if [ "$INVENTORY_ONLY" -eq 1 ]; then log "inventory job: stopping after fingerprint (no port scan, no TLS scan, no nuclei)"; finish 0; fi
+# Live hosts classed unverified (no address in an owned range, no provider match, not in approved_hosts.txt) wait for
+# an admin to approve them: from here on every scope gate refuses them (held_back.json), so they reach no active tool
+# this run. An approved host is scanned at the addresses it resolves to in this run.
 # the hold-back decides which hosts the active phases may reach: the port scan lane starts here, when phase 6 will run
-if pg_will_run 6; then pg_start 6; pg_tool hold-back; fi
-python3 -I -B "$PIPE/approve.py" --root "$BASE" --scope "$SCOPE" hold-back --run-dir "$RUN_DIR" --config "$CONF" "${HB_LAB[@]}" >>"$LOG" 2>&1 \
-  || fatal "could not decide which hosts the approved inventory covers; no active phase runs"
+# (only when an active phase will run: a run limited to earlier phases has nothing to hold back)
+if pg_will_run 6 || pg_will_run 7 || pg_will_run 8; then
+  if pg_will_run 6; then pg_start 6; pg_tool hold-back; fi
+  python3 -I -B "$PIPE/approve.py" --root "$BASE" --scope "$SCOPE" hold-back --run-dir "$RUN_DIR" >>"$LOG" 2>&1 \
+    || fatal "could not decide which hosts wait for approval; no active phase runs"
+fi
 run_phase 6 portscan
 run_phase 7 tls
 run_phase 8 nuclei

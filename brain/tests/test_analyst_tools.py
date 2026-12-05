@@ -28,9 +28,8 @@ def ctx(tmp_path, capsys):
     s = lab_settings(tmp_path)
     fixtures.build_published(s.published_dir, hostile=True)
     with open(os.path.join(s.published_dir, "held_back.json"), "w") as fh:
-        json.dump({"schema": "momus-held-back-v1", "run_id": "full-2", "inventory_run": "inv-1",
-                   "hosts": [{"host": "new.demo.test", "reason": "new-since-approved-inventory", "approved_ips": [], "current_ips": ["10.89.47.20"]}],
-                   "domains": []}, fh)
+        json.dump({"schema": "momus-held-back-v2", "updated_at": "2030-01-01T00:00:00Z", "run_id": "full-2",
+                   "hosts": [{"host": "new.demo.test", "reason": "not-approved", "ips": ["10.89.47.20"]}]}, fh)
     create_app(s, start_background=False)
     from app import db as dbm
     w = dbm.connect(s.db_path)

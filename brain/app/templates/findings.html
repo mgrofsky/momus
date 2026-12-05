@@ -26,6 +26,7 @@
   {% set base = {"band": p.band or "", "state": p.state or "", "domain": p.domain or "", "class": p.klass or "", "source": p.source or "", "confidence": p.confidence or "", "marked": p.marked or "", "sort": p.sort, "host": p.host or ""} %}
   <p class="pager">{% if p.page > 1 %}<a href="?{{ dict(base, page=p.page - 1)|urlencode }}">Previous</a>{% endif %}
   {% if d.total > p.page * 100 %}<a href="?{{ dict(base, page=p.page + 1)|urlencode }}">Next</a>{% endif %}</p>
+  {% elif d.no_authorized_host and d.snapshot.state in ("ok", "empty", "none") %}<p class="empty no-authorized-host">No findings yet: no host is approved for port scans, TLS scans, and templates. Approve the hosts waiting on the <a href="/scope#waiting">Scope page</a>, then queue a full run.</p>
   {% elif d.snapshot.state == "ok" %}<p class="empty">No findings match.</p>
   {% endif %}
 </div>

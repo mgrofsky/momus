@@ -11,15 +11,15 @@ Outputs (in --run-dir): assets.jsonl plus target lists:
    owned_urls / cdn_urls / tp_urls / unverified_urls / all_urls / https_hosts          (.txt)
 
 Classes:
-  owned        an address in owned_ranges.txt, or the host is in approved_hosts.txt -> full non-intrusive scan; the
-               port scan still needs scope.portscan_allowed (recon.sh applies it to owned_ips.txt)
+  owned        an address in owned_ranges.txt, or (when no provider class applies) the host is in
+               approved_hosts.txt -> full non-intrusive scan; the port scan still needs scope.portscan_allowed
+               (recon.sh applies it to owned_ips.txt)
   cdn_fronted  behind Cloudflare/Akamai/etc. edge IPs -> web checks (the app is yours), NO port scan of edge IPs
   third_party  CNAME chain ends at a SaaS/hosting provider, or the A record sits in a provider range listed in
                third_party_ranges.txt -> passive + HTTP fingerprint + takeover/misconfig only, no port scan
-  (cdn_fronted and third_party hosts classed by a CNAME suffix carry "via_cname": that suffix. The approved
-  inventory keeps it, and such a host is not held back for an edge address change while its CNAME stays under the
-  same suffix: see scope.compute_held_back.)
-  unverified   matches no provider list and no owned range: unknown is not owned -> web checks, NO port scan
+  (cdn_fronted and third_party hosts classed by a CNAME suffix carry "via_cname": that suffix.)
+  unverified   matches no provider list, no owned range, and is not in approved_hosts.txt: unknown is not owned ->
+               inventory only; held back from every active phase as not-approved (scope.compute_held_back)
   internal     an address that may never be scanned (RFC1918, CGNAT 100.64/10, loopback, link-local, ...), alone or
                next to public ones -> never probed; reported as an information-disclosure finding
   dead         enumerated but does not resolve -> recorded for trend, never touched
@@ -177,8 +177,6 @@ def main():
             r["class"] = "internal"; r["reason"] = "private/internal IP next to public ones: " + ",".join(blocked(h, r["ips"]))
         elif in_owned_ranges(r["ips"]):
             r["class"] = "owned"; r["reason"] = "ip in owned_ranges"
-        elif h in gate.approved_hosts:
-            r["class"] = "owned"; r["reason"] = "host in approved_hosts"
         elif (m := suffix_match(r["cnames"], cdn_suffixes)):
             r["class"] = "cdn_fronted"; r["reason"] = f"cname -> {m}"; r["via_cname"] = m
         elif (m := suffix_match(r["cnames"], tp_suffixes)):
@@ -187,8 +185,11 @@ def main():
             r["class"] = "third_party"; r["reason"] = f"ip in third_party_ranges ({m})"
         elif edge:
             r["class"] = "cdn_fronted"; r["reason"] = "cdn/waf edge: " + ",".join(edge)
+        elif h in gate.approved_hosts:
+            # after the provider checks: a CDN or third-party host keeps its class whatever approved_hosts.txt says
+            r["class"] = "owned"; r["reason"] = "host in approved_hosts"
         else:
-            # unknown is not owned: web checks only, never a port scan, until a human approves it
+            # unknown is not owned: inventory only (held back as not-approved) until an admin approves the name
             r["class"] = "unverified"; r["reason"] = "no owned range or provider match: " + ("direct A record" if not r["cnames"] else "cname -> " + r["cnames"][-1])
         out[r["class"]].append(h)
         assets.append(r)

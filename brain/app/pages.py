@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Resp
 from starlette.exceptions import HTTPException
 
 from . import audit, auth, flash as flashm, markdown, marks as marksm, published, qr, reasons, scope as scopem, services, totp, \
-    twofactor, watches as watchesm, live
+    twofactor, watches as watchesm
 from .db import iso as dbm_iso
 from .web import DOWNLOAD_CSP, Ctx, get_ctx, new_pre_token
 
@@ -248,8 +248,7 @@ def register(app):
     def overview(c: Ctx = Depends(get_ctx)):
         d = services.overview(c)
         from . import candidates
-        return render(c, "overview.html", nav="overview", d=d, bars=services.trend_bars(d["trend"]), notice=candidates.notice(c),
-                      overview_lines=live.OVERVIEW_LINES)
+        return render(c, "overview.html", nav="overview", d=d, bars=services.trend_bars(d["trend"]), notice=candidates.notice(c))
 
     def finding_params(request):
         q = request.query_params
@@ -737,7 +736,7 @@ def register(app):
             added = services.approve_unverified(c, confirm == "yes", digest=list_sha256)
         except scopem.ScopeError as e:
             return back(flash_url("/scope", err=str(e)))
-        return back(flash_url("/scope", msg=f"Hosts approved for port scans: {len(added)}. The next job carries them."))
+        return back(flash_url("/scope", msg=f"Hosts approved: {len(added)}. The next full run scans them."))
 
     @app.post("/scope/profile", include_in_schema=False)
     def scope_profile(check_profile: str = Form(None), rate_profile: str = Form(None), evidence: str = Form(None), c: Ctx = Depends(get_ctx)):

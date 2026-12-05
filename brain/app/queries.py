@@ -423,14 +423,6 @@ def domains(db):
     return run_id, rows
 
 
-def inventory(db, run_id):
-    """Hosts of one inventory run with class and addresses, for review before approval."""
-    rows = _rows(db, "SELECT hostname, apex, class, reason, ips, title, server FROM asset_observations WHERE run_id=? ORDER BY class, hostname LIMIT 5000", (run_id,))
-    for r in rows:
-        r["ips"] = listish(r.get("ips"))
-    return rows
-
-
 # ---------------------------------------------------------------- for the analyst's tools and the run brief
 def components(db, host=None, limit=200, scoped=False):
     """Components (software, version, end of life) of the latest run that has them, optionally for one host."""

@@ -4,13 +4,13 @@
 {% block body %}
 <h1>Overview</h1>
 {% include "_snapshot_state.html" %}
-{% if d.full_without_approval %}{% set fw = d.full_without_approval %}<p class="flash info approval-notice" data-notice="{{ fw.code }}">The last full run, <a href="/runs/{{ fw.job_id|urlencode }}"><code>{{ fw.job_id }}</code></a>, {{ overview_lines[fw.code] }} Queue an inventory run, then approve it on the <a href="/scope#approval">Scope page</a>.</p>{% endif %}
+
 {% if notice %}
 <section class="surface notice-new" aria-labelledby="notice-heading">
   <h2 id="notice-heading">New since you last looked</h2>
   <p class="note">{{ notice.count }} candidate CVE(s) first matched a detected version since you last marked them as seen. A candidate is a version match, not a finding.</p>
   <ul>{% for l in notice.lines %}<li><span class="notice-line">{{ l.text }}</span>{% if l.check_form.allowed %}
-    <form method="post" action="/checks" class="check-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="cve" value="{{ l.id }}"><input type="hidden" name="product" value="{{ l.product }}"><input type="hidden" name="version" value="{{ l.version }}"><input type="hidden" name="origin" value="overview"><button class="small">Check this</button>{% if l.check_form.hosts > 50 %} <span class="note">checks the first 50 of {{ l.check_form.hosts }} hosts</span>{% endif %}</form>{% else %} <span class="tag check-{{ l.check.code }}">{{ l.check.words }}</span>{% endif %}</li>{% endfor %}</ul>
+    <form method="post" action="/checks" class="check-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="cve" value="{{ l.id }}"><input type="hidden" name="product" value="{{ l.product }}"><input type="hidden" name="version" value="{{ l.version }}"><input type="hidden" name="origin" value="overview"><button class="small">Check this</button>{% if l.check_form.hosts > 50 %} <span class="note">checks the first 50 of {{ l.check_form.hosts }} hosts</span>{% endif %}</form>{% else %} <span class="tag check-{{ l.check.code }}">{{ l.check.words }}</span>{% if l.check_form.why == "no approved host" %} <a class="note no-approved-host" href="/scope#waiting">no approved host</a>{% endif %}{% endif %}</li>{% endfor %}</ul>
   <form method="post" action="/candidates/seen" class="row">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <a href="/candidates?new=1">See the new candidates</a>

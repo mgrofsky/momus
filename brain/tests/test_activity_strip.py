@@ -145,7 +145,7 @@ def note(text):
     ("full", lanes_upto(4, "recon:3-probe"), [live.NOTE_SCAN]),
     ("recheck", lanes_upto(4, "recon:3-probe"), [live.NOTE_SCAN]),
     ("full", lanes_upto(6, "recon:5-fingerprint", **{"recon:6-portscan": "no-approval", "recon:7-tls": "no-approval",
-                                                      "recon:8-nuclei": "no-approval"}), [live.NOTE_NO_APPROVAL]),
+                                                      "recon:8-nuclei": "no-approval"}), [live.NOTE_SCAN]),   # an old status file's skip reason
     ("inventory", lanes_upto(4, "recon:3-probe", **{"recon:6-portscan": "inventory", "recon:7-tls": "inventory",
                                                      "recon:8-nuclei": "inventory"}), [live.NOTE_INVENTORY]),
     ("full", lanes_upto(13, "report"), [live.NOTE_PUBLISHED_AUTO, live.NOTE_PUBLISHED]),

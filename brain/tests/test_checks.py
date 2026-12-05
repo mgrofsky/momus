@@ -164,14 +164,12 @@ def test_every_candidate_row_shows_one_of_the_fixed_words(settings, admin):
 
 # ---------------------------------------------------------------- "Check this"
 def ready(settings, admin):
-    """Candidates, the index, a domain with its statement and an approved inventory: a check can be queued."""
+    """Candidates on owned hosts, the index, and a domain with its statement: a check can be queued."""
     setup_seen(settings, admin)
     publish_index(settings.published_dir)
     K.refresh(settings)
     add_domain(admin, "demo.test")
     finish_all(settings)
-    finish(settings, "inv-1", "done", "inventory")
-    assert "err=" not in admin.post("/scope/approve", data={"inventory_run": "inv-1"}).headers["location"]
 
 
 def check_form(cve=SAFE, **kw):
@@ -191,7 +189,7 @@ def test_check_this_queues_a_job_on_the_candidates_own_hosts(settings, admin):
     name, doc = the_job(settings)
     assert doc["type"] == "cve-check" and doc["options"] == {"cves": [SAFE], "hosts": sorted(HOSTS)}
     job = scanner_accepts(settings, name)                     # the scanner's own validation accepts it
-    assert job["options"]["hosts"] == sorted(HOSTS) and job["scope"]["approval"]["inventory_run"] == "inv-1"
+    assert job["options"]["hosts"] == sorted(HOSTS) and "approval" not in job["scope"]
     db = dbm.connect(settings.db_path)
     try:
         row = db.execute("SELECT action, detail FROM audit_log WHERE target=?", (doc["id"],)).fetchone()
@@ -238,14 +236,14 @@ def test_check_this_refusals(settings, admin, monkeypatch):
         db.close()
 
 
-def test_no_check_without_an_index_or_an_approval(settings, admin):
+def test_no_check_without_an_index(settings, admin):
     setup_seen(settings, admin)
     add_domain(admin, "demo.test")
     finish_all(settings)
     assert "err=check-no-index" in admin.post("/checks", data=check_form()).headers["location"]
     publish_index(settings.published_dir)
     K.refresh(settings)
-    assert "err=check-needs-approval" in admin.post("/checks", data=check_form()).headers["location"]
+    assert "err=" not in admin.post("/checks", data=check_form()).headers["location"]     # no inventory approval is needed
 
 
 def test_more_than_fifty_hosts_checks_the_first_fifty_and_says_so(settings, admin):
@@ -264,8 +262,6 @@ def test_more_than_fifty_hosts_checks_the_first_fifty_and_says_so(settings, admi
     assert "checks the first 50 of 60 hosts" in cell(admin.get("/candidates").text, SAFE)
     add_domain(admin, "demo.test")
     finish_all(settings)
-    finish(settings, "inv-1", "done", "inventory")
-    admin.post("/scope/approve", data={"inventory_run": "inv-1"})
     assert "err=" not in admin.post("/checks", data=check_form()).headers["location"]
     assert the_job(settings)[1]["options"]["hosts"] == sorted(many)[:50]
 

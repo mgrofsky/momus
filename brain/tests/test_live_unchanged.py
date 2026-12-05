@@ -128,6 +128,8 @@ def test_malformed_or_wrong_hash_answers_200(admin, route):
     h = tag(poll(admin, path).text)
     other = "0123456789abcdef" if h != "0123456789abcdef" else "fedcba9876543210"
     for bad in ("", h.upper(), h + "0", h[:-1], "x" * 16, "g" * 16, h + "," + h, "z" * 5000, other, "0x" + h[2:]):
+        if bad == h:                                 # h.upper() of an all-digit hash is the hash itself
+            continue
         r = poll(admin, path, bad)
         assert r.status_code == 200 and tag(r.text) == h, bad[:40]
     r = poll(admin, path, "deadbeefdeadbeef0")

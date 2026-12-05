@@ -28,8 +28,7 @@ def snap_info(c):
 
 
 def overview(c):
-    out = {"snapshot": snap_info(c), "scanner": heartbeat(c), "counts": None, "latest": None, "trend": [], "top": [],
-           "full_without_approval": last_full_without_approval(c)}
+    out = {"snapshot": snap_info(c), "scanner": heartbeat(c), "counts": None, "latest": None, "trend": [], "top": []}
     if c.snap is None:
         return out
     out["counts"] = queries.band_counts(c.snap)
@@ -62,7 +61,8 @@ def trend_bars(trend, width=600, height=120):
 
 
 def findings(c, p):
-    out = {"snapshot": snap_info(c), "rows": [], "total": 0, "facets": {"domains": [], "classes": []}, "filters": p}
+    out = {"snapshot": snap_info(c), "rows": [], "total": 0, "facets": {"domains": [], "classes": []}, "filters": p,
+           "no_authorized_host": no_authorized_host(c)}
     if c.snap is None:
         return out
     m = marksm.with_staleness(c.db, c.snap)
@@ -171,17 +171,6 @@ def page_number(v):
     return int(v) if isinstance(v, str) and v.isascii() and v.isdigit() and 0 < len(v) <= 4 else 1
 
 
-def _document_approvals(c, ids):
-    """{job id: jobs.document_approval} for the brain's own rows of these jobs."""
-    from . import jobs
-    ids = [x for x in ids if isinstance(x, str)]
-    if not ids:
-        return {}
-    rows = c.db.execute("SELECT id, document FROM jobs WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(ids),))
-    return {r["id"]: jobs.document_approval(r["document"]) for r in rows}
-
-
-AHEAD_STATES = ("written", "queued", "running", "cancelling")
 NOT_FINAL = ("written", "queued", "running")      # the brain's and the scanner's states of a job that has not ended
 
 
@@ -205,41 +194,6 @@ def cancel_view(c, j, asked_before=None, abandoned=False, known=True):
     return j
 
 
-def approval_case(st, doc_approval, snap_kind):
-    """Whether a full job runs (or ran) as an inventory for want of an approval, and what may be said of it:
-    None, or {"code": "no-approval" | "not-valid", "when": "ahead" | "done" | "ended"}.
-    Evidence, any of: the status file's lanes skipped for "no-approval"; the brain's job document carries no approval;
-    the snapshot records the job's run as an inventory (the scanner records a full job as an inventory only for want of
-    an approval). code is "no-approval" when the brain's job document says the job carried none, otherwise the general
-    "not-valid". when: "ahead" while the job is written, queued or running (what it does); "done" (what it did);
-    "ended" for a job that failed, was interrupted, or has an unknown state (nothing is claimed about what ran). A
-    refused or abandoned job ran nothing: None."""
-    state = st.get("state")
-    if st.get("type") != "full" or state in ("rejected", "abandoned"):
-        return None
-    if not (st.get("no_approval") or doc_approval is False or snap_kind == "inventory"):
-        return None
-    return {"code": "no-approval" if doc_approval is False else "not-valid",
-            "when": "ahead" if state in AHEAD_STATES else "done" if state == "done" else "ended"}
-
-
-def _snap_kinds(c, run_ids):
-    ids = [x for x in run_ids if isinstance(x, str)]
-    return queries.run_kinds(c.snap, ids) if c.snap is not None and ids else {}
-
-
-def last_full_without_approval(c):
-    """{"job_id", "code"} for the newest finished full job when it ran as an inventory for want of an approval and no
-    approval is in force now (approval_case, the job page's decision); otherwise None."""
-    if scopem.approval(c.db):
-        return None
-    st = next((x for x in published.all_status(c.settings.published_dir) if x.get("type") == "full" and x.get("state") == "done"), None)
-    if st is None:
-        return None
-    case = approval_case(st, _document_approvals(c, [st["job_id"]]).get(st["job_id"]), _snap_kinds(c, [st.get("run_id")]).get(st.get("run_id")))
-    return {"job_id": st["job_id"], "code": case["code"]} if case else None
-
-
 def domains(c):
     out = {"snapshot": snap_info(c), "run_id": None, "rows": []}
     if c.snap is not None:
@@ -253,6 +207,7 @@ def runs(c, runs_page=1, jobs_page=1):
     for s in sts:
         j = mine.get(s["job_id"])
         s["domains"] = published.domain_counts(s) if s.get("type") in ("full", "recheck") else None
+        s["hosts"] = host_counts(s)
         s["created_by"] = j["created_by"] if j else None
         s["trigger"] = j["trigger"] if j else None
         if s.get("type") == "cve-check":       # per CVE and per host, host names from the brain's own job document
@@ -279,15 +234,9 @@ def runs(c, runs_page=1, jobs_page=1):
     page_jobs = jobs_all[(jp - 1) * JOBS_PER_PAGE:jp * JOBS_PER_PAGE]
     for j in page_jobs:        # report folders are listed only for the jobs on this page
         j["reports"] = published.report_files(c.settings.published_dir, j.get("run_id")) if j["state"] == "done" and j.get("run_id") else []
-    full = [j for j in page_jobs if j.get("type") == "full"]
-    docs = _document_approvals(c, [j["job_id"] for j in full])
-    kinds = _snap_kinds(c, [j.get("run_id") for j in full])
     asked = jobsm.cancel_requested(c.db, [j["job_id"] for j in page_jobs])
     for j in page_jobs:
         cancel_view(c, j, asked, abandoned=bool((mine.get(j["job_id"]) or {}).get("abandoned_at")), known=j["job_id"] in mine)
-    for j in page_jobs:        # labeled only while it runs and once done: a failed or interrupted job claims nothing
-        case = approval_case(j, docs.get(j["job_id"]), kinds.get(j.get("run_id")))
-        j["inventory_only"] = bool(case and case["when"] != "ended")
     # the job in flight, when a Cancel run button applies to it (the same check that blocks queueing)
     cur = jobsm.in_flight(c.settings, c.scanner)
     cj = job_record(c, cur) if cur and published.is_id(cur) else None
@@ -320,7 +269,6 @@ def job_record(c, job_id):
     j["trigger"] = row["trigger"] if row else None
     from . import jobs as jobsm
     cancel_view(c, j, jobsm.cancel_requested(c.db, [job_id]), abandoned=bool(row and row.get("abandoned_at")), known=row is not None)
-    j["document_approval"] = jobsm.document_approval(row["document"]) if row else None
     if j.get("type") == "cve-check":
         from . import checks
         j["check"] = checks.run_view(st, row["document"] if row else None)
@@ -334,34 +282,20 @@ def job(c, job_id):
         return None
     j["domains"] = published.domain_counts(j) if j.get("type") in ("full", "recheck") and not j.get("no_status") else None
     j["reports"] = published.report_files(c.settings.published_dir, j.get("run_id")) if j["state"] == "done" and j.get("run_id") else []
+    j["hosts"] = host_counts(j) if not j.get("no_status") else None
     j["live"] = live.view(j, {r["name"] for r in scopem.domains(c.db) if r["kind"] == "domain"})
-    kind = _snap_kinds(c, [j.get("run_id")]).get(j.get("run_id")) if j.get("type") == "full" else None
-    j["approval_notice"], j["approval_line"] = approval_notice(j, kind)
     return j
 
 
-def approval_notice(j, snap_kind=None):
-    """(notice, line). notice: {"code": a key of live.APPROVAL_NOTICES, "text": its sentence} when a full or recheck job
-    did not get its active phases, or some of them, for want of an approval that covers the scope; line: one sentence of
-    live.APPROVAL_LINES for a full job that failed or was interrupted and carried no valid approval. Reads the
-    scanner's state and, for a refused job, the start of its fixed reason; approval_case (the same decision as the Runs
-    list and the Overview); and the domain counts. Nothing from the status file is shown: the sentences are the brain's."""
-    if j.get("type") not in ("full", "recheck"):
-        return None, None
-    if j.get("state") == "rejected":
-        reason = j.get("reason") or ""
-        code = next((code for prefix, code in live.APPROVAL_REFUSALS if reason.startswith(prefix)), None)
-        return ({"code": code, "text": live.APPROVAL_NOTICES[code]} if code else None), None
-    case = approval_case(j, j.get("document_approval"), snap_kind)
-    if case and case["when"] == "ended":
-        return None, live.APPROVAL_LINES[case["code"]]
-    if case:
-        code = case["code"] + ("-ahead" if case["when"] == "ahead" else "")
-        return {"code": code, "text": live.APPROVAL_NOTICES[code]}, None
-    n = (j.get("domains") or {}).get("held_back")
-    if n and j.get("state") == "done":
-        return {"code": "held-back", "text": live.APPROVAL_NOTICES["held-back"].format(n=n)}, None
-    return None, None
+def host_counts(st):
+    """{"scanned", "waiting", "scanned_text", "waiting_text"} for a done full or recheck job whose status file has both
+    counts (numbers only, worded by live.HOSTS_SCANNED and live.HOSTS_WAITING), or None."""
+    if st.get("type") not in ("full", "recheck") or st.get("state") != "done":
+        return None
+    hc = published.host_counts(st)
+    if hc is None:
+        return None
+    return {**hc, "scanned_text": live.HOSTS_SCANNED.format(n=hc["scanned"]), "waiting_text": live.HOSTS_WAITING.format(n=hc["waiting"])}
 
 
 def _active(j):
@@ -405,59 +339,84 @@ def scope_page(c):
         # the part of the record name before the domain, which most DNS panels ask for (e.g. "_scan-verify")
         tn = (d["published"] or {}).get("txt_name")
         d["txt_short"] = tn[:-len(d["name"]) - 1] if tn and tn.endswith("." + d["name"]) else None
-    appr = scopem.approval(c.db)
     out = {"domains": doms, "scope_status_at": ss["updated_at"] if ss else None, "notice": ss["notice"] if ss else None,
-           **scopem.lists(c.db), "profile": scopem.profile(c.db), "approval": appr, "approvable": jobs.approvable(c)[:5],
-           "inventory_run": None, "inventory": [], "awaiting": [], "held_back": published.held_back(pub), "unverified": [],
+           **scopem.lists(c.db), "profile": scopem.profile(c.db),
            "snapshot": snap_info(c), "scanner": heartbeat(c), "sync_pending": jobs.sync_pending(c.db), "lab": c.lab}
-    # what the scanner held back in its latest full or recheck run, when that run used the approval in force: the
-    # scanner's own comparison (hosts, the addresses the approved inventory listed and the addresses seen now)
-    awaiting = {}
-    hb = out["held_back"]
-    current = bool(hb and appr and hb["inventory_run"] == appr["inventory_run"])
-    if current:
-        for h in hb["hosts"]:
-            awaiting[h["host"]] = {"hostname": h["host"], "why": h["why"] + f" (held back by the scanner in run {hb['run_id']})",
-                                   "ips": h["current_ips"], "before": h["approved_ips"] if h["reason"] == "address-changed" else []}
-    held_domains = set(hb["domains"]) if current else set()
-    other_domains = set(hb.get("other_domains") or ()) if current else set()
-    for d in doms:
-        d["held_back"] = (published.HELD_DOMAIN_TEXT if d["name"] in held_domains else
-                          "Held back by the scanner: " + published.UNKNOWN_REASON + "." if d["name"] in other_domains else None)
+    out["waiting"] = waiting_hosts(c)
+    out["waiting_sha256"] = scopem.list_digest(r["hostname"] for r in out["waiting"])
     out["domain_counts"] = latest_domain_counts(pub)
-    if c.snap is not None:
-        inv = queries.latest_run(c.snap, ("inventory",))
-        if inv:
-            out["inventory_run"] = inv["run_id"]
-            out["inventory"] = queries.inventory(c.snap, inv["run_id"])
-        run_id, rows = queries.assets(c.snap)
-        approved = set(x["hostname"] for x in out["approved_hosts"])
-        out["unverified"] = [r for r in rows if r.get("class") == "unverified" and r["hostname"] not in approved]
-        for r in rows:
-            if r["hostname"] in awaiting:
-                awaiting[r["hostname"]]["class"] = r.get("class")
-    out["unverified_sha256"] = scopem.list_digest(r["hostname"] for r in out["unverified"])
-    out["awaiting"] = sorted(awaiting.values(), key=lambda x: x["hostname"])
     out["refresh"] = scope_waiting(c, doms, out["sync_pending"])
     return out
 
 
-def unverified_hosts(c):
-    """The names on the Scope page's "Unverified hosts" card: hosts the newest snapshot classes unverified that are
-    not approved hosts, in the page's order."""
+# ---------------------------------------------------------------- the one approval: the approved-hosts list
+# A host gets the port scan, TLS scan, and templates when the newest snapshot classes it owned (an owned range or an
+# approved host), cdn_fronted or third_party, and it is not waiting. A host waits when the snapshot classes it
+# unverified, or the scanner's held_back.json lists it, and it is not an approved host.
+AUTHORIZED_CLASSES = ("owned", "cdn_fronted", "third_party")
+
+
+def _snapshot_hosts(c):
+    """{host name: asset row} of the newest snapshot's inventory, or {} without a snapshot."""
     if c.snap is None:
-        return []
-    approved = set(x["hostname"] for x in scopem.lists(c.db)["approved_hosts"])
+        return {}
     _, rows = queries.assets(c.snap)
-    return [r["hostname"] for r in rows if r.get("class") == "unverified" and r["hostname"] not in approved]
+    return {r["hostname"]: r for r in rows if isinstance(r.get("hostname"), str)}
+
+
+def _approved(c):
+    return {x["hostname"] for x in scopem.lists(c.db)["approved_hosts"]}
+
+
+def waiting_hosts(c, snap_hosts=None, approved=None):
+    """The hosts waiting for approval, in name order: [{"hostname", "class", "ips", "unknown_reason"}]. The newest snapshot's hosts classed
+    unverified, and the hosts in the scanner's held_back.json, that are not approved hosts. Only names the approved-hosts
+    list accepts (scope.norm_name) are listed. Addresses: the snapshot's, else those held_back.json gives. unknown_reason:
+    held_back.json gives a reason other than "not-approved" for the host (published.UNKNOWN_REASON). The one list
+    the Scope page shows, its digest covers, and "Approve all" approves."""
+    snap_hosts = _snapshot_hosts(c) if snap_hosts is None else snap_hosts
+    approved = _approved(c) if approved is None else approved
+    out = {}
+    for h, r in snap_hosts.items():
+        if r.get("class") == "unverified":
+            out[h] = {"hostname": h, "class": "unverified", "ips": list(r.get("ips") or []), "unknown_reason": False}
+    hb = published.held_back(c.settings.published_dir)
+    for x in (hb or {}).get("hosts", []):
+        h = x["host"]
+        r = snap_hosts.get(h) or {}
+        if h not in out:
+            out[h] = {"hostname": h, "class": r.get("class") if isinstance(r.get("class"), str) else None,
+                      "ips": list(r.get("ips") or []) or x["ips"], "unknown_reason": False}
+        # held back for a reason other than "not-approved" (published.held_back keeps it as "unknown")
+        out[h]["unknown_reason"] = out[h]["unknown_reason"] or x["reason"] != "not-approved"
+    return [out[h] for h in sorted(out) if h not in approved and scopem.norm_name(h) == h]
+
+
+def authorized_hosts(c, hosts):
+    """The hosts of the list that get the port scan, TLS scan, and templates (AUTHORIZED_CLASSES in the newest
+    snapshot, or an approved host; and not waiting), in the list's order."""
+    snap_hosts = _snapshot_hosts(c)
+    approved = _approved(c)
+    waiting = {r["hostname"] for r in waiting_hosts(c, snap_hosts, approved)}
+    return [h for h in hosts if h not in waiting
+            and (h in approved or (snap_hosts.get(h) or {}).get("class") in AUTHORIZED_CLASSES)]
+
+
+def no_authorized_host(c):
+    """True when no host is approved for the port scan, TLS scan, and templates yet: no approved host, no owned range,
+    and no host of the newest snapshot in AUTHORIZED_CLASSES."""
+    lists = scopem.lists(c.db)
+    if lists["approved_hosts"] or lists["owned_ranges"]:
+        return False
+    return not any(r.get("class") in AUTHORIZED_CLASSES for r in _snapshot_hosts(c).values())
 
 
 def approve_unverified(c, confirm, names=None, digest=None):
-    """Approve every host on the "Unverified hosts" card for port scans, in one transaction. The caller states which
-    list it saw (the names, or their digest); a list that changed since is refused. Raises scope.ScopeError."""
+    """Approve every host waiting for approval (waiting_hosts) in one transaction. The caller states which list it saw
+    (the names, or their digest); a list that changed since is refused. Raises scope.ScopeError."""
     if confirm is not True:
         raise scopem.ScopeError(scopem.APPROVE_ALL_TICK)
-    now = unverified_hosts(c)
+    now = [r["hostname"] for r in waiting_hosts(c)]
     if not now:
         raise scopem.ScopeError(scopem.APPROVE_ALL_NONE)
     seen = scopem.list_digest(names) if names is not None else digest
@@ -478,7 +437,7 @@ def scope_waiting(c, doms, sync_pending):
 
 
 def latest_domain_counts(pub):
-    """The domain counts of the newest full or recheck job that has them: {"job_id", "scanned", "held_back", "pending"}."""
+    """The domain counts of the newest full or recheck job that has them: {"job_id", "scanned", "pending"}."""
     for st in published.all_status(pub):
         if st.get("type") in ("full", "recheck"):
             dc = published.domain_counts(st)
@@ -492,7 +451,7 @@ def schedules(c):
     rows = [dict(r) for r in c.db.execute("SELECT * FROM schedules ORDER BY kind")]
     for r in rows:
         r["next_run"] = scheduler.slot_key(scheduler.next_run(r, now)) if r["enabled"] else None
-    return {"rows": rows, "now": scheduler.slot_key(now.replace(second=0, microsecond=0)), "approval": bool(scopem.approval(c.db))}
+    return {"rows": rows, "now": scheduler.slot_key(now.replace(second=0, microsecond=0))}
 
 
 def set_schedule(c, kind, enabled, hour, minute, day_of_month):
@@ -552,8 +511,8 @@ def proxy_warning(s):
 PROBE_STATEMENT = ("One GET / per host per run, over https and then http, response headers only. It follows at most three "
                    "redirects, and only to the same host name; such a redirect may lead to another path or port on that host. "
                    "It starts no request to any other path, and uses no other method and no request body. Hosts are probed only under domains whose DNS proof "
-                   "passed in that job. Hosts under a domain held back from active checks are still watched, because this probe "
-                   "is no more than the web inventory already sends.")
+                   "passed in that job. Hosts waiting for approval are still watched, because this probe is no more than the web "
+                   "inventory already sends.")
 
 
 def _definition(w):

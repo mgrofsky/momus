@@ -18,13 +18,13 @@
   <dt>Type</dt><dd>{{ j.type or "-" }}{% if j.lab %} (lab){% endif %}</dd>
   <dt>State</dt><dd><span class="state s-{{ j.state }}">{{ "written, not yet picked up" if j.state == "written" else j.state }}</span>{% if j.no_status %} <span class="note">(no status file from the scanner)</span>{% endif %}</dd>
   <dt>Phase</dt><dd>{{ j.phase or "-" }}</dd>
-  <dt>Reason</dt><dd>{{ j.reason or "-" }}{% if j.approval_line %}<br><span class="note approval-line">{{ j.approval_line }}</span>{% endif %}{% if j.cancel_note %}<br><span class="note cancel-note">{{ j.cancel_note }}</span>{% endif %}</dd>
+  <dt>Reason</dt><dd>{{ j.reason or "-" }}{% if j.cancel_note %}<br><span class="note cancel-note">{{ j.cancel_note }}</span>{% endif %}</dd>
   <dt>Queued</dt><dd><span class="nowrap">{{ j.queued_at|t }}</span></dd>
   <dt>Started</dt><dd><span class="nowrap">{{ j.started_at|t if j.started_at else "-" }}</span></dd>
   <dt>Ended</dt><dd><span class="nowrap">{{ j.ended_at|t if j.ended_at else "-" }}</span></dd>
   <dt>Queued by</dt><dd>{{ j.created_by or "-" }}{% if j.trigger and j.trigger != "user" %} ({{ j.trigger }}){% endif %}</dd>
   <dt>Scan run</dt><dd>{% if j.run_id %}<code>{{ j.run_id }}</code>{% else %}-{% endif %}</dd>
-  {% if j.domains %}<dt>Domains</dt><dd>{{ j.domains.scanned }} scanned, {{ j.domains.held_back }} held back (added after the approved inventory), {{ j.domains.pending }} pending (not verified)</dd>{% endif %}
+  {% if j.domains %}<dt>Domains</dt><dd>{{ j.domains.scanned }} scanned, {{ j.domains.pending }} pending (not verified)</dd>{% endif %}
   {% if j.check %}<dt>Checked</dt><dd><ul class="plain">{% for cv in j.check.cves %}<li><code>{{ cv.id }}</code>: {{ cv.templates }} template{{ "" if cv.templates == 1 else "s" }} run; matched on {{ cv.matched|join(", ") if cv.matched else "no host" }}{% if cv.not_completed %}; not completed on {{ cv.not_completed|join(", ") }}{% endif %}{% if cv.skipped_words %} ({{ cv.skipped_words }}){% endif %}</li>{% endfor %}</ul></dd>
   <dt>Hosts</dt><dd><ul class="plain">{% for h in j.check.hosts %}<li>{{ h.host }}: {{ h.outcome }}</li>{% endfor %}</ul></dd>{% endif %}
   <dt>Counts</dt><dd>{% for k, v in (j.counts or {}).items() %}{{ k|replace("_", " ") }} {{ v }}{% if not loop.last %}; {% endif %}{% else %}-{% endfor %}</dd>

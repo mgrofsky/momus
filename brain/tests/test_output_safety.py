@@ -50,9 +50,10 @@ def test_every_page_escapes_hostile_data(app, admin, published):
 def test_pages_with_hostile_data_listed(admin, published):
     """The pages that must show hostile text do show it (escaped), so the test above is not vacuous."""
     # the version-watch list shows only checked fields (names, counts, dates), so the hostile text is checked on the
-    # detail page of the published result, which shows the target-derived Server text and the reason
+    # detail page of the published result, which shows the target-derived Server text and the reason; the Scope page
+    # shows host names, addresses and classes only (test_one_approval.py checks its hostile values)
     for path in ("/", "/findings?state=", "/findings/" + fixtures.K["env"], "/assets", "/assets/target.demo.test", "/domains",
-                 "/runs", "/scope", "/version-watch/" + fixtures.WATCH_ID):
+                 "/runs", "/version-watch/" + fixtures.WATCH_ID):
         r = admin.get(path)
         assert r.status_code == 200, path
         assert "&lt;script&gt;alert(" in r.text, path

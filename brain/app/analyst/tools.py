@@ -390,10 +390,12 @@ def t_hosts_held_back(ctx, a):
     if not hb:
         return {"held_back": None}, {}
     if ctx.scoped:
-        hb = {**hb, "hosts": [h for h in hb["hosts"] if ctx.scope.has(h["host"])], "domains": [d for d in hb["domains"] if ctx.scope.has(d)]}
-    return {"run_id": hb["run_id"], "inventory_run": hb["inventory_run"], "domains": hb["domains"][:MAX_ROWS],
-            "hosts": [{"hostname": h["host"], "reason": h["reason"], "approved_ips": h["approved_ips"][:10],
-                       "current_ips": h["current_ips"][:10]} for h in hb["hosts"][:MAX_ROWS]],
+        hb = {**hb, "hosts": [h for h in hb["hosts"] if ctx.scope.has(h["host"])]}
+    # the held-back file names hosts only (momus-held-back-v2): inventory_run, domains and approved_ips stay empty, so
+    # the tool's fields are the same as before
+    return {"run_id": hb["run_id"], "inventory_run": None, "domains": [],
+            "hosts": [{"hostname": h["host"], "reason": h["reason"], "approved_ips": [],
+                       "current_ips": h["ips"][:10]} for h in hb["hosts"][:MAX_ROWS]],
             "hosts_total": len(hb["hosts"])}, {}
 
 
