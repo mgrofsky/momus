@@ -208,3 +208,17 @@ def test_the_now_panel_is_text_first_and_names_the_pose(admin, published):
         text = admin.get(f"/runs/{doc['job_id']}/live").text
         assert f'data-now-pose="{pose}"' in text, state
     assert 'data-now-kind="look" data-now-pose="failed"' in admin.get("/runs/job-f/live").text   # the failed lane's figure
+
+
+def test_failed_discovery_tool_runs_show_on_the_find_lane(admin, published):
+    lanes = all_lanes("done", started_at="2030-01-05T00:00:01Z", ended_at="2030-01-05T00:00:02Z")
+    lanes[2]["counts"] = {"hosts_found": 51, "sources_failed": 2}
+    put(published, "src-1", status("src-1", "done", lanes))
+    page = admin.get("/runs/src-1").text
+    assert "51 hosts found, 2 discovery tool runs failed" in page
+    lanes[2]["counts"] = {"hosts_found": 51, "sources_failed": 1}
+    put(published, "src-2", status("src-2", "done", lanes))
+    assert "51 hosts found, 1 discovery tool run failed" in admin.get("/runs/src-2").text
+    lanes[2]["counts"] = {"hosts_found": 51, "sources_failed": 0}
+    put(published, "src-3", status("src-3", "done", lanes))
+    assert "discovery tool run" not in admin.get("/runs/src-3").text

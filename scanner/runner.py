@@ -161,9 +161,9 @@ SKIP_REASONS = ("inventory", "no-approval", "lab", "not-run", "cancelled")
 PROGRESS_TOOLS = ("dig", "seed", "subfinder", "assetfinder", "crtsh", "dnsrecon", "dnsx", "httpx", "classify", "whatweb",
                   "wafw00f", "enrich", "hold-back", "nmap", "sslscan", "nuclei", "nuclei-stack", "curl")
 LANE_TOOLS = {"dns-proof": "dig", "version-watch": "curl", "update-templates": "nuclei"}   # runner lanes: one tool each
-PROGRESS_COUNT_KEYS = ("hosts_found", "hosts_resolved", "hosts_answering", "bursts_done", "bursts_total", "passes_done",
-                       "passes_total")
-LANE_COUNTS = {"recon:1-enumerate": ("hosts_found",), "recon:2-resolve": ("hosts_resolved",),
+PROGRESS_COUNT_KEYS = ("hosts_found", "hosts_resolved", "hosts_answering", "sources_failed", "bursts_done", "bursts_total",
+                       "passes_done", "passes_total")
+LANE_COUNTS = {"recon:1-enumerate": ("hosts_found", "sources_failed"), "recon:2-resolve": ("hosts_resolved",),
                "recon:3-probe": ("hosts_answering",), "recon:6-portscan": ("bursts_done", "bursts_total"),
                "recon:8-nuclei": ("passes_done", "passes_total")}
 DOMAIN_LISTS = (("hosts_found", "subdomains.txt"), ("hosts_resolved", "resolved_hosts.txt"),

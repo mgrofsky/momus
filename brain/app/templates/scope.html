@@ -66,6 +66,8 @@
 <p class="note">Hosts not tied to your own addresses get web checks only; approve one to allow port scans on it.</p>
 {% if d.unverified %}<ul class="plain">{% for r in d.unverified %}<li><code>{{ r.hostname }}</code> {% for ip in r.ips %}<code>{{ ip }}</code> {% endfor %}
 <form method="post" action="/scope/entries" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="host"><input type="hidden" name="value" value="{{ r.hostname }}"><button class="secondary small">Approve for port scans</button></form></li>{% endfor %}</ul>
+<form method="post" action="/scope/unverified/approve-all" class="row"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="list_sha256" value="{{ d.unverified_sha256 }}">
+<label><input type="checkbox" name="confirm" value="yes" required> Allow port scans on all {{ d.unverified|length }} host{{ "" if d.unverified|length == 1 else "s" }} listed above</label><button>Approve all for port scans</button></form>
 {% else %}<p class="note">None.</p>{% endif %}
 </section>
 

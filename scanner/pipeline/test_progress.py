@@ -496,3 +496,18 @@ class LogCannotMoveLanes(Base):
             os.unlink(os.path.join(self.pub, "status", "full-2.json"))
             shutil.rmtree(os.path.join(self.root, "state", "finished"), ignore_errors=True)
             shutil.rmtree(os.path.join(self.root, "runs", "full-2"), ignore_errors=True)
+
+
+class FailedSources(unittest.TestCase):
+    def test_failed_discovery_tool_runs_reach_the_enumerate_lane_only(self):
+        p = R.new_progress("full", False)
+        R.progress_recon(p, recon_doc({1: [NOW - 9, NOW - 1, 0]}, cur=1, counts={"hosts_found": 7, "sources_failed": 2}), "full")
+        lane = {x["key"]: x for x in p["phases"]}
+        self.assertEqual(lane["recon:1-enumerate"]["counts"], {"hosts_found": 7, "sources_failed": 2})
+        self.assertEqual(p["counts"]["sources_failed"], 2)
+        self.assertNotIn("counts", lane["recon:2-resolve"])
+
+    def test_a_bad_count_is_left_out(self):
+        p = R.new_progress("full", False)
+        R.progress_recon(p, recon_doc({1: [NOW - 9]}, cur=1, counts={"sources_failed": "<b>2</b>"}), "full")
+        self.assertNotIn("sources_failed", p["counts"])

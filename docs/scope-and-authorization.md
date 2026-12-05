@@ -234,10 +234,10 @@ Each tool is started with options that keep it on the host it was given. From `s
 
 | Tool | What it is given | Options that limit where it goes |
 |---|---|---|
-| subfinder | the verified domains | `-duc` (no update check). It asks third-party data sources, not your hosts. |
+| subfinder | the verified domains | `-duc` (no update check). It asks third-party data sources, not your hosts. It runs with an empty home folder of its own in the run folder, so it has no provider keys. |
 | assetfinder | each verified domain | It asks third-party data sources, not your hosts. It has no update check. |
 | crt.sh (through `curl -sS -m 60`) | each verified domain | A query to the public certificate log. |
-| dnsrecon | a verified domain whose nameserver addresses pass the check again | `-t std` (standard records). |
+| dnsrecon | a verified domain whose nameserver addresses pass the check again | `-t std` (standard records). It runs with the same empty home folder as subfinder. |
 | dnsx | gated names | `-duc`. In lab mode `-r` with the container's resolver. |
 | dig (zone transfer attempt) | each nameserver address of a verified domain that passes the address gate | Asked by address (`@address`), so the nameserver name is not resolved again. |
 | httpx-toolkit | gated hosts, ports 80, 443, 8080, 8443 | `-fhr` (redirects only on the same host), `-e private-ips` (outside lab mode), `-duc`. |
@@ -439,6 +439,16 @@ nuclei's DNS templates against the name. The fingerprint pass runs only when at 
 `unverified` host has a live URL; a scope with only `third_party` hosts gets none. An `internal` host is reported as a finding (a
 private address published in public DNS) and is never probed. The approved-hosts list is the way to allow port scans
 on an `unverified` host.
+
+**Approving unverified hosts.** The Scope page's "Unverified hosts" card lists every host the newest snapshot classes
+`unverified` that is not an approved host, with its addresses. "Approve for port scans" beside a host adds that one
+host. "Approve all for port scans", below the list, adds every listed host at once after you tick the box that says
+how many hosts it covers. It is one transaction: every host is added, or none is. It writes one `host-approve` audit
+entry per host, each with the detail `approve all: <count> hosts`. It refuses, and changes nothing, when the list
+changed since the page was shown (the form carries the SHA-256 of the list it showed), when a listed name is not a
+valid host name, when no host is left to approve, or when the approved-hosts list would pass its limit of 5,000. The
+same action is `POST /api/v1/scope/unverified/approve-all` ([HTTP API](reference/http-api.md#scope)). Approving a host
+says you own the systems at its addresses: the next full run port-scans it.
 
 **The stack pass.** It runs last in phase 8 of a full run or a recheck, and only on hosts whose class in this run is
 `owned`, `cdn_fronted`, or `unverified`. A host's products are those `scanner/config/stack_products.txt` maps from a
