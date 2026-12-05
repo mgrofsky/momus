@@ -370,7 +370,7 @@ Each lane:
 | `started_at` | string | once the lane ran | the start, UTC, `YYYY-MM-DDTHH:MM:SSZ` |
 | `ended_at` | string | `done` and `failed`, and the lane a cancel stopped | the end |
 | `tool` | string | `running` only, when a tool is known | `dig`, `seed`, `subfinder`, `assetfinder`, `crtsh`, `dnsrecon`, `dnsx`, `httpx`, `classify`, `whatweb`, `wafw00f`, `enrich`, `hold-back`, `nmap`, `sslscan`, `nuclei`, `nuclei-stack` (the stack pass of phase 8), `curl` |
-| `counts` | object | recon lanes with a counter | `recon:1-enumerate`: `hosts_found`; `recon:2-resolve`: `hosts_resolved`; `recon:3-probe`: `hosts_answering`; `recon:6-portscan`: `bursts_done`, `bursts_total`; `recon:8-nuclei`: `passes_done`, `passes_total` |
+| `counts` | object | recon lanes with a counter | `recon:1-enumerate`: `hosts_found`, `sources_failed`; `recon:2-resolve`: `hosts_resolved`; `recon:3-probe`: `hosts_answering`; `recon:6-portscan`: `bursts_done`, `bursts_total`; `recon:8-nuclei`: `passes_done`, `passes_total` |
 | `skip` | string | `skipped` only | `inventory` (an inventory job runs no active phase), `no-approval` (a `full` or `recheck` job without a valid approval ran as an inventory), `lab` (a lab job checks no DNS proof), `not-run` (the job ended before this phase), `cancelled` (the job was cancelled while this lane ran) |
 
 **Phase keys by job type.** `recon:<n>-<name>` is one of `recon:0-preflight` (the scope check, this run's DNS proof
@@ -393,8 +393,9 @@ the start. A lane whose phase exited with an error is `failed`; recon goes on af
 critical (only 1, 2 and 4 stop the run), so a `done` job can hold a `failed` lane.
 
 **Counters** (`progress.counts` and lane `counts`): `hosts_found` (names that passed the scope gate after
-enumeration), `hosts_resolved` (hosts with an address that passed the address gate), `hosts_answering` (hosts that
-answered over HTTP), `bursts_done` and `bursts_total` (port-scan bursts), `passes_done` and `passes_total` (the
+enumeration), `sources_failed` (discovery tool runs that exited with an error: subfinder once, and assetfinder, the
+crt.sh query, and dnsrecon once per domain; `recon.log` names each), `hosts_resolved` (hosts with an address that passed
+the address gate), `hosts_answering` (hosts that answered over HTTP), `bursts_done` and `bursts_total` (port-scan bursts), `passes_done` and `passes_total` (the
 template passes this run asked for, at most six in a full run or a recheck: generic, technology, third-party,
 DNS-template, fingerprint, and stack; a pass with no target counts as done).
 
@@ -608,12 +609,12 @@ The `progress` of a `full` job during its probe phase (shortened: the lanes afte
 
 ```json
 {"counts": {"bursts_done": 0, "bursts_total": 0, "hosts_answering": 0, "hosts_found": 41, "hosts_resolved": 30,
-            "passes_done": 0, "passes_total": 0},
+            "passes_done": 0, "passes_total": 0, "sources_failed": 0},
  "domains": {"example.com": {"hosts_answering": 0, "hosts_found": 30, "hosts_resolved": 22}},
  "phases": [
    {"ended_at": "YYYY-MM-01T09:00:03Z", "key": "scope", "started_at": "YYYY-MM-01T09:00:02Z", "state": "done"},
    {"ended_at": "YYYY-MM-01T09:00:09Z", "key": "recon:0-preflight", "started_at": "YYYY-MM-01T09:00:03Z", "state": "done"},
-   {"counts": {"hosts_found": 41}, "ended_at": "YYYY-MM-01T09:04:40Z", "key": "recon:1-enumerate",
+   {"counts": {"hosts_found": 41, "sources_failed": 0}, "ended_at": "YYYY-MM-01T09:04:40Z", "key": "recon:1-enumerate",
     "started_at": "YYYY-MM-01T09:00:09Z", "state": "done"},
    {"counts": {"hosts_resolved": 30}, "ended_at": "YYYY-MM-01T09:05:12Z", "key": "recon:2-resolve",
     "started_at": "YYYY-MM-01T09:04:40Z", "state": "done"},

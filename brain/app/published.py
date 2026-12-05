@@ -288,8 +288,8 @@ LANE_STATES = ("waiting", "running", "done", "skipped", "failed")
 SKIP_REASONS = ("inventory", "no-approval", "lab", "not-run", "cancelled")
 PROGRESS_TOOLS = ("dig", "seed", "subfinder", "assetfinder", "crtsh", "dnsrecon", "dnsx", "httpx", "classify", "whatweb",
                   "wafw00f", "enrich", "hold-back", "nmap", "sslscan", "nuclei", "nuclei-stack", "curl")
-PROGRESS_COUNT_KEYS = ("hosts_found", "hosts_resolved", "hosts_answering", "bursts_done", "bursts_total", "passes_done",
-                       "passes_total")
+PROGRESS_COUNT_KEYS = ("hosts_found", "hosts_resolved", "hosts_answering", "sources_failed", "bursts_done", "bursts_total",
+                       "passes_done", "passes_total")
 DOMAIN_PROGRESS_KEYS = ("hosts_found", "hosts_resolved", "hosts_answering")
 MAX_PROGRESS_PHASES = 40
 MAX_PROGRESS_DOMAINS = 200

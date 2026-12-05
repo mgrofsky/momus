@@ -268,7 +268,7 @@ exclude_tags(){
 # seconds and counts): no name, no path, no tool output. The runner publishes it through its own allowlists. Every pg_*
 # call returns 0 and prints nothing, so it never changes a phase's result.
 PG_PHASE=0; PG_TOOL=""; PG_S=(); PG_E=(); PG_RC=()
-PG_KEYS="hosts_found hosts_resolved hosts_answering bursts_done bursts_total passes_done passes_total"
+PG_KEYS="hosts_found hosts_resolved hosts_answering sources_failed bursts_done bursts_total passes_done passes_total"
 for k in $PG_KEYS; do printf -v "PG_C_$k" '%d' 0; done
 pg_write(){
   {
@@ -418,24 +418,32 @@ PY
   # shellcheck disable=SC2086
   python3 -I -B "$PIPE/scope.py" ns-check --scope "$SCOPE" --run-dir "$RUN_DIR" --stage dnsrecon $APEXES > dnsrecon_apexes.txt 2>>"$LOG" \
     || { echo "dnsrecon gate failed; dnsrecon skipped for every apex"; : > dnsrecon_apexes.txt; }
+  # subfinder and dnsrecon create a config folder under $HOME when they start, and the image's home is read-only.
+  # They get an empty home of their own in the run folder (no provider keys), removed when discovery ends.
+  local tool_home="$RUN_DIR/.tool-home" failed=0 rc
+  rm -rf "$tool_home"; mkdir -p "$tool_home/.config"
   pg_tool subfinder
-  timeout 20m subfinder -duc -dL apexes.txt -all -silent -o sub_subfinder.txt || echo "subfinder rc=$?"
+  rc=0; HOME="$tool_home" XDG_CONFIG_HOME="$tool_home/.config" timeout 20m subfinder -duc -dL apexes.txt -all -silent -o sub_subfinder.txt || rc=$?
+  [ "$rc" -eq 0 ] || { echo "subfinder rc=$rc"; failed=$((failed+1)); pg_count sources_failed "$failed"; }
   for d in $APEXES; do
     pg_tool assetfinder
-    timeout 5m assetfinder --subs-only "$d" >> sub_assetfinder.txt 2>/dev/null || echo "assetfinder $d rc=$?"
+    rc=0; timeout 5m assetfinder --subs-only "$d" >> sub_assetfinder.txt 2>/dev/null || rc=$?
+    [ "$rc" -eq 0 ] || { echo "assetfinder $d rc=$rc"; failed=$((failed+1)); pg_count sources_failed "$failed"; }
     pg_tool crtsh
-    curl -sS -m 60 "https://crt.sh/?q=%25.$d&output=json" \
+    rc=0; curl -sS -m 60 "https://crt.sh/?q=%25.$d&output=json" \
       | python3 -I -B -c 'import sys,json
 try: data=json.load(sys.stdin)
 except Exception: data=[]
 for e in data:
     for n in str(e.get("name_value","")).split("\n"):
-        print(n.strip().lower())' >> sub_crtsh.txt 2>/dev/null || echo "crt.sh $d rc=$?"
+        print(n.strip().lower())' >> sub_crtsh.txt 2>/dev/null || rc=$?
+    [ "$rc" -eq 0 ] || { echo "crt.sh $d rc=$rc"; failed=$((failed+1)); pg_count sources_failed "$failed"; }
     if ! grep -qxF "$d" dnsrecon_apexes.txt; then
       echo "dnsrecon $d skipped: a nameserver address failed the address check (scope_rejected.jsonl)"; continue
     fi
     pg_tool dnsrecon
-    timeout 5m dnsrecon -d "$d" -t std -j "dnsrecon_$d.json" >/dev/null 2>&1 || echo "dnsrecon $d rc=$?"
+    rc=0; HOME="$tool_home" XDG_CONFIG_HOME="$tool_home/.config" timeout 5m dnsrecon -d "$d" -t std -j "dnsrecon_$d.json" >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 0 ] || { echo "dnsrecon $d rc=$rc"; failed=$((failed+1)); pg_count sources_failed "$failed"; }
     python3 -I -B - "dnsrecon_$d.json" >> sub_dnsrecon.txt <<'PY' || true
 import sys,json
 try: recs=json.load(open(sys.argv[1]))
@@ -446,6 +454,7 @@ for r in recs:
         if v: print(str(v).lower())
 PY
   done
+  rm -rf "$tool_home"
   python3 -I -B - "$RUN_DIR" <<'PY' || return 1
 import sys,os,re,json
 run=sys.argv[1]

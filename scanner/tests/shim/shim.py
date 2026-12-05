@@ -22,7 +22,8 @@ def files_in(args):
 
 
 with open(os.path.join(os.environ["SHIM_LOG"], "calls.jsonl"), "a") as f:
-    f.write(json.dumps({"tool": tool, "argv": argv, "stdin": stdin, "files": files_in(argv), "cwd": os.getcwd()}) + "\n")
+    f.write(json.dumps({"tool": tool, "argv": argv, "stdin": stdin, "files": files_in(argv), "cwd": os.getcwd(),
+                        "home": os.environ.get("HOME", "")}) + "\n")
 
 # scenario X (a cancelled step): the tool named in $SHIM_HANG records its pid, its parent's name and its session, then
 # hangs; with SHIM_HANG_TERM=ignore it also ignores SIGTERM, so only SIGKILL ends it
@@ -66,6 +67,18 @@ if any(a in ("-version", "--version", "-V") for a in argv):
     sys.exit(0)
 
 enum, dns = canned.get("enum", []), canned.get("dns", {})
+
+# subfinder and dnsrecon create a config folder under $HOME when they start and exit 1 when they cannot,
+# as the real tools do on the scanner's read-only home
+if tool in ("subfinder", "dnsrecon"):
+    try:
+        os.makedirs(os.path.join(os.environ.get("HOME", "/nonexistent"), ".config", tool), exist_ok=True)
+    except OSError as e:
+        print(f"create config directory: {e}", file=sys.stderr)
+        sys.exit(1)
+# a discovery source the scenario makes fail ("crtsh" is curl's crt.sh request)
+if tool in canned.get("fail", []) or (tool == "curl" and "crtsh" in canned.get("fail", []) and "crt.sh" in argv[-1]):
+    sys.exit(1)
 
 if tool == "subfinder":
     write(opt("-o"), "".join(n + "\n" for n in enum))

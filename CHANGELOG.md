@@ -59,6 +59,7 @@ All notable changes to this project are recorded in this file. The format follow
 
 ### Fixed
 
+- subfinder and dnsrecon run in the scanner's read-only container. Both create a config folder under the home folder when they start and exited with an error on the image's read-only home, so discovery depended on assetfinder and crt.sh alone. They now get an empty home folder of their own in the run folder, with no provider keys, removed when discovery ends. The job page's "Find host names" lane shows how many discovery tool runs failed, and `recon.log` names each one.
 - A full run's port scan kept no host when nmap ran as one burst: the merge of the burst results lost the first burst's hosts. Every host of one burst or several is now kept once (`scanner/pipeline/nmap_merge.py`).
 - The Scope page now shows a new domain's DNS proof record without a reload: the domains list checks every few seconds while it waits for the scanner and updates itself when the record arrives, and shows the record as the separate Type, Name, and Value fields a DNS panel asks for.
 - Browser asset delivery now includes the files used by the refreshed interface.

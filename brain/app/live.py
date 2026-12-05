@@ -137,6 +137,8 @@ def counts_text(lane):
         for k, word in (("hosts_found", "found"), ("hosts_resolved", "resolved"), ("hosts_answering", "answering")):
             if k in c:
                 out.append(f"{c[k]} host{'' if c[k] == 1 else 's'} {word}")
+    if c.get("sources_failed"):
+        out.append(f"{c['sources_failed']} discovery tool run{'' if c['sources_failed'] == 1 else 's'} failed")
     for done, total, word in (("bursts_done", "bursts_total", "burst"), ("passes_done", "passes_total", "pass")):
         if total in c and c[total]:
             out.append(f"{word} {min(c.get(done, 0), c[total])} of {c[total]}")

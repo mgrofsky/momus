@@ -234,10 +234,10 @@ Each tool is started with options that keep it on the host it was given. From `s
 
 | Tool | What it is given | Options that limit where it goes |
 |---|---|---|
-| subfinder | the verified domains | `-duc` (no update check). It asks third-party data sources, not your hosts. |
+| subfinder | the verified domains | `-duc` (no update check). It asks third-party data sources, not your hosts. It runs with an empty home folder of its own in the run folder, so it has no provider keys. |
 | assetfinder | each verified domain | It asks third-party data sources, not your hosts. It has no update check. |
 | crt.sh (through `curl -sS -m 60`) | each verified domain | A query to the public certificate log. |
-| dnsrecon | a verified domain whose nameserver addresses pass the check again | `-t std` (standard records). |
+| dnsrecon | a verified domain whose nameserver addresses pass the check again | `-t std` (standard records). It runs with the same empty home folder as subfinder. |
 | dnsx | gated names | `-duc`. In lab mode `-r` with the container's resolver. |
 | dig (zone transfer attempt) | each nameserver address of a verified domain that passes the address gate | Asked by address (`@address`), so the nameserver name is not resolved again. |
 | httpx-toolkit | gated hosts, ports 80, 443, 8080, 8443 | `-fhr` (redirects only on the same host), `-e private-ips` (outside lab mode), `-duc`. |

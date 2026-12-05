@@ -4,7 +4,7 @@ with --network none (see ../run_shim_tests.sh), and checks what reached each too
 
 Every "never reaches" check is paired with a positive control in the same run, so a run that dies early cannot pass
 by sending nothing. Names are invented (example.test); public addresses are well-known resolver addresses."""
-import datetime, json, os, shutil, subprocess, sys, tempfile
+import datetime, json, os, re, shutil, subprocess, sys, tempfile
 # every job carries created_at (required; more than five minutes ahead is refused)
 JOB_TIME = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -72,7 +72,7 @@ def check(name, cond, detail=""):
 
 class Run:
     def __init__(self, label, approval=True, profile=None, exclude_tags="keep", classify_fails=False, recheck_of=None,
-                 inv=None, extra_domains=(), scope_files=None):
+                 inv=None, extra_domains=(), scope_files=None, fail_tools=()):
         self.label = label
         self.work = tempfile.mkdtemp(prefix=f"shim-{label}-")
         self.root = recheck_of.root if recheck_of else os.path.join(self.work, "root")
@@ -101,7 +101,8 @@ class Run:
                            # unproven.test publishes example.test's token: a record valid for another domain
                            "_scan-verify.unproven.test": ["scan-verify=" + tok("example.test")],
                            # further domains (extra_domains) publish their own valid record
-                           **{f"_scan-verify.{d}": ["scan-verify=" + tok(d)] for d in extra_domains}}}, open(self.canned, "w"))
+                           **{f"_scan-verify.{d}": ["scan-verify=" + tok(d)] for d in extra_domains}},
+                   "fail": list(fail_tools)}, open(self.canned, "w"))
         if extra_domains:
             c = json.load(open(self.canned))
             for d in extra_domains:
@@ -204,7 +205,8 @@ ints = lambda v: type(v) is int    # noqa: E731
 check("A progress.json holds only its fixed keys, a tool key, and integers",
       set(pg) == {"phase", "tool", "inventory_only", "approved", "phases", "counts"} and pg["tool"] == ""
       and all(ints(pg[k]) for k in ("phase", "inventory_only", "approved"))
-      and set(pg["counts"]) == {"hosts_found", "hosts_resolved", "hosts_answering", "bursts_done", "bursts_total", "passes_done", "passes_total"}
+      and set(pg["counts"]) == {"hosts_found", "hosts_resolved", "hosts_answering", "sources_failed", "bursts_done", "bursts_total",
+                                "passes_done", "passes_total"}
       and all(ints(v) for v in pg["counts"].values()), json.dumps(pg))
 check("A progress.json records phases 0 to 9, each with start, end and exit code 0",
       sorted(pg["phases"]) == [str(n) for n in range(10)] and all(len(v) == 3 and all(ints(x) for x in v) and v[2] == 0
@@ -212,6 +214,32 @@ check("A progress.json records phases 0 to 9, each with start, end and exit code
 check("A progress.json counts every nuclei pass and port-scan burst, and the hosts of the target lists",
       pg["counts"]["passes_total"] == 6 and pg["counts"]["passes_done"] == 6 and pg["counts"]["bursts_done"] == pg["counts"]["bursts_total"] >= 1
       and pg["counts"]["hosts_found"] >= pg["counts"]["hosts_resolved"] >= 1, json.dumps(pg["counts"]))
+# subfinder and dnsrecon need a writable config folder; run_shim_tests.sh gives this container a read-only root, as
+# compose.yaml does, so the image's home cannot be written here either
+_probe = os.path.join(os.environ["HOME"], ".config", "shim-probe")
+try:
+    os.makedirs(_probe); os.rmdir(_probe); _ro_home = False
+except OSError:
+    _ro_home = True
+check("A control: the image's home is read-only in this container", _ro_home)
+_alog = A.recon_log("r-full")
+_sf, _dr = A.of("subfinder"), A.of("dnsrecon")
+_tool_home = os.path.join(A.root, "runs", "r-full", ".tool-home")
+check("A subfinder and dnsrecon start under a read-only home: each ran with the run's own home and exited 0",
+      _sf and _dr and all(c["home"] == _tool_home for c in _sf + _dr) and "subfinder rc=" not in _alog
+      and not re.search(r"dnsrecon \S+ rc=", _alog) and pg["counts"].get("sources_failed") == 0,
+      f"{[c['home'] for c in _sf + _dr]} {pg['counts']}")
+check("A the discovery tools' home is removed when discovery ends", not os.path.exists(_tool_home))
+check("A the other tools keep the home they were given", all(c["home"] == os.environ["HOME"] for c in A.calls if c["tool"] not in ("subfinder", "dnsrecon")))
+# a discovery source that fails is counted in progress.json, and recon.log names it; discovery goes on
+E = Run("full", fail_tools=("subfinder", "assetfinder", "crtsh")).run("--run-id", "r-srcfail", "--phases", "1,2")
+epg = json.load(open(os.path.join(E.root, "runs", "r-srcfail", "progress.json")))
+_elog = E.recon_log("r-srcfail")
+_n_af, _n_crt = len(E.of("assetfinder")), len([c for c in E.of("curl") if "crt.sh" in c["argv"][-1]])
+check("E failed discovery sources: progress.json counts each failed call, recon.log names each, phase 1 still ends 0",
+      E.rc == 0 and _n_af >= 1 and epg["counts"].get("sources_failed") == 1 + _n_af + _n_crt and "subfinder rc=1" in _elog
+      and _elog.count("assetfinder ") >= _n_af and "crt.sh " in _elog and epg["phases"]["1"][2] == 0,
+      f"rc={E.rc} {epg['counts']} af={_n_af} crt={_n_crt}")
 # a manual run that leaves out phase 6 (--phases): no lane may be left started without an end
 A6 = Run("full").run("--run-id", "r-no-portscan", "--phases", "1,2,3,4,5,7,8")
 pg6 = json.load(open(os.path.join(A6.root, "runs", "r-no-portscan", "progress.json")))

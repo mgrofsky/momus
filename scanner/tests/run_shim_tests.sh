@@ -11,5 +11,7 @@ image=${1:-momus-scanner}
 # that slipped past a gate would reach the curl shim and the scenario's "never reaches" checks could not pass by accident.
 vw_hosts=(--add-host vw.example.test:94.140.14.91 --add-host vwalias.example.test:94.140.14.92 --add-host vwtwo.example.test:94.140.14.93
           --add-host vwx.excluded.example.test:94.140.14.94 --add-host www.unproven.test:94.140.14.95)
-exec docker run --rm --network none "${vw_hosts[@]}" --user 10001:10001 --entrypoint python3 -v "$here:/src/scanner:ro" -e PYTHONDONTWRITEBYTECODE=1 \
+# The root filesystem is read-only with a /tmp tmpfs, as compose.yaml runs the scanner; the tmpfs allows exec here
+# because the runner scenarios write their wrapper tools under /tmp.
+exec docker run --rm --network none --read-only --tmpfs /tmp:size=1g,mode=1777,exec "${vw_hosts[@]}" --user 10001:10001 --entrypoint python3 -v "$here:/src/scanner:ro" -e PYTHONDONTWRITEBYTECODE=1 \
   "$image" -B /src/scanner/tests/shim/driver.py
