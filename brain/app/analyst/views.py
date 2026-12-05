@@ -5,7 +5,7 @@ import json
 
 from .. import marks as marksm, queries
 from ..llm import factory
-from . import check, consent, proposals, runner, scoping
+from . import check, consent, proposals, report as reportm, runner, scoping
 
 RUNS_PER_PAGE = 20
 
@@ -71,6 +71,22 @@ def latest_brief(db):
     return run_row(r) if r else None
 
 
+def with_report(db, d):
+    """A report run's row with what the page adds from the brain's own records: KEV, EPSS, CVSS, severity and published
+    date per CVE id the report names (report.cve_facts), and the product map's display names."""
+    if d and d.get("kind") == "report" and d.get("result"):
+        d["cve_facts"] = reportm.cve_facts(db, d["result"])
+        d["report_limits"] = list(reportm.LIMIT_SENTENCES)
+        d["product_names"] = {it.get("product"): reportm.product_name(it.get("product"))
+                              for it in d["result"].get("priority_items") or [] if it.get("product")}
+    return d
+
+
+def latest_report(db):
+    r = db.execute("SELECT * FROM agent_runs WHERE kind='report' AND status='done' ORDER BY id DESC LIMIT 1").fetchone()
+    return with_report(db, run_row(r)) if r else None
+
+
 def recent_chats(db, n=5):
     return [run_row(r) for r in db.execute("SELECT * FROM agent_runs WHERE kind='chat' ORDER BY id DESC LIMIT ?", (n,))]
 
@@ -85,7 +101,8 @@ def runs_page(db, page=1):
 def page(c, runs_page_no=1):
     rows, p, more = runs_page(c.db, runs_page_no)
     pend = proposals.pending(c.db)
-    return {"state": state(c), "brief_domains": scoping.choices(c.db, c.settings), "brief": latest_brief(c.db), "pending": pend,
+    return {"state": state(c), "brief_domains": scoping.choices(c.db, c.settings), "brief": latest_brief(c.db),
+            "report": latest_report(c.db), "pending": pend,
             "decided": proposals.recent_decided(c.db),
             "chats": recent_chats(c.db), "runs": rows, "runs_page": p, "runs_more": more}
 
@@ -94,7 +111,7 @@ def run_detail(c, run_id):
     r = c.db.execute("SELECT * FROM agent_runs WHERE id=?", (run_id,)).fetchone()
     if not r:
         return None
-    d = run_row(r)
+    d = with_report(c.db, run_row(r))
     d["steps"] = [dict(x) for x in c.db.execute("SELECT step, kind, tool, arguments, result_bytes, tokens_in, tokens_out, error, created_at "
                                                 "FROM agent_steps WHERE agent_run_id=? ORDER BY id LIMIT 200", (run_id,))]
     d["proposals"] = [dict(x) for x in c.db.execute("SELECT id, kind, finding_key, status FROM proposals WHERE agent_run_id=? ORDER BY id",

@@ -75,6 +75,20 @@ def test_the_proxy_setting_is_validated_and_an_invalid_value_stops_the_analyst()
 # ---------------------------------------------------------------- the statements of anthropic, openai, gemini and bedrock
 GOLDEN = {   # SHA-256 of each statement for _golden_settings(); "all" = metadata-only, automatic brief, proxy; "per" = "all" with
     # the automatic brief per domain
+    ("anthropic", "plain"): "28ce272393a653d8c263a3d31e7a4d4182210de0a2afeb353f6e7e888923e077",
+    ("anthropic", "all"): "86e4299292da050c4f7443b0031c4c84dbeea728a91060ebc6f437c641f5068e",
+    ("anthropic", "per"): "d4abd0a9082b7ca2324d1ba872cc926c725ab4baf5737abf1a39f51a503ddb24",
+    ("openai", "plain"): "ca2cdebdbda0af07510ce3ef24dfe247fe5e867d869c8701ac456f0c0721b14f",
+    ("openai", "all"): "6f9a34daa76eb738d1e552a41ce032d429a6b90460667bb6dd35a724e99b0359",
+    ("openai", "per"): "6a22b3ab908f66b681a7a24c10b605e57160795ce55549b2c65013f42241e23f",
+    ("gemini", "plain"): "65ac0267b355d19e870de65d120c3bc11a43d2302ac6722e69921aff3608cdd0",
+    ("gemini", "all"): "a4af3a74bb2ca52fc6568b74a6fc4b998b873ce2be83c8e1a562e45d81a89f3e",
+    ("gemini", "per"): "69a9a5946104d8c834f978e6d63695ec07fbf985e47617778bcfc527b67150df",
+    ("bedrock", "plain"): "f18bd76809d35192b9d9adf3e60d3c688f9c0c8c73420236a0a29eee5242680a",
+    ("bedrock", "all"): "a22e66720fa00e73eaf10d404f6fef9ede97414995c167faeebe019528b6305e",
+    ("bedrock", "per"): "b48ff26badb522776eca5c262d2bd0e79862beae07ce241cf1548a32eb52bd3e",
+}
+BEFORE_REPORT = {   # the same statements before they named the vulnerability report and its tools
     ("anthropic", "plain"): "c9b90ba509e8af76b8bcbffecc353b98b123c4d3fea863694b6d5050a1493f2d",
     ("anthropic", "all"): "2ff3e71716541d59d0af76ba8b4a70abdc9cfd70ddc034138034f33e7e4ffb26",
     ("anthropic", "per"): "0150c02bd98fbbfff843f70ad0292bb7e20f3f68660804dac45613cbc09c9743",
@@ -181,7 +195,7 @@ def test_a_confirmation_of_a_statement_from_before_the_stack_tools_or_the_brief_
     from app.web import create_app
     create_app(s, start_background=False)
     db = app_db(s)
-    for (provider, variant), sha in list(BEFORE_STACK_TOOLS.items()) + list(BEFORE_BRIEF_SCOPE.items()):
+    for (provider, variant), sha in list(BEFORE_STACK_TOOLS.items()) + list(BEFORE_BRIEF_SCOPE.items()) + list(BEFORE_REPORT.items()):
         ps = _golden_settings(provider, variant)
         assert consent.statement_sha(ps) != sha
         assert consent.statement_sha(ps) == GOLDEN[(provider, variant)]
@@ -192,3 +206,13 @@ def test_a_confirmation_of_a_statement_from_before_the_stack_tools_or_the_brief_
         new = {**consent.basis(ps), "statement_sha256": GOLDEN[(provider, variant)]}
         db.execute("UPDATE settings SET value=? WHERE key='analyst_consent'", (json.dumps(new, sort_keys=True),))
         assert consent.current(db, ps), (provider, variant)
+
+
+def test_both_statements_name_the_report_and_what_its_tools_send():
+    for base in (Settings(analyst_provider="anthropic", analyst_model="m-1"), VERTEX):
+        t = consent.statement(base)
+        assert "a brief, a report or a chat answer" in t and consent.STACK_PART in t
+        for words in ("for a vulnerability report also the hosts that run a product version", "whether each waits for approval",
+                      "profiles of up to four hosts at a time", "the components past end of life"):
+            assert words in t, words
+    assert consent.SCOPE_PART.startswith("A brief or a report for one verified domain sends only that domain's hosts")

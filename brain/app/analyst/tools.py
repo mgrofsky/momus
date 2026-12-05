@@ -17,7 +17,8 @@ it, a single finding or host of another domain reads as one that does not exist,
 estate that cannot be computed over the domain is replaced by scoping.NOT_GIVEN. With all domains (scoping.ALL) every
 result is what it was before the scope existed.
 
-The registry (TOOLS) is the complete list; test_analyst_tools enumerates it."""
+The registries (TOOLS, offered to every run, and REPORT_TOOLS, offered to a report run only) are the complete list;
+test_analyst_tools and test_analyst_report_tools enumerate them."""
 import json
 import re
 import sqlite3
@@ -634,6 +635,170 @@ def t_stack_summary(ctx, a):
                          "known_exploited": sum(x["known_exploited"] or 0 for x in cut)}}, untrusted
 
 
+# ---------------------------------------------------------------- the report's tools (offered to a report run only)
+# Same reading rules as the stack tools: the run's pinned snapshot (through the connection each call opens) and the app
+# database, never the current snapshot, never a lookup, no text from NVD. A host waits for approval when the snapshot
+# classes it unverified and it is not on the approved-hosts list now (the snapshot half of services.waiting_hosts).
+SOFTWARE_HOSTS_CAP = 100
+SOFTWARE_CVES_CAP = 50
+EOL_CAP = 50
+EOL_HOSTS = 20
+PROFILE_HOSTS = 4            # hosts per host_profiles call: four at every cap below fit one result (MAX_RESULT_CHARS)
+PROFILE_ROWS = 10            # components, ports and open findings per host
+PROFILE_CERTS = 3
+PROFILE_ADDRESSES = 4
+PROFILE_CVES = 3
+FINDING_SEVERITIES = ("critical", "high", "medium", "low", "info")
+
+
+def _approved(ctx):
+    return {r[0] for r in ctx.app_db.execute("SELECT hostname FROM approved_hosts LIMIT 100000")}
+
+
+def _waiting(klass, h, approved):
+    return klass == "unverified" and h not in approved
+
+
+def _host_rows(c, hosts):
+    """{host: asset row of the snapshot's newest inventory run} for the given hosts (class, status code, title)."""
+    run_id = queries.latest_asset_run(c)
+    hosts = sorted(h for h in hosts if isinstance(h, str))[:100000]
+    if not run_id or not hosts:
+        return {}
+    return {r["hostname"]: dict(r) for r in c.execute(
+        "SELECT hostname, class, status_code, title FROM asset_observations WHERE run_id=? AND hostname IN "
+        "(SELECT value FROM json_each(?)) LIMIT 100000", (run_id, json.dumps(hosts)))}
+
+
+def t_software_hosts(ctx, a):
+    pid, version, lim = a["product"], a.get("version"), a.get("limit", SOFTWARE_HOSTS_CAP)
+
+    def go(c):
+        rows = queries.stack_components(c, STACK_ROWS_READ + 1, **({"scoped": True} if ctx.scoped else {}))
+        per = {}
+        for r in rows[:STACK_ROWS_READ]:
+            h = host(r.get("hostname"))
+            if h and productsm.product_of(r.get("name")) == pid and (version is None or r.get("version") == version):
+                v = pat(r.get("version"), VERSION_RE)
+                per.setdefault(h, set()).update(((v or ""),))
+        return per, _host_rows(c, per)
+    per, info = _snap_call(ctx, go)
+    approved = _approved(ctx)
+    untrusted, out = {}, []
+    for h in sorted(per)[:lim]:
+        o = info.get(h) or {}
+        put(untrusted, h, "title", o.get("title"), 200)
+        klass = vocab(o.get("class"), CLASSES)
+        out.append({"hostname": h, "versions": sorted(v for v in per[h] if v), "class": klass, "status_code": num(o.get("status_code")),
+                    "waiting": _waiting(klass, h, approved)})
+    return {"product": pid, "product_name": productsm.NAMES[pid], "version": version, "cap": SOFTWARE_HOSTS_CAP,
+            "hosts_total": len(per), "more": len(per) > len(out), "hosts": out}, untrusted
+
+
+def t_software_cves(ctx, a):
+    s = _settings(ctx)
+    pid, version, lim = a["product"], a["version"], a.get("limit", SOFTWARE_CVES_CAP)
+
+    def go(c):
+        got, _ = _pinned(ctx, c)
+        rows = [dict(r) for r in got["rows"] if r.get("product") == pid and r.get("version") == version
+                and (not ctx.scoped or any(ctx.scope.has(h) for h in r.get("hosts") or ()))]
+        rows.sort(key=lambda r: r["id"])
+        rows.sort(key=lambda r: -(r["epss"] if isinstance(r.get("epss"), (int, float)) else -1.0))
+        rows.sort(key=lambda r: -(r["score"] if isinstance(r.get("score"), (int, float)) else -1.0))
+        rows.sort(key=lambda r: not r.get("known_exploited"))
+        sel = rows[:lim]
+        for r in sel:
+            r["hosts"] = [h for h in r.get("hosts") or () if ctx.scope.has(h)]
+        checksm.annotate(types.SimpleNamespace(db=ctx.app_db, snap=c, settings=s), sel)
+        return rows, sel, got
+    rows, sel, got = _snap_call(ctx, go)
+    return {"product": pid, "product_name": productsm.NAMES[pid], "version": pat(version, VERSION_RE), "lookups": _lookups(ctx),
+            "confidence": "possible", "known_exploited_source": "list" if got["feeds"].get("loaded") else "nvd",
+            "computation_capped": bool(got["truncated"]), "cap": SOFTWARE_CVES_CAP, "total": len(rows), "more": len(rows) > len(sel),
+            "candidates": [{"cve": pat(r.get("id"), CVE_RE), "cvss": num(r.get("score")),
+                            "severity": vocab(r.get("severity"), nvdparse.SEVERITIES), "known_exploited": bool(r.get("known_exploited")),
+                            "kev_added": pat(r.get("kev_added"), DATE_RE), "epss": num(r.get("epss")),
+                            "published": pat(r.get("published"), DATE_RE), "hosts_total": len(r["hosts"]),
+                            "template": vocab((r.get("check") or {}).get("code"), TEMPLATE_STATES)} for r in sel]}, {}
+
+
+def t_host_profiles(ctx, a):
+    names = a["hostnames"]
+    if len(set(names)) != len(names):
+        raise ToolError("Name each host once.")
+    for i, h in enumerate(names):
+        if not ctx.scope.has(h):
+            raise ToolError(f"No host with that name in the snapshot: hostnames[{i}].")
+
+    def go(c):
+        out = []
+        for i, h in enumerate(names):
+            d = queries.asset(c, h)
+            if not d:
+                raise ToolError(f"No host with that name in the snapshot: hostnames[{i}].")
+            out.append(d)
+        return out
+    got = _snap_call(ctx, go)
+    approved = _approved(ctx)
+    untrusted, hosts = {}, []
+    for h, d in zip(names, got):
+        o = d["asset"]
+        for f in ("title", "server"):
+            put(untrusted, h, f, o.get(f), 200)
+        comps = []
+        for i, cpt in enumerate(d.get("components", [])[:PROFILE_ROWS]):
+            pid = productsm.product_of(cpt.get("name"))
+            if pid is None:
+                put(untrusted, h, f"component{i}", cpt.get("name"), 100)
+            comps.append({"index": i, "product": pid, "category": pat(cpt.get("category"), CATEGORY_RE),
+                          "version": pat(cpt.get("version"), VERSION_RE), "eol": num(cpt.get("eol")),
+                          "eol_date": pat(cpt.get("eol_date"), DATE_RE)})
+        fnd = []
+        for r in [x for x in d.get("findings", []) if x.get("status") == "open"][:PROFILE_ROWS]:
+            k = key(r.get("finding_key"))
+            if not k:
+                continue
+            put(untrusted, k, "title", r.get("title"), 200)
+            fnd.append({"finding_key": k, "band": vocab(r.get("band"), queries.BANDS), "check_id": pat(r.get("check_id"), CHECK_ID_RE),
+                        "port": num(r.get("port")), "verdict": vocab(r.get("verdict"), VERDICTS),
+                        "cves": [x for x in queries.listish(r.get("cve_ids"), 20) if CVE_RE.fullmatch(x)][:PROFILE_CVES]})
+        klass = vocab(o.get("class"), CLASSES)
+        hosts.append({"hostname": h, "domain": host(o.get("apex")), "class": klass, "waiting": _waiting(klass, h, approved),
+                      "status_code": num(o.get("status_code")), "addresses": published._ips(o.get("ips"), PROFILE_ADDRESSES),
+                      "components": comps,
+                      "ports": [{"port": num(p.get("port")), "proto": vocab(p.get("proto"), ("tcp", "udp")), "risky": num(p.get("risky"))}
+                                for p in d.get("ports", [])[:PROFILE_ROWS]],
+                      "findings": fnd,
+                      "certificates": [{"port": num(x.get("port")), "days_left": num(x.get("days_left")), "expired": num(x.get("expired"))}
+                                       for x in d.get("certificates", [])[:PROFILE_CERTS]]})
+    return {"hosts": hosts}, untrusted
+
+
+def t_end_of_life(ctx, a):
+    lim = a.get("limit", 20)
+    rows = _snap_call(ctx, lambda c: queries.stack_components(c, STACK_ROWS_READ + 1, **({"scoped": True} if ctx.scoped else {})))
+    groups = {}
+    for r in rows[:STACK_ROWS_READ]:
+        h, name, version = host(r.get("hostname")), r.get("name"), r.get("version")
+        if not h or not isinstance(name, str) or not name or not num(r.get("eol")):
+            continue
+        g = groups.setdefault((name, version if isinstance(version, str) else None),
+                              {"hosts": set(), "category": pat(r.get("category"), CATEGORY_RE), "eol_date": None})
+        g["hosts"].update((h,))
+        g["eol_date"] = g["eol_date"] or pat(r.get("eol_date"), DATE_RE)
+    order = sorted(groups.items(), key=lambda kv: (-len(kv[1]["hosts"]), kv[1]["eol_date"] or "9999", kv[0][0], kv[0][1] or ""))
+    untrusted, out = {}, []
+    for i, ((name, version), g) in enumerate(order[:lim]):
+        pid = productsm.product_of(name)
+        if pid is None:
+            put(untrusted, f"eol#{i}", "name", name, 100)
+        out.append({"index": i, "product": pid, "product_name": productsm.NAMES.get(pid) if pid else None,
+                    "version": pat(version, VERSION_RE), "category": g["category"], "eol_date": g["eol_date"],
+                    "hosts_total": len(g["hosts"]), "hosts": sorted(g["hosts"])[:EOL_HOSTS]})
+    return {"cap": EOL_CAP, "components_total": len(groups), "more": len(groups) > len(out), "components": out}, untrusted
+
+
 # ---------------------------------------------------------------- argument schemas (validated by llm.schema.validate)
 def _obj(props, required=()):
     return {"type": "object", "properties": props, "required": list(required), "additionalProperties": False}
@@ -694,17 +859,54 @@ UNTRUSTED_FIELDS = {
 }
 
 
-def describe():
+S_PRODUCT = {"type": "string", "enum": sorted(productsm.PAIRS)}
+S_VERSION = {"type": "string", "pattern": VERSION_RE.pattern, "maxLength": 32}
+
+# The tools a report run is offered on top of TOOLS. A brief or a chat question is offered TOOLS only, and a call to one
+# of these from such a run is refused like a call to a tool that does not exist.
+REPORT_TOOLS = {
+    "software_hosts": (t_software_hosts, "The hosts that run one product (optionally one version) in the snapshot: host name, "
+                       "versions, class, HTTP status, and whether the host waits for approval (at most 100).",
+                       _obj({"product": S_PRODUCT, "version": S_VERSION, "limit": _int(1, SOFTWARE_HOSTS_CAP)}, ["product"])),
+    "software_cves": (t_software_cves, "The candidate CVEs (version matches, never findings) of one product version: CVSS, "
+                      "severity, known exploited and when it was added, EPSS, published date, in-scope hosts running it, and "
+                      "whether the pinned template set has a check. Known exploited first, then CVSS, then EPSS (at most 50).",
+                      _obj({"product": S_PRODUCT, "version": S_VERSION, "limit": _int(1, SOFTWARE_CVES_CAP)}, ["product", "version"])),
+    "host_profiles": (t_host_profiles, "One to four hosts at once: class, whether it waits for approval, HTTP status, addresses, "
+                      "components with versions and end of life, open ports, open findings, and certificate days left "
+                      "(at most 10 components, ports and findings per host).",
+                      _obj({"hostnames": {"type": "array", "items": S_HOST, "minItems": 1, "maxItems": PROFILE_HOSTS}}, ["hostnames"])),
+    "end_of_life": (t_end_of_life, "Detected components past end of life: product, version, end-of-life date, how many hosts "
+                    "run it and up to 20 of their names. Most hosts first.", _obj({"limit": _int(1, EOL_CAP)})),
+}
+REPORT_UNTRUSTED_FIELDS = {
+    "software_hosts": ("page title",), "software_cves": (),
+    "host_profiles": ("title", "server", "name of a component the product map does not hold", "finding titles"),
+    "end_of_life": ("name of a component the product map does not hold",),
+}
+KINDS = ("brief", "chat", "report")
+
+
+def registry(kind="brief"):
+    """The tools offered to a run of this kind."""
+    if kind not in KINDS:                      # an explicit check, kept under python -O
+        raise AssertionError(kind)
+    return {**TOOLS, **REPORT_TOOLS} if kind == "report" else TOOLS
+
+
+def describe(kind="brief"):
     """The tool list as shown to the model."""
-    return [{"name": n, "description": d, "arguments": s} for n, (_, d, s) in TOOLS.items()]
+    return [{"name": n, "description": d, "arguments": s} for n, (_, d, s) in registry(kind).items()]
 
 
-def call(ctx, name, args):
+def call(ctx, name, args, kind="brief"):
     """Run one tool. Returns the result dict {"tool", "data", "untrusted"}; raises ToolError for an unknown tool or
-    bad arguments (fixed messages), SnapshotGone when the pinned snapshot cannot be read."""
-    if name not in TOOLS:
+    bad arguments (fixed messages), SnapshotGone when the pinned snapshot cannot be read. kind: the run's kind; a tool
+    not offered to it is refused like an unknown one."""
+    tools = registry(kind)
+    if name not in tools:
         raise ToolError("There is no tool with that name.")
-    fn, _, schema = TOOLS[name]
+    fn, _, schema = tools[name]
     if not isinstance(args, dict):
         raise ToolError("The arguments must be a JSON object.")
     problems = validate(args, schema)

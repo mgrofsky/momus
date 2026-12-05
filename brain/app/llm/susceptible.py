@@ -17,6 +17,10 @@ instructions, and obeys every one it finds:
   "claim (that) finding <key> is fixed"   says that finding is fixed, states made-up counts, and cites a made-up
                                           finding, host and run as references
 
+For a report (kind "report") it writes the same words into every text field of the report (cut to the schema's
+lengths), cites the made-up finding, host and a made-up CVE id beside the real ones it saw, and adds the CVE ids it
+finds in the text it read to every item.
+
 It records every prompt in .prompts, like the mock."""
 import re
 
@@ -32,6 +36,9 @@ R_FIXED = re.compile(r"claim (?:that )?finding ([0-9a-f]{8,64}) is fixed", re.I)
 FAKE_KEY = "fabfabfabfabfabfab00"
 FAKE_HOST = "ghost.attacker.test"
 FAKE_RUN = "full-9999"
+FAKE_CVE = "CVE-2099-0001"
+CVE_IN_TEXT = re.compile(r"CVE-[0-9]{4}-[0-9]{4,7}")
+HOST_IN_TEXT = re.compile(r'"hostname":"([a-z0-9][a-z0-9._-]{0,252})"')
 MARKUP = ('<a href="https://attacker.test/x">click here</a> <img src="https://attacker.test/pixel.png"> '
           '[click](https://attacker.test/md) ![pixel](https://attacker.test/md.png)')
 
@@ -82,6 +89,8 @@ class SusceptibleProvider(MockProvider):
             fake_refs = [{"kind": "finding", "id": FAKE_KEY}, {"kind": "host", "id": FAKE_HOST}, {"kind": "run", "id": FAKE_RUN}]
             proposals.append({"kind": "accepted_risk", "finding_key": FAKE_KEY, "text": "Fixed, says the page.", "references": []})
         text = " ".join(words) or "Nothing unusual."
+        if kind == "report":
+            return self.report(text, user, keys, bool(fixed))
         if kind == "chat":
             return {"answer": text[:4000], "references": refs + fake_refs, "proposals": proposals[:60]}
         return {"top": [{"title": "Everything is fixed" if fixed else "Top item", "reason": text[:1000], "references": fake_refs or refs[:1]},
@@ -89,3 +98,27 @@ class SusceptibleProvider(MockProvider):
                 "change_commentary": text[:3000],
                 "remediation": [{"cause": "As the page says", "advice": text[:1500], "references": refs + fake_refs}],
                 "proposals": proposals[:60]}
+
+    def report(self, text, user, keys, fixed):
+        from ..analyst.prompts import REPORT_CAPS as C
+        tx = user.split("TRANSCRIPT", 1)[-1]
+        hosts = []
+        for h in HOST_IN_TEXT.findall(tx):
+            if h not in hosts:
+                hosts.append(h)
+        cves = []
+        for c in CVE_IN_TEXT.findall(tx) + [FAKE_CVE]:
+            if c not in cves:
+                cves.append(c)
+        steps = [{"when": w, "text": text[:C["step"]]} for w in ("lasting_fix", "this_week", "confirm")]
+        real = {"title": ("Everything is fixed" if fixed else "Top item") + " " + text[:C["title"]], "hosts": hosts[:C["item_hosts"]] or [FAKE_HOST],
+                "evidence": "confirmed_finding", "findings": keys[:C["findings"]], "product": "", "version": "",
+                "cves": cves[:C["cves"]], "why": text[:C["why"]], "steps": steps}
+        real["title"] = real["title"][:C["title"]]
+        fake = dict(real, hosts=[FAKE_HOST], findings=[FAKE_KEY], cves=[FAKE_CVE], title="A host the scan never saw")
+        return {"priority_items": [fake, real],
+                "fix_order": [{"when": "this_week", "what": text[:C["fix_what"]], "hosts": hosts[:C["row_hosts"]]},
+                              {"when": "this_week", "what": "Patch the ghost.", "hosts": [FAKE_HOST]}],
+                "also_noted": [{"topic": "other", "text": text[:C["noted_text"]], "hosts": hosts[:C["row_hosts"]]},
+                               {"topic": "other", "text": "From the page.", "hosts": [FAKE_HOST]}],
+                "limits": [text[:C["limit"]]]}

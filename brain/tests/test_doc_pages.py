@@ -16,7 +16,7 @@ from helpers import routes
 REPO = os.environ.get("MOMUS_REPO") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DOCS = os.path.join(REPO, "docs")
 SOURCES = ("data-flows.md", "version-watch.md", "analyst.md", "likelihood-and-impact.md", "diagrams/README.md")
-PAGES = {"/docs/data-flows": ("data-flows.md", 7), "/docs/version-watch": ("version-watch.md", 4), "/docs/analyst": ("analyst.md", 4),
+PAGES = {"/docs/data-flows": ("data-flows.md", 7), "/docs/version-watch": ("version-watch.md", 4), "/docs/analyst": ("analyst.md", 5),
          "/docs/likelihood-and-impact": ("likelihood-and-impact.md", 5)}
 
 # what the rendered documentation may contain: these tags, these attributes, nothing else

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_analyst_refs.html" import refs %}
+{% from "_analyst_report.html" import report %}
 {% block title %}Analyst run {{ r.id }}{% endblock %}
 {% block body %}
 <p class="back"><a href="/analyst">Analyst</a></p>
@@ -25,7 +26,8 @@
 </tbody></table></div>
 {% if r.dropped %}<h2>Dropped by the validator</h2><ul>{% for x in r.dropped %}<li>{{ x.what }}{% if x.index is not none %} {{ x.index }}{% endif %}: {{ x.why }}</li>{% endfor %}</ul>{% endif %}
 {% if r.proposals %}<h2>Proposals</h2><ul>{% for p in r.proposals %}<li><a href="/analyst/proposals/{{ p.id }}">{{ p.id }}</a> {{ p.kind|replace("_", " ") }}{% if p.finding_key is finding_key %} on <code>{{ p.finding_key }}</code>{% endif %}: {{ p.status }}</li>{% endfor %}</ul>{% endif %}
-{% if r.result %}<h2>Final answer (written by the model)</h2>
+{% if r.kind == "report" and r.facts %}<h2>Report</h2>{{ report(r) }}
+{% elif r.result %}<h2>Final answer (written by the model)</h2>
 {% if r.kind == "chat" %}<div class="pre">{{ r.result.answer }}</div><p class="note">References: {{ refs(r.result.references) or "none" }}</p>
 {% else %}<p>See the brief on the <a href="/analyst">analyst page</a>.</p>{% endif %}{% endif %}
 {% if r.messages %}<h2>Prompts and responses (debug)</h2>{% for m in r.messages %}<h3>Step {{ m.seq }}: {{ "response (written by the model)" if m.role == "assistant" else "prompt sent to the model" if m.role == "user" else m.role }}</h3><div class="pre">{{ m.content }}</div>{% endfor %}{% endif %}

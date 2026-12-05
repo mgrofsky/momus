@@ -81,6 +81,14 @@ def register(app, render, back, flash_url):
             return back(flash_url("/analyst", err=str(e)))
         return back(flash_url("/analyst", msg=f"Analyst run {rid} started. This page shows its status."))
 
+    @app.post("/analyst/report", include_in_schema=False)
+    def analyst_report(domain: str = Form(""), c: Ctx = Depends(get_ctx)):
+        try:
+            rid = _start(c, "report", domain=domain)
+        except runner.RunRefused as e:
+            return back(flash_url("/analyst", err=str(e)))
+        return back(flash_url("/analyst", msg=f"Analyst run {rid} started. This page shows its status."))
+
     @app.post("/analyst/chat", include_in_schema=False)
     def analyst_chat(question: str = Form(""), c: Ctx = Depends(get_ctx)):
         try:
@@ -140,7 +148,7 @@ def register(app, render, back, flash_url):
         return back(flash_url("/settings", **({"msg": text} if code in check.OK_RESULTS else {"err": text})))
 
     # ---------------------------------------------------------------- API
-    @app.get(f"{V1}/analyst", summary="Analyst state, the latest brief, pending proposals, recent chats and runs")
+    @app.get(f"{V1}/analyst", summary="Analyst state, the latest brief and report, pending proposals, recent chats and runs")
     def api_analyst(c: Ctx = Depends(get_ctx)):
         return views.page(c, 1)
 
@@ -162,6 +170,13 @@ def register(app, render, back, flash_url):
     def api_brief(body: BriefIn | None = Body(None), c: Ctx = Depends(get_ctx)):
         try:
             return {"agent_run_id": _start(c, "brief", domain=body.domain if body else None)}
+        except runner.RunRefused as e:
+            raise HTTPException(409, str(e))
+
+    @app.post(f"{V1}/analyst/report", summary="Start a vulnerability report, for all domains or one verified domain")
+    def api_report(body: BriefIn | None = Body(None), c: Ctx = Depends(get_ctx)):
+        try:
+            return {"agent_run_id": _start(c, "report", domain=body.domain if body else None)}
         except runner.RunRefused as e:
             raise HTTPException(409, str(e))
 

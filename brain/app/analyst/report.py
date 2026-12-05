@@ -1,0 +1,270 @@
+"""The vulnerability report, an analyst run of kind `report`: the basis the brain states itself, the validator that runs
+on the model's final report, and the CVE facts the pages add to it.
+
+The basis is computed by the brain when the run starts, from the run's pinned snapshot and the app database, through
+the run's scope: the snapshot's run, the hosts scanned and waiting for approval, the counts, and fixed sentences on what
+was not tested. It is stored in facts_json and shown as the application's, never as the model's.
+
+The validator keeps only what the brain can verify. Every host and finding an item names must be in the run's snapshot
+(and in the run's domain when the run is limited to one); an item with a bad reference is dropped, and so is a priority
+item with no host, an empty title, reason or step, evidence confirmed_finding without an open finding on its hosts, or
+evidence candidate_version without that product version detected on one of its hosts. A CVE id the brain does not know
+for the item (from its findings, or from the candidates of its product version on its hosts) is removed. Each drop is
+recorded with a fixed reason, never the model's text. The report's schema has no field for KEV, EPSS, CVSS or a date:
+those come from the brain's own records when the page is drawn (cve_facts)."""
+import json
+import re
+
+from .. import candidates as candidatesm, published, queries
+from ..nvd import products as productsm, store as nvdstore
+from . import prompts, scoping
+
+CVE_RE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,7}")
+VERSION_RE = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6}){0,3}[a-z]?")
+RUN_KINDS = ("inventory", "full", "recheck", "cve-check")
+SCANNED_CLASSES = ("owned", "cdn_fronted", "third_party")
+NOT_TESTED = {
+    "waiting": "Hosts waiting for approval got discovery and fingerprinting only: no port scan, TLS scan, or templates.",
+    "lookups": "Vulnerability lookups are off or not confirmed: candidate CVEs come only from answers stored before, if any.",
+    "unverified": "Some scope domains are not verified, so their hosts were not scanned.",
+}
+LIMIT_SENTENCES = (
+    "A candidate CVE is a version match, not a finding: the version the scan read is in a range a CVE record lists. "
+    "Confirm the version on the host before acting on it.",
+    "The scan sees each host from outside. Software it could not fingerprint, and anything behind a login, is not in "
+    "this report.",
+)
+STEP_WORDS = {"this_week": "This week", "confirm": "Confirm on the host", "lasting_fix": "Lasting fix"}
+FIX_WORDS = {"this_week": "This week", "30_days": "Within 30 days", "90_days": "Within 90 days"}
+TOPIC_WORDS = {"certificate": "Certificate", "mail_dns": "Mail and DNS", "end_of_life": "End of life", "other": "Other"}
+EVIDENCE_WORDS = {"confirmed_finding": "confirmed by findings in the scan",
+                  "candidate_version": "software version the scan detected, with candidate CVEs (possible, not confirmed)"}
+MAX_ROWS = 200000
+
+
+def _int(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) else 0
+
+
+# ---------------------------------------------------------------- the basis
+def basis(ctx, c):
+    """The brain's own statement of what the report rests on (stored in facts_json["basis"]). ctx: the run's tools.Ctx
+    (pinned snapshot, read-only app database, settings, scope); c: an open connection to the pinned snapshot."""
+    s, scope, info = ctx.settings, ctx.scope, ctx.snap_state.info or {}
+    run_id = info.get("run_id") if published.is_id(info.get("run_id")) else None
+    sha = info.get("sha256") if isinstance(info.get("sha256"), str) else ""
+    kind = queries.run_kinds(c, [run_id]).get(run_id) if run_id else None
+    kind = kind if kind in RUN_KINDS else None
+    row = c.execute("SELECT finished FROM runs WHERE run_id=?", (run_id,)).fetchone() if run_id else None
+    finished = row[0] if row and isinstance(row[0], str) and len(row[0]) <= 40 else None
+    approved = {r[0] for r in ctx.app_db.execute("SELECT hostname FROM approved_hosts LIMIT 100000")}
+    asset_run = queries.latest_asset_run(c)
+    assets = scanned = waiting = 0
+    for r in (c.execute("SELECT hostname, class, ips FROM asset_observations WHERE run_id=? LIMIT ?", (asset_run, MAX_ROWS))
+              if asset_run else ()):
+        h = r[0]
+        if not published.is_hostname(h) or not scope.has(h):
+            continue
+        assets += 1
+        live = bool(queries.listish(r[2], 5))
+        if live and r[1] in SCANNED_CLASSES:
+            scanned += 1
+        elif live and r[1] == "unverified" and h not in approved:
+            waiting += 1
+    scoped = {"scoped": True} if ctx.scoped else {}
+    bands = queries.band_counts(c, **scoped)
+    got = candidatesm.pinned(s, ctx.app_db, ctx.snap_state, c)
+    cand = [r for r in got["rows"] if any(scope.has(h) for h in r.get("hosts") or ())]
+    stack_hosts = {r["hostname"] for r in queries.stack_components(c, MAX_ROWS, **scoped) if isinstance(r.get("hostname"), str)}
+    gate = nvdstore.gate(s, ctx.app_db)
+    not_tested = []
+    if waiting:
+        not_tested.append(NOT_TESTED["waiting"])
+    if gate:
+        not_tested.append(NOT_TESTED["lookups"])
+    if scope.all:
+        ss = (published.scope_status(s.published_dir) or {}).get("domains") or {}
+        names = [r[0] for r in ctx.app_db.execute("SELECT name FROM domains WHERE kind='domain' LIMIT 10000")]
+        if any((ss.get(n) or {}).get("state") != "verified" for n in names):
+            not_tested.append(NOT_TESTED["unverified"])
+    return {"run_id": run_id, "snapshot_sha256": sha[:64], "run_kind": kind, "finished": finished, "inventory": kind == "inventory",
+            "inventory_sentence": prompts.INVENTORY_SENTENCE if kind == "inventory" else None, "scope": scope.label(),
+            "assets": assets, "hosts_scanned": scanned, "hosts_waiting": waiting, "open_by_band": bands,
+            "candidate_cves": len({r["id"] for r in cand}), "known_exploited": len({r["id"] for r in cand if r.get("known_exploited")}),
+            "hosts_with_stack": len(stack_hosts), "lookups": gate or "on", "not_tested": not_tested}
+
+
+# ---------------------------------------------------------------- the validator
+def _findings(c, keys):
+    """{key: {"host", "open", "verdict", "cves"}} for the given finding keys that are in the snapshot."""
+    keys = sorted(k for k in keys if isinstance(k, str))[:MAX_ROWS]
+    if not keys:
+        return {}
+    out = {}
+    for r in c.execute("SELECT f.finding_key, f.hostname, f.status, f.cve_ids, o.verdict FROM findings f LEFT JOIN finding_observations o "
+                       "ON o.finding_key=f.finding_key AND o.run_id=f.last_seen_run WHERE f.finding_key IN (SELECT value FROM json_each(?)) "
+                       "LIMIT ?", (json.dumps(keys), MAX_ROWS)):
+        out[r[0]] = {"host": r[1], "open": r[2] == "open", "verdict": r[4],
+                     "cves": {x for x in queries.listish(r[3], 50) if isinstance(x, str) and CVE_RE.fullmatch(x)}}
+    return out
+
+
+def _detected(c, scoped):
+    """{host: {(product id, version)}}: the mapped components of each host's newest run (the asset page's)."""
+    out = {}
+    for r in queries.stack_components(c, MAX_ROWS, **({"scoped": True} if scoped else {})):
+        pid, h, v = productsm.product_of(r.get("name")), r.get("hostname"), r.get("version")
+        if pid and isinstance(h, str) and isinstance(v, str):
+            out.setdefault(h, set()).update(((pid, v),))
+    return out
+
+
+def _uniq(xs):
+    out = []
+    for x in xs:
+        if x not in out:
+            out.append(x)
+    return out
+
+
+class _Text:
+    """The prose checks every text field gets: whitespace-only is empty, and in a run limited to one domain a text that
+    names another of the scope's domains is replaced by scoping.TEXT_LEFT_OUT."""
+
+    def __init__(self, scope):
+        self.scope, self.left_out = scope, False
+
+    def __call__(self, v, cap):
+        v = v[:cap] if isinstance(v, str) else ""
+        if self.scope.names_other(v):
+            self.left_out = True
+            return scoping.TEXT_LEFT_OUT
+        return v
+
+
+def validate(final, known, c, scope, got):
+    """(the cleaned report, drops). final: the model's report (schema-valid); known: proposals.Known for the run; c: the
+    pinned snapshot; scope: the run's scoping.Scope; got: the run's candidates (candidates.pinned)."""
+    caps = prompts.REPORT_CAPS
+    out = json.loads(json.dumps(final))           # a copy
+    drops = []
+    items = out.get("priority_items") or []
+    found = _findings(c, {k for it in items for k in it.get("findings") or ()})
+    detected = _detected(c, not scope.all)
+    cand = {}
+    for r in got.get("rows") or ():
+        cand.setdefault((r.get("product"), r.get("version")), {}).setdefault(r.get("id"), set()).update(r.get("hosts") or ())
+
+    def hosts_bad(hosts):
+        return [{"kind": "host", "id": h} for h in hosts if not known.exists({"kind": "host", "id": h})]
+
+    keep = []
+    for i, it in enumerate(items):
+        what = "priority item"
+        txt = _Text(scope)
+        it["title"], it["why"] = txt(it.get("title"), caps["title"]), txt(it.get("why"), caps["why"])
+        it["steps"] = [{"when": st["when"], "text": txt(st.get("text"), caps["step"])} for st in it.get("steps") or ()]
+        if not it["title"].strip() or not it["why"].strip() or not it["steps"] or any(not st["text"].strip() for st in it["steps"]):
+            drops.append({"what": what, "index": i, "why": "a title, reason or step is empty"})
+            continue
+        hosts = _uniq(it.get("hosts") or [])
+        if not hosts:
+            drops.append({"what": what, "index": i, "why": "names no host"})
+            continue
+        bad = hosts_bad(hosts)
+        keys = _uniq(it.get("findings") or [])
+        bad += [{"kind": "finding", "id": k} for k in keys if not known.exists({"kind": "finding", "id": k})]
+        if bad:
+            drops.append({"what": what, "index": i, "why": known.why(bad, f"references {len(bad)} id(s) not in this run's snapshot")})
+            continue
+        if any(found.get(k, {}).get("host") not in hosts for k in keys):
+            drops.append({"what": what, "index": i, "why": "names a finding on a host the item does not name"})
+            continue
+        product, version = it.get("product") or "", it.get("version") or ""
+        pair_seen = bool(product and version and VERSION_RE.fullmatch(version)
+                         and any((product, version) in detected.get(h, ()) for h in hosts))
+        if it["evidence"] == "confirmed_finding":
+            if not any(found[k]["open"] and found[k]["verdict"] != "not_vulnerable" for k in keys):
+                drops.append({"what": what, "index": i, "why": "evidence confirmed_finding without an open finding on its hosts"})
+                continue
+            if (product or version) and not pair_seen:
+                drops.append({"what": what, "index": i, "why": "a product version not detected on its hosts was removed"})
+                product = version = ""
+        elif not pair_seen:
+            drops.append({"what": what, "index": i, "why": "evidence candidate_version without that product version detected on its hosts"})
+            continue
+        allowed = set().union(*(found[k]["cves"] for k in keys)) if keys else set()
+        if product and version:
+            allowed |= {cid for cid, hs in cand.get((product, version), {}).items() if hs & set(hosts)}
+        cves = _uniq(it.get("cves") or [])
+        kept = [x for x in cves if x in allowed and CVE_RE.fullmatch(x)]
+        if len(kept) < len(cves):
+            drops.append({"what": what, "index": i, "why": f"{len(cves) - len(kept)} CVE id(s) not known for this item removed"})
+        if txt.left_out:
+            drops.append({"what": what, "index": i, "why": "text naming another of your domains left out"})
+        keep.append({"title": it["title"], "hosts": hosts[:caps["item_hosts"]], "evidence": it["evidence"], "findings": keys[:caps["findings"]],
+                     "product": product, "version": version, "cves": kept[:caps["cves"]], "why": it["why"], "steps": steps_in_order(it["steps"])[:caps["steps"]]})
+    out["priority_items"] = keep
+
+    for field, what, text_key, cap in (("fix_order", "fix-order row", "what", caps["fix_what"]),
+                                       ("also_noted", "also-noted row", "text", caps["noted_text"])):
+        rows = []
+        for i, r in enumerate(out.get(field) or []):
+            txt = _Text(scope)
+            r[text_key] = txt(r.get(text_key), cap)
+            r["hosts"] = _uniq(r.get("hosts") or [])
+            if not r[text_key].strip():
+                drops.append({"what": what, "index": i, "why": "its text is empty"})
+                continue
+            bad = hosts_bad(r["hosts"])
+            if bad:
+                drops.append({"what": what, "index": i, "why": known.why(bad, f"references {len(bad)} id(s) not in this run's snapshot")})
+                continue
+            if txt.left_out:
+                drops.append({"what": what, "index": i, "why": "text naming another of your domains left out"})
+            rows.append(r)
+        out[field] = rows
+    limits = []
+    for i, v in enumerate(out.get("limits") or []):
+        txt = _Text(scope)
+        v = txt(v, caps["limit"])
+        if not v.strip():
+            drops.append({"what": "limit", "index": i, "why": "its text is empty"})
+            continue
+        if txt.left_out:
+            drops.append({"what": "limit", "index": i, "why": "text naming another of your domains left out"})
+        limits.append(v)
+    out["limits"] = limits
+    return out, drops
+
+
+# ---------------------------------------------------------------- what the pages add (the brain's numbers)
+def cve_facts(db, result):
+    """{CVE id: {"known_exploited", "kev_added", "epss", "cvss", "severity", "published"}} for every CVE id the kept items
+    name, from the brain's own records as they are now: the loaded KEV and EPSS lists (or, without a KEV list, the KEV
+    date NVD stored) and the stored NVD records. Never the model's numbers: the report's schema has no field for them."""
+    ids = sorted({x for it in ((result or {}).get("priority_items") or []) for x in it.get("cves") or []
+                  if isinstance(x, str) and CVE_RE.fullmatch(x)})[:1000]
+    if not ids:
+        return {}
+    epss, kev, _ = candidatesm.feed_values(db, ids)
+    nvd = {r[0]: r for r in db.execute("SELECT id, published, severity, score, kev_added FROM nvd_cves WHERE id IN "
+                                       "(SELECT value FROM json_each(?))", (json.dumps(ids),))}
+    out = {}
+    for i in ids:
+        n = nvd.get(i)
+        added = (kev or {}).get(i) if kev is not None else (n[4] if n else None)
+        out[i] = {"known_exploited": (i in kev) if kev is not None else bool(n and n[4]), "kev_added": added,
+                  "epss": epss.get(i), "cvss": n[3] if n else None, "severity": n[2] if n else None,
+                  "published": (n[1] or "")[:10] or None if n else None}
+    return out
+
+
+def product_name(pid):
+    return productsm.NAMES.get(pid, "") if pid else ""
+
+
+def steps_in_order(steps):
+    """The steps as one numbered list, grouped this week, confirm on the host, lasting fix."""
+    order = {w: n for n, w in enumerate(prompts.STEP_WHEN)}
+    return sorted(steps or [], key=lambda st: order.get(st.get("when"), 9))

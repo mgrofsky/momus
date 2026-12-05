@@ -89,6 +89,10 @@ The analyst (an optional AI model that reads scan results and suggests changes f
 | `MOMUS_ANALYST_RUN_SECONDS` | `300` | 10 to 3600 | Wall-clock time per run. |
 | `MOMUS_ANALYST_MAX_PROPOSALS` | `10` | 0 to 50 | Proposals kept per run; more are dropped and recorded. |
 | `MOMUS_ANALYST_MAX_INVALID` | `2` | 0 to 5 | Corrective retries for an invalid answer before the run fails. |
+| `MOMUS_ANALYST_REPORT_MAX_STEPS` | `24` | 1 to 60 | Model calls per vulnerability report, corrective retries included. |
+| `MOMUS_ANALYST_REPORT_MAX_TOKENS_PER_CALL` | `32000` | 1024 to 64000 | Output tokens per call of a vulnerability report. |
+| `MOMUS_ANALYST_REPORT_RUN_TOKEN_BUDGET` | `400000` | 1000 to 5000000 | Input and output tokens per vulnerability report. It counts toward `MOMUS_ANALYST_DAILY_TOKEN_BUDGET`, so one report can use up to this much of the day's budget. |
+| `MOMUS_ANALYST_REPORT_RUN_SECONDS` | `600` | 10 to 3600 | Wall-clock time per vulnerability report. |
 | `MOMUS_ANALYST_MEMORY_CHARS` | `4000` | 0 to 20000 | Characters of accepted notes included in each prompt, newest first. |
 | `MOMUS_ANALYST_DEBUG` | `0` | Switch. Ignored in lab mode. | Stores each prompt and response with its run, for debugging. |
 
