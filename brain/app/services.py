@@ -436,9 +436,34 @@ def scope_page(c):
         for r in rows:
             if r["hostname"] in awaiting:
                 awaiting[r["hostname"]]["class"] = r.get("class")
+    out["unverified_sha256"] = scopem.list_digest(r["hostname"] for r in out["unverified"])
     out["awaiting"] = sorted(awaiting.values(), key=lambda x: x["hostname"])
     out["refresh"] = scope_waiting(c, doms, out["sync_pending"])
     return out
+
+
+def unverified_hosts(c):
+    """The names on the Scope page's "Unverified hosts" card: hosts the newest snapshot classes unverified that are
+    not approved hosts, in the page's order."""
+    if c.snap is None:
+        return []
+    approved = set(x["hostname"] for x in scopem.lists(c.db)["approved_hosts"])
+    _, rows = queries.assets(c.snap)
+    return [r["hostname"] for r in rows if r.get("class") == "unverified" and r["hostname"] not in approved]
+
+
+def approve_unverified(c, confirm, names=None, digest=None):
+    """Approve every host on the "Unverified hosts" card for port scans, in one transaction. The caller states which
+    list it saw (the names, or their digest); a list that changed since is refused. Raises scope.ScopeError."""
+    if confirm is not True:
+        raise scopem.ScopeError(scopem.APPROVE_ALL_TICK)
+    now = unverified_hosts(c)
+    if not now:
+        raise scopem.ScopeError(scopem.APPROVE_ALL_NONE)
+    seen = scopem.list_digest(names) if names is not None else digest
+    if seen != scopem.list_digest(now):
+        raise scopem.ScopeError(scopem.APPROVE_ALL_CHANGED)
+    return scopem.approve_hosts(c.db, c.user, now, c.address)
 
 
 def scope_waiting(c, doms, sync_pending):

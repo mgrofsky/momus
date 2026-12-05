@@ -2,6 +2,7 @@
 inventory approvals and the per-scope profiles. Every entry is checked on input with the same rules the scanner's
 job validation applies (scanner/runner.py), because one bad value would get every later job rejected. The constants
 below are copies of the scanner's; a test checks they are equal."""
+import hashlib
 import ipaddress
 import re
 
@@ -163,6 +164,45 @@ def add_entry(db, actor, kind, value, address):
         db.execute(f"INSERT INTO {table}({col}, created_by, created_at) VALUES(?,?,?)", (v, actor, iso()))  # nosec B608 -- table and col come from the fixed _LIST mapping; the values are bound
         audit.write(db, actor, act, target=v, address=address)
         return v
+    return _tx(db, go)
+
+
+# "Approve all for port scans" on the Scope page's unverified hosts: fixed sentences (each has a flash.py entry)
+APPROVE_ALL_TICK = "Tick the box to confirm approving every listed host for port scans."
+APPROVE_ALL_NONE = "There are no unverified hosts to approve."
+APPROVE_ALL_CHANGED = ("The list of unverified hosts changed since the page was shown. Nothing was approved: "
+                       "review the list and approve again.")
+APPROVE_ALL_BAD_NAME = "A listed host name is not valid. Nothing was approved."
+APPROVE_ALL_LIMIT = (f"Approving every listed host would pass the limit of {LIMITS['approved_hosts']} approved hosts. "
+                     "Nothing was approved.")
+
+
+def list_digest(names):
+    """SHA-256 of a host list, in name order: the form carries the digest of the list the page showed."""
+    return hashlib.sha256("\n".join(sorted(set(names))).encode()).hexdigest()
+
+
+def approve_hosts(db, actor, names, address):
+    """Add every name in names to the approved hosts in one transaction: one host-approve audit entry per host added,
+    each naming the count. Names already approved are left as they are. Raises ScopeError and changes nothing when
+    a name is not valid, nothing is left to add, or the list would pass the limit. Returns the names added."""
+    try:
+        vs = sorted({clean_name(n) for n in names})
+    except ScopeError:
+        raise ScopeError(APPROVE_ALL_BAD_NAME) from None
+
+    def go():
+        have = {r[0] for r in db.execute("SELECT hostname FROM approved_hosts")}
+        new = [v for v in vs if v not in have]
+        if not new:
+            raise ScopeError(APPROVE_ALL_NONE)
+        if len(have) + len(new) > LIMITS["approved_hosts"]:
+            raise ScopeError(APPROVE_ALL_LIMIT)
+        t = iso()
+        for v in new:
+            db.execute("INSERT INTO approved_hosts(hostname, created_by, created_at) VALUES(?,?,?)", (v, actor, t))
+            audit.write(db, actor, "host-approve", target=v, detail=f"approve all: {len(new)} hosts", address=address)
+        return new
     return _tx(db, go)
 
 

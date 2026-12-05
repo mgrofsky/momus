@@ -440,6 +440,16 @@ nuclei's DNS templates against the name. The fingerprint pass runs only when at 
 private address published in public DNS) and is never probed. The approved-hosts list is the way to allow port scans
 on an `unverified` host.
 
+**Approving unverified hosts.** The Scope page's "Unverified hosts" card lists every host the newest snapshot classes
+`unverified` that is not an approved host, with its addresses. "Approve for port scans" beside a host adds that one
+host. "Approve all for port scans", below the list, adds every listed host at once after you tick the box that says
+how many hosts it covers. It is one transaction: every host is added, or none is. It writes one `host-approve` audit
+entry per host, each with the detail `approve all: <count> hosts`. It refuses, and changes nothing, when the list
+changed since the page was shown (the form carries the SHA-256 of the list it showed), when a listed name is not a
+valid host name, when no host is left to approve, or when the approved-hosts list would pass its limit of 5,000. The
+same action is `POST /api/v1/scope/unverified/approve-all` ([HTTP API](reference/http-api.md#scope)). Approving a host
+says you own the systems at its addresses: the next full run port-scans it.
+
 **The stack pass.** It runs last in phase 8 of a full run or a recheck, and only on hosts whose class in this run is
 `owned`, `cdn_fronted`, or `unverified`. A host's products are those `scanner/config/stack_products.txt` maps from a
 component the fingerprint rules recorded for the host in this run (from httpx, whatweb, wafw00f, nuclei detections,

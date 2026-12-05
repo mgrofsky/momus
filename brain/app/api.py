@@ -1,7 +1,7 @@
 """The JSON API under /api/v1/. Same session and anti-forgery rules as the pages: a session cookie, and for every
 state-changing call an X-CSRF-Token header with the session's token and an Origin from MOMUS_ALLOWED_ORIGINS. Responses
 write <, > and & as \\u escapes. The schema and its documentation page are served to signed-in users only."""
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from fastapi import Body, Depends, Path, Query, Request
 from fastapi.responses import HTMLResponse
@@ -28,6 +28,12 @@ class EntryIn(BaseModel):
     kind: Literal["exclusion", "range", "host"]
     value: str = Field(min_length=1, max_length=300)
     action: Literal["add", "remove"] = "add"
+
+
+class ApproveAllIn(BaseModel):
+    confirm: StrictBool = False
+    # the host names the caller saw (GET /api/v1/scope, unverified), any order
+    hosts: list[Annotated[str, Field(max_length=300)]] = Field(max_length=10000)
 
 
 class ImportanceIn(BaseModel):
@@ -167,6 +173,14 @@ def register(app):
         except scopem.ScopeError as e:
             raise HTTPException(400, str(e))
         return {"ok": True, "value": v}
+
+    @app.post(f"{V1}/scope/unverified/approve-all", summary="Approve every unverified host of the newest snapshot for port scans")
+    def scope_approve_unverified(body: ApproveAllIn, c: Ctx = Depends(get_ctx)):
+        try:
+            added = services.approve_unverified(c, body.confirm, names=body.hosts)
+        except scopem.ScopeError as e:
+            raise HTTPException(400 if str(e) == scopem.APPROVE_ALL_TICK else 409, str(e))
+        return {"ok": True, "approved": added, "count": len(added)}
 
     @app.post(f"{V1}/scope/profile", summary="Set the check profile (safe or active), rate profile and evidence level")
     def scope_profile(body: ProfileIn, c: Ctx = Depends(get_ctx)):

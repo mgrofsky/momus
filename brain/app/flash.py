@@ -42,7 +42,7 @@ PARAMS = {
 
 
 def _messages():
-    from . import auth, jobs, watches
+    from . import auth, jobs, scope, watches
     from .llm import factory
     from .nvd import consent as nvd_consent
     from . import checks
@@ -72,6 +72,7 @@ def _messages():
         "totp-off": "Two-step sign-in is off and the backup codes no longer work. {n} other session(s) were signed out.",
         "backup-used": "Signed in with a backup code. {n} backup code(s) left.",
         "scope-saved": "Scope saved. The next job carries it.",
+        "hosts-approved": "Hosts approved for port scans: {n}. The next job carries them.",
         "profile-saved": "Profile saved. The next job carries it.",
         "importance-set": "Importance set to {importance}. Candidate CVEs count it now; findings follow it at the next scan.",
         "importance-unchanged": "Importance unchanged.",
@@ -155,6 +156,11 @@ def _messages():
         "already-listed": "Already listed.",
         "not-listed": "Not listed.",
         "bad-profile": "Unknown profile value.",
+        "approve-all-tick": scope.APPROVE_ALL_TICK,
+        "approve-all-none": scope.APPROVE_ALL_NONE,
+        "approve-all-changed": scope.APPROVE_ALL_CHANGED,
+        "approve-all-bad-name": scope.APPROVE_ALL_BAD_NAME,
+        "approve-all-limit": scope.APPROVE_ALL_LIMIT,
         # ---- marks
         "mark-kind": "Choose false positive, accepted risk or duplicate.",
         "mark-reason": "Give a reason (3 to 2000 characters).",

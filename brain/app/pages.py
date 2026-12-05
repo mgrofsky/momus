@@ -731,6 +731,14 @@ def register(app):
             return back(flash_url("/scope", err=str(e)))
         return back(flash_url("/scope", msg="Scope saved. The next job carries it."))
 
+    @app.post("/scope/unverified/approve-all", include_in_schema=False)
+    def scope_approve_unverified(confirm: str = Form(""), list_sha256: str = Form(""), c: Ctx = Depends(get_ctx)):
+        try:
+            added = services.approve_unverified(c, confirm == "yes", digest=list_sha256)
+        except scopem.ScopeError as e:
+            return back(flash_url("/scope", err=str(e)))
+        return back(flash_url("/scope", msg=f"Hosts approved for port scans: {len(added)}. The next job carries them."))
+
     @app.post("/scope/profile", include_in_schema=False)
     def scope_profile(check_profile: str = Form(None), rate_profile: str = Form(None), evidence: str = Form(None), c: Ctx = Depends(get_ctx)):
         try:
