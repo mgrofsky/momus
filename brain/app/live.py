@@ -41,6 +41,7 @@ SKIP_TEXT = {
     "no-approval": "no approved inventory, so the job ran as an inventory",
     "lab": "a lab job checks no DNS proof",
     "not-run": "the job ended before this phase",
+    "cancelled": "the job was cancelled during this phase",
 }
 
 # The sentence above the lanes when a full or recheck job did not get its active phases, or some of them, for want of
@@ -92,7 +93,8 @@ APPROVAL_REFUSALS = (
 TOOL_NAMES = {"crtsh": "crt.sh", "hold-back": "hold-back check", "classify": "classifier", "enrich": "enrichment",
               "seed": "seed list", "nuclei-stack": "nuclei, stack pass"}
 
-LIVE_STATES = ("written", "queued", "running")      # the job is not final: the view refreshes itself
+LIVE_STATES = ("written", "queued", "running", "cancelling")      # the job is not final: the view refreshes itself
+RUNNING_STATES = ("running", "cancelling")          # the scanner is (or may be) running the job: its current lane shows
 
 
 def _time(v):
@@ -158,11 +160,11 @@ def now_panel(j, lanes, current, now):
     ran = [x for x in lanes if x["state"] in ("running", "done", "failed")]
     if state in ("written", "queued"):
         pose, kind = "waiting", "look"
-    elif state == "running":
+    elif state in RUNNING_STATES:
         pose, kind = ("running", current["figure"]) if current else ("waiting", ran[-1]["figure"] if ran else "look")
     else:
         failed = next((x for x in lanes if x["state"] == "failed"), None)
-        pose = "done" if state == "done" else "failed"
+        pose = "done" if state == "done" else "waiting" if state == "cancelled" else "failed"
         kind = (failed or (ran[-1] if ran else None) or {"figure": "check"})["figure"]
     parts = totals_text((j.get("progress") or {}).get("counts") or {})
     took = seconds(j.get("started_at"), j.get("ended_at") if state not in LIVE_STATES else None, now)
@@ -182,6 +184,8 @@ def status_line(state, current):
     """The sentence the page reads out: it changes only when the job state, the phase, or the tool changes."""
     if state in ("written", "queued"):
         return "Waiting for the scanner to start this job."
+    if state == "cancelling":
+        return "Cancelling: the scanner stops this job at its next check."
     if state == "running":
         if current is None:
             return "Running, between phases."
@@ -208,7 +212,7 @@ def view(j, scope_names, now=None):
             "elapsed": seconds(x.get("started_at"), None, now) if x["state"] == "running" else None,
         })
     state = j.get("state")
-    current = next((x for x in lanes if x["state"] == "running"), None) if state == "running" else None
+    current = next((x for x in lanes if x["state"] == "running"), None) if state in RUNNING_STATES else None
     published = prog.get("domains") or {}
     names = {n for n in scope_names if isinstance(n, str)}
     domains = [(n, published[n]) for n in sorted(published) if n in names]
@@ -224,7 +228,7 @@ def view(j, scope_names, now=None):
 TYPE_WORDS = {"inventory": "Inventory", "full": "Full run", "recheck": "Recheck", "version-watch": "Version watch",
               "scope-sync": "DNS proof check", "retention": "Retention clean-up", "update-templates": "Template update"}
 SCAN_TYPES = ("inventory", "full", "recheck")          # the job types that publish a snapshot (scanner job_scan)
-ENDED_STATES = ("done", "failed", "rejected", "interrupted", "abandoned")
+ENDED_STATES = ("done", "failed", "rejected", "interrupted", "cancelled", "abandoned")
 
 # One sentence on when the data on the pages changes, by job type (scanner/runner.py: Overview, Findings, Assets and
 # Domains read only the published snapshot, which job_scan publishes at its "snapshot" phase).
@@ -267,8 +271,12 @@ def _strip_status(words_, state, current):
             return f"{words_} running, between phases."
         tool = f", tool {current['tool']}" if current.get("tool") else ""
         return f"{words_} running: {current['label']}{tool}."
+    if state == "cancelling":
+        return f"{words_} cancelling; the scanner stops it at its next check."
     if state == "abandoned":
         return f"{words_} was marked abandoned."
+    if state == "cancelled":
+        return f"{words_} was cancelled."
     if state in ENDED_STATES:
         return f"{words_} ended: {state}."
     return f"{words_}: state unknown."
@@ -285,7 +293,7 @@ def activity(j, now=None):
     state = j.get("state")
     ended = state in ENDED_STATES
     lanes = v["lanes"]
-    current = next((x for x in lanes if x["state"] == "running"), None) if state == "running" else None
+    current = next((x for x in lanes if x["state"] == "running"), None) if state in RUNNING_STATES else None
     snapshot_done = any(x["key"] == "snapshot" and x["state"] == "done" for x in lanes)
     scan = jtype in SCAN_TYPES
     note, note_auto, reload = NOTE_UNKNOWN, None, False

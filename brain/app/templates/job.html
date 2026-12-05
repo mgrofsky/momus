@@ -3,6 +3,7 @@
 {% block body %}
 <p class="back"><a href="/runs">Runs</a></p>
 <h1>Job <code>{{ j.job_id }}</code></h1>
+{% include "_flash.html" %}
 <section class="card live-card" aria-labelledby="live-title">
 <h2 id="live-title">Progress</h2>
 <div class="now-panel"><span class="now-fig"></span><div class="now-text">
@@ -17,7 +18,7 @@
   <dt>Type</dt><dd>{{ j.type or "-" }}{% if j.lab %} (lab){% endif %}</dd>
   <dt>State</dt><dd><span class="state s-{{ j.state }}">{{ "written, not yet picked up" if j.state == "written" else j.state }}</span>{% if j.no_status %} <span class="note">(no status file from the scanner)</span>{% endif %}</dd>
   <dt>Phase</dt><dd>{{ j.phase or "-" }}</dd>
-  <dt>Reason</dt><dd>{{ j.reason or "-" }}{% if j.approval_line %}<br><span class="note approval-line">{{ j.approval_line }}</span>{% endif %}</dd>
+  <dt>Reason</dt><dd>{{ j.reason or "-" }}{% if j.approval_line %}<br><span class="note approval-line">{{ j.approval_line }}</span>{% endif %}{% if j.cancel_note %}<br><span class="note cancel-note">{{ j.cancel_note }}</span>{% endif %}</dd>
   <dt>Queued</dt><dd><span class="nowrap">{{ j.queued_at|t }}</span></dd>
   <dt>Started</dt><dd><span class="nowrap">{{ j.started_at|t if j.started_at else "-" }}</span></dd>
   <dt>Ended</dt><dd><span class="nowrap">{{ j.ended_at|t if j.ended_at else "-" }}</span></dd>
@@ -29,6 +30,17 @@
   <dt>Counts</dt><dd>{% for k, v in (j.counts or {}).items() %}{{ k|replace("_", " ") }} {{ v }}{% if not loop.last %}; {% endif %}{% else %}-{% endfor %}</dd>
   <dt>Exit codes</dt><dd>{% for k, v in (j.exit_codes or {}).items() %}{{ k }} <code>{{ v }}</code>{% if not loop.last %}; {% endif %}{% else %}-{% endfor %}</dd>
 </dl>
+{% if j.cancellable %}
+<section class="card" aria-labelledby="cancel-title">
+<h2 id="cancel-title">Cancel this run</h2>
+<p class="note">The scanner stops the job within a few seconds, or never starts it, and stores nothing from it: no snapshot, no report, no finding marked fixed. A job that has begun storing its results finishes.</p>
+<form method="post" action="/runs/cancel" class="row">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="job_id" value="{{ j.job_id }}"><input type="hidden" name="origin" value="job">
+  <label class="check"><input type="checkbox" name="confirm" value="yes" required> Stop this run</label>
+  <button class="secondary">Cancel run</button>
+</form>
+</section>
+{% endif %}
 <h2>Reports</h2>
 {% if j.reports %}
 <ul class="plain">{% for r in j.reports %}<li>{% if j.run_id is job_id %}<a href="/runs/{{ j.run_id|urlencode }}/files/{{ r.name|urlencode }}" download>{{ r.name }}</a>{% else %}{{ r.name }}{% endif %}</li>{% endfor %}</ul>

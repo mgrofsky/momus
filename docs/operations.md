@@ -210,6 +210,20 @@ Only one job is in flight at a time, and a job stays in flight until the scanner
 
 The brain refuses when the job already has a final status, when the scanner's heartbeat (no older than 180 seconds) says it is running that job, when the job is already marked abandoned, or when the brain has neither a record nor a job file for that id. Otherwise it writes the marker file `<job id>.abandoned` in the jobs folder, records the change and an audit entry, and removes the job file. The scanner never runs a job id that has this marker, even if its job file is still there.
 
+## Cancelling a run
+
+An admin can cancel the job in flight, whether the scanner has started it or not. The Runs page shows a **Cancel run** button for the job in flight, and the job's own page shows the same button while the job is written, queued, or running. Both need a checkbox confirming that the run should stop. The API offers the same action: `POST /api/v1/jobs/{job_id}/cancel` with `{"confirm": true}`.
+
+The brain writes the marker file `<job id>.cancel` in the jobs folder (a temporary name, then a rename) and an audit entry (`job-cancel`, with the job id and the account). Until the scanner publishes a final status, pages and the API show the job as `cancelling`, and it stays in flight. The scanner looks for the marker when it would start the job and every second while a step runs:
+
+- **Not started yet.** The scanner does not run the job. Its final status is `cancelled`; no scope is written and nothing is sent.
+- **Running.** The scanner stops the step and every tool it started: SIGTERM to the step's whole session, then SIGKILL to anything left after 10 seconds. It skips the remaining steps, and the final status is `cancelled` with the reason `cancelled by an admin; the job stopped and stored nothing from this run`. The lanes on the job's page are closed: the lane that was running shows "the job was cancelled during this phase".
+- **Storing its results.** A cancel takes effect only until the job starts storing or publishing its results: the ingest of a scan run, the version-watch step, the retention step, and the switch to a downloaded template set. After that the job finishes, and its page says that the cancel came too late.
+
+A cancelled run publishes no snapshot and no report and changes nothing in the scan database, so it marks no finding fixed; Overview, Findings, and Assets keep showing the previous run. Its run folder keeps the files written so far, with `cancelled.json`, and is removed by retention like any other. A cancelled inventory run cannot be approved. A cancelled scheduled run is not retried; the schedule's next run starts at its normal time.
+
+The brain refuses when the job already has a final status (including `cancelled`), when a cancel was already asked for it, when it is marked abandoned, or when this brain did not write it. Once the final status arrives, new jobs can be queued, and the brain removes the marker together with the job file. If the scanner is stopped, a cancelled job stays `cancelling` until the scanner starts again; when the scanner cannot come back for that job, mark it abandoned instead.
+
 ## The analyst
 
 The analyst is off by default. Its settings, what it sends, and its limits are in `docs/analyst.md`.

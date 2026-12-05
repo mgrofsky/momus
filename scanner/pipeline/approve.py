@@ -54,9 +54,11 @@ def verify(scope_dir, apex, lookup=None, now=None, log=print, state_dir=None, se
 def inventory_record(root, run_id):
     """The inventory a finished run recorded in its manifest (recon.sh phase 9, key "inventory"):
     {"domains": [...], "lab_targets": [...], "hosts": {host: {"ips": [...], "class": "..."}}}, normalized.
-    Raises ScopeError (fixed text) when the run is missing, did not finish, or recorded no inventory."""
+    Raises ScopeError (fixed text) when the run is missing, was cancelled, did not finish, or recorded no inventory."""
     if not isinstance(run_id, str) or not run_id or "/" in run_id or run_id.startswith("."):
         raise S.ScopeError("not a valid run id")
+    if os.path.lexists(os.path.join(root, "runs", run_id, "cancelled.json")):   # runner.py RUN_CANCELLED_FILE
+        raise S.ScopeError(f"run {run_id} was cancelled")
     man = os.path.join(root, "runs", run_id, "manifest.json")
     try:
         with open(man) as fh:

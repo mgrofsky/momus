@@ -872,6 +872,84 @@ check("ST progress.json counts the stack pass among the template passes", spg["c
       json.dumps(spg["counts"]))
 check("ST control: the same run's technology pass ran as before (-as)", any("-as" in c["argv"] for c in Srun.of("nuclei")))
 
+# ================================================================ X: a cancelled step ends with every tool it started
+print("== X: the runner's cancel stops recon.sh and every tool it started, also one under timeout (its own process group)")
+import threading, time  # noqa: E402
+sys.path.insert(0, SRC)
+import runner as RUN  # noqa: E402
+
+
+def gone(pid):
+    try:
+        st = open(f"/proc/{pid}/stat", "rb").read()
+    except OSError:
+        return True
+    return st.rsplit(b")", 1)[1].split()[0] == b"Z"
+
+
+def cancel_run(label, term, grace):
+    run = Run(label, approval=False)
+    jobs_dir, pub = os.path.join(run.work, "jobs"), os.path.join(run.work, "pub")
+    os.makedirs(jobs_dir)
+    r = RUN.Runner(run.root, jobs_dir, pub, app=run.scanner, tool_path=SHIM_BIN + ":" + RUN.TOOL_PATH, log=lambda s: None)
+    jid = f"r-{label}"
+    job = {"id": jid, "type": "inventory", "scope": {"evidence": "minimal"}}
+    r.set_status(jid, state="running", progress=RUN.new_progress("inventory", False))
+    r._cancel_open = True
+    hang = os.path.join(run.log, "hang.txt")
+    seen = {}
+
+    def cancel_when_hung():
+        for _ in range(1200):
+            if os.path.exists(hang):
+                break
+            time.sleep(0.1)
+        if os.path.exists(hang):
+            pid, ppid, sid, parent = open(hang).read().split()
+            seen.update(pid=int(pid), ppid=int(ppid), sid=int(sid), parent=parent, alive=not gone(int(pid)))
+        open(os.path.join(jobs_dir, jid + RUN.CANCEL_SUFFIX), "w").close()
+    t = threading.Thread(target=cancel_when_hung)
+    t.start()
+    RUN.CANCEL_GRACE_SECONDS = grace
+    started, outcome = time.monotonic(), None
+    try:
+        r.run_step(jid, job, "recon", ["bash", os.path.join(run.scanner, "recon.sh"), "--run-id", jid, "--inventory-only"], "recon",
+                   extra_env={"SHIM_LOG": run.log, "SHIM_CANNED": run.canned, "SCAN_RATE_PROFILE": "normal", "PYTHONDONTWRITEBYTECODE": "1",
+                              "SHIM_HANG": "subfinder", "SHIM_HANG_TERM": term})
+        outcome = "returned"
+    except RUN.Cancelled:
+        outcome = "cancelled"
+    t.join()
+    took = time.monotonic() - started
+    time.sleep(0.5)
+    return run, jid, seen, outcome, took
+
+
+for label, term, grace in (("cancel", "default", 30), ("cancel-kill", "ignore", 3)):
+    run, jid, seen, outcome, took = cancel_run(label, term, grace)
+    check(f"X {label} control: subfinder hung under timeout in the step's session, alive when the cancel was asked",
+          seen.get("alive") and seen.get("parent") == "timeout" and seen.get("ppid") != seen.get("sid"), json.dumps(seen))
+    check(f"X {label}: run_step raised Cancelled", outcome == "cancelled", str(outcome))
+    check(f"X {label}: the hung tool and its timeout wrapper ended", gone(seen.get("pid", 0)) and gone(seen.get("ppid", 0)), json.dumps(seen))
+    check(f"X {label}: no process of the step's session is left", RUN.session_members(seen.get("sid", 0)) == [],
+          str(RUN.session_members(seen.get("sid", 0))))
+    run.run_calls = [c for c in (json.loads(l) for l in open(os.path.join(run.log, "calls.jsonl")) if l.strip())
+                     if not (c["argv"] and set(c["argv"]) <= {"-version", "--version", "-V"})]   # the manifest's version queries
+    check(f"X {label}: nmap and nuclei were never reached", not ({"nmap", "nuclei"} & {c["tool"] for c in run.run_calls}),
+          str(sorted({c["tool"] for c in run.run_calls})))
+    man = run.manifest(jid)
+    if term == "default":
+        check("X cancel: SIGTERM was enough (recon ended before the grace period); its trap wrote the manifest with rc 130",
+              took < grace and man.get("rc") == 130, f"took {took:.1f}s, rc {man.get('rc')}")
+    else:
+        check("X cancel-kill: a tool that ignores SIGTERM was killed after the grace period", took >= grace, f"took {took:.1f}s")
+    try:
+        RUN.A.inventory_record(run.root, jid)
+        refused = False
+    except S.ScopeError:
+        refused = True
+    check(f"X {label}: the cancelled run is not an inventory an approval may name", refused)
+
 # ================================================================ U: no update check by any tool of the one publisher
 print("== U: every subfinder, dnsx, httpx-toolkit and nuclei call in every scenario carries -duc")
 all_runs = [r for r in globals().values() if isinstance(r, Run)]

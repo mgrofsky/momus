@@ -212,7 +212,8 @@ form.check-form { display:flex; flex-wrap:wrap; gap:var(--sp-2xs) var(--sp-s); a
 ul.reasons { margin:var(--sp-xs) 0 0; padding-left:var(--sp-l); color:var(--muted); }
 ul.reasons li + li { margin-top:var(--sp-2xs); }
 .state { font-weight:var(--fw-strong); white-space:nowrap; }
-.s-done { color:var(--ok); } .s-failed,.s-rejected,.s-interrupted { color:var(--err); } .s-running { color:var(--accent); }
+.s-done { color:var(--ok); } .s-failed,.s-rejected,.s-interrupted { color:var(--err); } .s-running,.s-cancelling { color:var(--accent); }
+.s-cancelled { color:var(--muted); }
 .v-FAIL { color:var(--err); } .v-PASS { color:var(--ok); } .v-UNKNOWN,.v-UNREACHABLE,.v-unknown { color:var(--muted); }
 ul.bands { list-style:none; margin:0 0 var(--sp-m); padding:0; display:flex; flex-wrap:wrap; gap:var(--sp-s) var(--sp-xl); }
 ul.bands li { display:flex; gap:var(--sp-s); align-items:baseline; margin:0; }

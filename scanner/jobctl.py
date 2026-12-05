@@ -32,6 +32,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import secrets
 import sys
 import time
@@ -42,7 +43,7 @@ import scope as S     # noqa: E402
 
 SCHEMA = "momus-job-v1"
 JOB_TYPES = ("scope-sync", "inventory", "full", "recheck", "version-watch", "update-templates", "retention", "cve-check")
-FINAL = ("done", "failed", "rejected", "interrupted")
+FINAL = ("done", "failed", "rejected", "interrupted", "cancelled")
 
 
 def iso():
@@ -204,6 +205,16 @@ def cmd_status(a, st):
     return 0
 
 
+def cmd_cancel(a, st):
+    """Write <job id>.cancel in the jobs folder, as the brain's Cancel run does (runner.py CANCEL_SUFFIX)."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}[a-z0-9]", a.job_id):
+        print("error: not a job id", file=sys.stderr)
+        return 2
+    write_atomic(os.path.join(a.jobs, a.job_id + ".cancel"), "")
+    print(a.job_id)
+    return 0
+
+
 def cmd_wait(a, st):
     deadline = time.time() + a.timeout
     p = os.path.join(a.published, "status", f"{a.job_id}.json")
@@ -255,13 +266,16 @@ def main(argv=None):
     p.add_argument("--file-name", help="with --raw: the file name to use in the jobs folder")
     p = sub.add_parser("status", help="print job status and scope status")
     p.add_argument("job_id", nargs="?")
+    p = sub.add_parser("cancel", help="cancel a job: the scanner stops it, or never starts it")
+    p.add_argument("job_id")
     p = sub.add_parser("wait", help="wait for a job's final state")
     p.add_argument("job_id"); p.add_argument("--timeout", type=int, default=3600); p.add_argument("--interval", type=float, default=3)
     p.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
     st = State(a.state)
     try:
-        return {"attest": cmd_attest, "approve": cmd_approve, "submit": cmd_submit, "status": cmd_status, "wait": cmd_wait}[a.cmd](a, st)
+        return {"attest": cmd_attest, "approve": cmd_approve, "submit": cmd_submit, "status": cmd_status, "wait": cmd_wait,
+                "cancel": cmd_cancel}[a.cmd](a, st)
     except S.ScopeError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
