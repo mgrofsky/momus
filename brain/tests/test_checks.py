@@ -518,3 +518,21 @@ def test_the_constants_and_the_published_form_match_the_scanner():
     os.unlink(fh.name)
     assert made and published.clean_check(made) == made              # what the runner writes, the brain keeps unchanged
 
+
+
+def test_a_cancelled_check_records_no_outcome_and_can_be_queued_again(settings, admin, monkeypatch):
+    ready(settings, admin)
+    admin.post("/checks", data=check_form())
+    _, doc = the_job(settings)
+    assert admin.api_post(f"/api/v1/jobs/{doc['id']}/cancel", json={"confirm": True}).status_code == 200
+    # even a status that carried a check outcome records nothing once the job is cancelled
+    status_with(settings, doc, [cve_row(SAFE, matched=[0])], [{"index": 0, "outcome": "matched"}], state="cancelled")
+    tick(settings, monkeypatch)
+    db = dbm.connect(settings.db_path)
+    try:
+        assert db.execute("SELECT COUNT(*) FROM check_results").fetchone()[0] == 0
+    finally:
+        db.close()
+    assert "checked" not in cell(admin.get("/candidates").text, SAFE)
+    r = admin.post("/checks", data=check_form())          # the one job in flight was released: it can be checked again
+    assert "err=" not in r.headers["location"], r.headers["location"]

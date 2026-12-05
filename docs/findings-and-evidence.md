@@ -196,7 +196,7 @@ Treat everything the scanner stores as sensitive. Redaction will not catch:
 
 Kept longer, whatever their age:
 
-- the most recent full run, because the next recheck builds on its results;
+- the most recent full run, because the next recheck builds on its results (a cancelled run, which holds `cancelled.json`, never counts as that run);
 - any run that a recheck names as its base, for the same reason;
 - the newest run when its manifest is missing or unreadable, because it may be that latest full run.
 

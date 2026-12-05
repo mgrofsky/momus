@@ -1170,6 +1170,23 @@ class NoTrailingNewline(Base):
         self.assertIsNone(fid)
 
 
+class JobctlCancel(Base):
+    jc = Jobctl.jc
+
+    def test_cancel_writes_the_marker_the_runner_reads(self):
+        self.jc("attest", "example.test", "--by", "Ada Owner")
+        self.assertEqual(self.jc("submit", "full", "--id", "full-9")[0], 0)
+        self.assertEqual(self.jc("cancel", "full-9"), (0, "full-9\n"))
+        self.assertEqual(self.jc("cancel", "../full-9")[0], 2)
+        self.assertEqual(sorted(f for f in os.listdir(self.jobs)), ["full-9.cancel", "full-9.json"])
+        with mock.patch.object(R.Runner, "run_step", self.fake_steps({})[1]):
+            self.r.step()
+        self.assertEqual(self.status("full-9")["state"], "cancelled")
+        rc, out = self.jc("wait", "full-9", "--timeout", "1", "--quiet")
+        self.assertEqual(rc, 1)
+        self.assertEqual(json.loads(out)["state"], "cancelled")
+
+
 class JobctlWatches(Base):
     def test_jobctl_version_watch_job_carries_the_watches_file(self):
         out = io.StringIO()
@@ -1732,3 +1749,243 @@ class TemplateIndexPublished(Base):
         self.assertEqual(set(prods), {"http/c.yaml"})
         self.assertRegex(prods["http/c.yaml"]["sha256"], r"^[0-9a-f]{64}$")
         self.assertIn("CVE-2099-0003", rd(os.path.join(self.pub, "templates", "index.json")))
+
+
+class CancelJobs(Base):
+    """An admin's cancel (<job id>.cancel in the jobs folder): a job not started never starts; a running step's whole
+    session is stopped; a cancelled run stores and publishes nothing; a cancel after ingest began is ignored; a marker
+    for another job id changes nothing."""
+
+    def cancel(self, jid):
+        wr(os.path.join(self.jobs, jid + R.CANCEL_SUFFIX), "")
+
+    def steps(self, hooks=None, rcs=None):
+        """fake_steps with the real run_step's cancel check first; hooks[phase](job) runs before the step's result,
+        and a cancel asked by then stops the step as the real poll does."""
+        calls, base = self.fake_steps(rcs or {})
+
+        def run_step(self_, key, job, phase, argv, logname, extra_env=None, cwd=None):
+            self_.cancel_point(job)
+            if phase in (hooks or {}):
+                hooks[phase](job)
+                self_.cancel_point(job)       # the poll while the step runs
+            return base(self_, key, job, phase, argv, logname, extra_env, cwd)
+        return calls, run_step
+
+    def previous_snapshot(self):
+        make_db(os.path.join(self.root, "data", "scan.sqlite"), "run-0")
+        self.r.publish_snapshot("run-0", "run-0")
+        return rd(os.path.join(self.pub, "snapshots", "latest.json")), R.sha256_file(os.path.join(self.root, "data", "scan.sqlite"))
+
+    def assert_lanes_closed(self, st):
+        lanes = st["progress"]["phases"]
+        self.assertFalse([x for x in lanes if x["state"] in ("running", "waiting")])
+        return lanes
+
+    def test_cancel_before_start_runs_nothing(self):
+        self.put("full-1.json", good_job())
+        self.cancel("full-1")
+        calls, fake = self.steps()
+        with mock.patch.object(R.Runner, "run_step", fake):
+            self.assertTrue(self.r.step())
+        st = self.status("full-1")
+        self.assertEqual((st["state"], st["reason"]), ("cancelled", R.CANCELLED))
+        self.assertEqual(calls, [])
+        self.assertFalse(os.path.lexists(os.path.join(self.root, "scope")))      # not even the scope was written
+        self.assertFalse(os.path.exists(os.path.join(self.root, "runs", "full-1")))
+        self.assert_lanes_closed(st)
+        self.assertEqual(self.r.finished("full-1")["state"], "cancelled")         # a final state: recorded, never run again
+        with mock.patch.object(R.Runner, "run_step", fake):
+            self.assertFalse(self.r.step())
+        self.assertEqual(calls, [])
+
+    def test_cancel_during_recon_stores_and_publishes_nothing(self):
+        latest, db_digest = self.previous_snapshot()
+        self.put("full-1.json", good_job())
+        calls, fake = self.steps({"recon": lambda job: self.cancel(job["id"])})
+        with mock.patch.object(R.Runner, "run_step", fake):
+            self.r.step()
+        st = self.status("full-1")
+        self.assertEqual((st["state"], st["reason"]), ("cancelled", R.CANCELLED))
+        self.assertEqual([c[0] for c in calls], [])        # the step was stopped before it returned; no ingest, no report
+        self.assertEqual(rd(os.path.join(self.pub, "snapshots", "latest.json")), latest)
+        self.assertFalse(os.path.exists(os.path.join(self.pub, "snapshots", "full-1.sqlite")))
+        self.assertFalse(os.path.exists(os.path.join(self.pub, "reports", "full-1")))
+        self.assertFalse(os.path.exists(os.path.join(self.pub, "held_back.json")))
+        self.assertEqual(R.sha256_file(os.path.join(self.root, "data", "scan.sqlite")), db_digest)
+        self.assertNotIn("snapshot", st)
+        self.assert_lanes_closed(st)
+        self.assertTrue(os.path.exists(os.path.join(self.root, "runs", "full-1", R.RUN_CANCELLED_FILE)))
+
+    def test_cancel_after_recon_returned_but_before_ingest_takes_effect(self):
+        latest, _ = self.previous_snapshot()
+        self.put("inv-1.json", good_job(jid="inv-1", jtype="inventory"))
+        calls, base = self.steps()
+
+        def fake(self_, key, job, phase, argv, logname, extra_env=None, cwd=None):
+            rc = base(self_, key, job, phase, argv, logname, extra_env, cwd)
+            if phase == "recon":          # the step ended cleanly, then the marker arrived
+                rdir = os.path.join(self.root, "runs", job["id"])
+                os.makedirs(rdir, exist_ok=True)
+                R.write_json(os.path.join(rdir, "manifest.json"), {"rc": 0, "inventory": {"domains": ["example.test"],
+                                                                                          "lab_targets": [], "hosts": {}}})
+                self.cancel(job["id"])
+            return rc
+        with mock.patch.object(R.Runner, "run_step", fake):
+            self.r.step()
+        self.assertEqual(self.status("inv-1")["state"], "cancelled")
+        self.assertEqual([c[0] for c in calls], ["recon"])
+        self.assertEqual(rd(os.path.join(self.pub, "snapshots", "latest.json")), latest)
+        # the run's manifest says rc 0, but a cancelled run is never an inventory an approval may name
+        with self.assertRaises(S.ScopeError) as e:
+            R.A.inventory_record(self.root, "inv-1")
+        self.assertIn("was cancelled", str(e.exception))
+        os.unlink(os.path.join(self.root, "runs", "inv-1", R.RUN_CANCELLED_FILE))    # control: the same folder without it
+        self.assertEqual(R.A.inventory_record(self.root, "inv-1")["domains"], ["example.test"])
+
+    def test_cancel_after_ingest_began_is_ignored(self):
+        self.put("full-1.json", good_job())
+        calls, fake = self.steps({"ingest": lambda job: self.cancel(job["id"])})
+        with mock.patch.object(R.Runner, "run_step", fake):
+            self.r.step()
+        st = self.status("full-1")
+        self.assertEqual(st["state"], "done")
+        self.assertEqual([c[0] for c in calls], ["recon", "ingest", "report"])
+        self.assertTrue(os.path.exists(os.path.join(self.pub, "snapshots", "full-1.sqlite")))
+        self.assertEqual(rj(os.path.join(self.pub, "snapshots", "latest.json"))["run_id"], "full-1")
+        self.assertTrue(any("cancel arrived after the job began storing its results" in x for x in self.logs))
+
+    def test_marker_for_another_job_id_is_ignored(self):
+        self.put("full-1.json", good_job())
+        self.cancel("full-2")
+        self.cancel("full-1x")
+        wr(os.path.join(self.jobs, ".full-1.cancel.tmp-1"), "")      # a temporary name is not the marker
+        calls, fake = self.steps({"recon": lambda job: None})
+        with mock.patch.object(R.Runner, "run_step", fake):
+            self.r.step()
+        self.assertEqual(self.status("full-1")["state"], "done")
+        self.assertEqual([c[0] for c in calls], ["recon", "ingest", "report"])
+
+    def test_marker_content_is_never_read(self):
+        os.symlink("/nonexistent/target", os.path.join(self.jobs, "full-1" + R.CANCEL_SUFFIX))   # a dangling link counts
+        self.put("full-1.json", good_job())
+        with mock.patch.object(R.Runner, "run_step", self.steps()[1]), mock.patch("builtins.open", wraps=open) as o:
+            self.r.step()
+        self.assertEqual(self.status("full-1")["state"], "cancelled")
+        self.assertFalse([c for c in o.call_args_list if str(c.args[0]).endswith(R.CANCEL_SUFFIX)])
+
+    def test_every_job_type_can_be_cancelled_while_it_runs(self):
+        first = {"scope-sync": "dns-proof", "inventory": "recon", "full": "recon", "recheck": "recheck-targets",
+                 "cve-check": "recon", "version-watch": "dns-proof", "update-templates": "update-templates"}
+        self.assertEqual(set(first) | {"retention"}, set(R.JOB_TYPES))
+        for n, (jtype, phase) in enumerate(sorted(first.items())):
+            jid = f"job-{n}"
+            over = {"scope": dict(good_job()["scope"], approval=None)}
+            self.put(f"{jid}.json", good_job(jid=jid, jtype=jtype, **over))
+            calls, fake = self.steps({phase: lambda job: self.cancel(job["id"])})
+            with mock.patch.object(R.Runner, "run_step", fake):
+                self.r.step()
+            st = self.status(jid)
+            self.assertEqual((jtype, st["state"], st["reason"]), (jtype, "cancelled", R.CANCELLED))
+            self.assertEqual(calls, [], jtype)
+            self.assert_lanes_closed(st)
+        self.assertFalse([d for d in os.listdir(os.path.join(self.root, "templates")) if d.startswith("new-")])
+        self.assertFalse(os.path.isdir(os.path.join(self.root, "templates", "current")))
+
+    def test_retention_is_cancelled_only_before_it_starts(self):
+        self.put("ret-1.json", good_job(jid="ret-1", jtype="retention", options={"retention_days": 30}))
+        calls, fake = self.steps({"retention": lambda job: self.cancel(job["id"])})
+        with mock.patch.object(R.Runner, "run_step", fake):
+            self.r.step()
+        self.assertEqual(self.status("ret-1")["state"], "done")           # started: it finishes
+        self.put("ret-2.json", good_job(jid="ret-2", jtype="retention", options={"retention_days": 30}))
+        self.cancel("ret-2")
+        with mock.patch.object(R.Runner, "run_job", wraps=self.r.run_job), mock.patch.object(R.Runner, "write_scope") as ws:
+            with mock.patch.object(R.Runner, "run_step", fake):
+                self.r.step()
+        self.assertEqual(self.status("ret-2")["state"], "cancelled")
+        ws.assert_not_called()
+
+    def test_version_watch_step_is_not_stopped_once_started(self):
+        self.put("vw-1.json", good_job(jid="vw-1", jtype="version-watch"))
+        calls, fake = self.steps({"version-watch": lambda job: self.cancel(job["id"])})
+        with mock.patch.object(R.Runner, "run_step", fake):
+            self.r.step()
+        self.assertEqual(self.status("vw-1")["state"], "done")
+        self.assertEqual([c[0] for c in calls], ["dns-proof", "version-watch"])
+
+    def test_a_cancelled_lane_is_closed_as_cancelled(self):
+        p = R.new_progress("full", False)
+        R.progress_enter(p, "recon", R.now())
+        p["phases"][3]["state"] = "running"
+        R.progress_final(p, "cancelled", R.now())
+        lane = p["phases"][3]
+        self.assertEqual((lane["state"], lane["skip"]), ("skipped", "cancelled"))
+        self.assertIn("ended_at", lane)
+        self.assertEqual({x.get("skip") for x in p["phases"][4:] if x["state"] == "skipped"} - {"inventory"}, {"not-run"})
+
+
+@unittest.skipUnless(hasattr(os, "killpg"), "process groups")
+class CancelStopsTheStep(Base):
+    """run_step itself: the marker is seen while the step runs, and the step and every process it started end."""
+
+    def setUp(self):
+        super().setUp()
+        self.job = good_job()
+        self.r.set_status("full-1", state="running", progress=R.new_progress("full", False))
+        self.r._cancel_open = True
+
+    def alive(self, pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        # a zombie still answers signal 0; on Linux its state is Z
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as fh:
+                return fh.read().rsplit(b")", 1)[1].split()[0] != b"Z"
+        except OSError:
+            return True
+
+    def run_cancelled(self, script, grace):
+        pidfile = os.path.join(self.tmp, "child.pid")
+        timer = None
+
+        def later():
+            for _ in range(100):
+                if os.path.exists(pidfile) and rd(pidfile).strip():
+                    break
+                time.sleep(0.05)
+            wr(os.path.join(self.jobs, "full-1" + R.CANCEL_SUFFIX), "")
+        import threading
+        timer = threading.Thread(target=later)
+        timer.start()
+        t0 = time.monotonic()
+        with mock.patch.object(R, "CANCEL_GRACE_SECONDS", grace):
+            with self.assertRaises(R.Cancelled):
+                self.r.run_step("full-1", self.job, "recon", ["bash", "-c", script.replace("PIDFILE", pidfile)], "recon")
+        timer.join()
+        took = time.monotonic() - t0
+        pids = [int(x) for x in rd(pidfile).split()]
+        for _ in range(40):
+            if not any(self.alive(p) for p in pids):
+                break
+            time.sleep(0.05)
+        self.assertFalse([p for p in pids if self.alive(p)], "a process of the cancelled step is still running")
+        self.assertIsNone(self.r.child)
+        return took
+
+    def test_cancel_stops_the_step_and_its_children(self):
+        took = self.run_cancelled("sleep 300 & echo $! $$ > PIDFILE; wait", grace=5)
+        self.assertLess(took, 5)       # SIGTERM was enough: no wait for the grace period
+
+    def test_a_step_that_ignores_sigterm_is_killed_after_the_grace_period(self):
+        took = self.run_cancelled("trap '' TERM; sleep 300 & echo $! $$ > PIDFILE; wait; sleep 300", grace=1)
+        self.assertGreaterEqual(took, 1)
+
+    def test_no_cancel_once_the_window_closed(self):
+        self.r._cancel_open = False
+        wr(os.path.join(self.jobs, "full-1" + R.CANCEL_SUFFIX), "")
+        self.assertEqual(self.r.run_step("full-1", self.job, "ingest", ["bash", "-c", "sleep 1.5; exit 0"], "ingest"), 0)

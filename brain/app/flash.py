@@ -14,7 +14,7 @@ from . import published
 from .scope import OWNERSHIP_STATEMENT
 
 JOB_TYPES = ("scope-sync", "inventory", "full", "recheck", "version-watch", "update-templates", "retention", "cve-check")   # jobs.TYPES
-STATES = ("queued", "running", "done", "failed", "rejected", "interrupted", "unknown")
+STATES = ("queued", "running", "done", "failed", "rejected", "interrupted", "cancelled", "unknown")
 WHATS = ("host name", "domain name", "exclusion (a host name, *.suffix, .suffix, or a CIDR range)")
 
 
@@ -51,6 +51,7 @@ def _messages():
         # ---- done (msg=)
         "job-queued": "Queued {jtype} job {job}.",
         "job-abandoned": "Job {job} marked abandoned: the scanner will not run it, and new jobs can be queued.",
+        "job-cancel-asked": jobs.CANCEL_ASKED,
         "lab-added": "Added lab target {host}.",
         "domain-added": "Added {host}. A scope-sync job asks the scanner for its TXT record; it appears below once the scanner has published it.",
         "domain-removed": "Removed {host}.",
@@ -127,6 +128,12 @@ def _messages():
         "no-such-job": "No job {job} was written by this brain.",
         "already-abandoned": "Job {job} is already marked abandoned.",
         "marker-failed": "The abandoned marker could not be written in the jobs folder; nothing was changed.",
+        "cancel-confirm": jobs.CANCEL_CONFIRM,
+        "cancel-unknown": jobs.CANCEL_UNKNOWN,
+        "cancel-ended": jobs.CANCEL_ENDED,
+        "cancel-again": jobs.CANCEL_AGAIN,
+        "cancel-abandoned": jobs.CANCEL_ABANDONED,
+        "cancel-marker-failed": jobs.CANCEL_MARKER_FAILED,
         # ---- targeted checks
         "check-needs-approval": checks.E_NEEDS_APPROVAL,
         "check-bad": checks.E_BAD,

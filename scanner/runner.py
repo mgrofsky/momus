@@ -39,6 +39,13 @@ UTF-8 JSON with no duplicate keys. Any failure of reading, parsing or validating
 reason; any unexpected error while handling a job fails that job with a fixed reason (the traceback goes to the
 container log only), and the loop goes on to the next job. A job id for which the brain wrote <job id>.abandoned in
 the jobs folder (its status file was lost and the admin abandoned it) is never run, even if its job file is still there.
+A job id for which the brain wrote <job id>.cancel (an admin cancelled it) is not started; if it is running, the step's
+whole session (the step and every tool it started) is stopped, SIGTERM then SIGKILL after CANCEL_GRACE_SECONDS, and the
+job ends "cancelled" with the fixed reason CANCELLED. Only the marker's name is looked at, never its content. A cancel
+takes effect until the job starts storing or publishing its results (ingest of a run, the version-watch step, the
+retention step, the switch to a downloaded template set); after that it is ignored and the job finishes. A cancelled
+run is not ingested: no snapshot, no report, nothing in scan.sqlite; its run folder holds cancelled.json, and an
+approval naming it is refused (approve.py).
 Lab fields are accepted only when the container was started with SCAN_LAB=1, and their CIDR must equal
 SCAN_LAB_CIDR (the one range the firewall allows).
 
@@ -91,7 +98,7 @@ LAB_TYPES = ("inventory", "full", "version-watch", "cve-check")
 LAB_FEEDS = "/opt/lab-feeds"   # lab mode: the fixture EPSS and KEV pair, mounted read-only by compose.lab.yaml
 LAB_TEMPLATES = "/opt/lab-templates"   # lab mode: the lab's detection template, mounted read-only by compose.lab.yaml
 ACTIVE_TYPES = ("full", "recheck", "cve-check")      # job types whose approval is bound and written (active phases)
-FINAL = ("done", "failed", "rejected", "interrupted")
+FINAL = ("done", "failed", "rejected", "interrupted", "cancelled")
 STATES = ("queued", "running") + FINAL
 CHECK_PROFILES, RATE_PROFILES, EVIDENCE_LEVELS = ("safe", "active"), ("low", "normal", "fast"), ("minimal", "excerpt")
 
@@ -109,6 +116,10 @@ SCOPE_KEYS = {"domains", "exclude", "owned_ranges", "approved_hosts", "ownership
 OWNERSHIP_KEYS = {"apex", "statement", "attested_by", "attested_at"}
 APPROVAL_KEYS = {"approved_at", "inventory_run", "approved_by"}
 ABANDONED_SUFFIX = ".abandoned"         # <job id>.abandoned in the jobs folder: the brain abandoned that id; never run it
+CANCEL_SUFFIX = ".cancel"               # <job id>.cancel in the jobs folder: an admin cancelled that id; stop or never start it
+CANCEL_GRACE_SECONDS = 10               # after SIGTERM to a cancelled step's session, SIGKILL follows this much later
+CANCELLED = "cancelled by an admin; the job stopped and stored nothing from this run"
+RUN_CANCELLED_FILE = "cancelled.json"   # in a cancelled run's folder: approve.py refuses an approval naming that run
 JOB_MAX_AGE_HOURS = 72                  # default for SCAN_JOB_MAX_AGE_HOURS (1 to 8760)
 TOO_OLD = ("job: created longer ago than the scanner's job age limit (SCAN_JOB_MAX_AGE_HOURS); it was not run. "
            "Queue it again if it is still wanted.")
@@ -146,7 +157,7 @@ JOB_LANES = {
 PROGRESS_PHASE_KEYS = ("scope", "dns-proof", "recheck-targets") + RECON_LANES + SCAN_TAIL + ("version-watch", "retention",
                                                                                              "update-templates")
 LANE_STATES = ("waiting", "running", "done", "skipped", "failed")
-SKIP_REASONS = ("inventory", "no-approval", "lab", "not-run")
+SKIP_REASONS = ("inventory", "no-approval", "lab", "not-run", "cancelled")
 PROGRESS_TOOLS = ("dig", "seed", "subfinder", "assetfinder", "crtsh", "dnsrecon", "dnsx", "httpx", "classify", "whatweb",
                   "wafw00f", "enrich", "hold-back", "nmap", "sslscan", "nuclei", "nuclei-stack", "curl")
 LANE_TOOLS = {"dns-proof": "dig", "version-watch": "curl", "update-templates": "nuclei"}   # runner lanes: one tool each
@@ -594,10 +605,15 @@ def progress_enter(p, phase, t):
 
 def progress_final(p, state, t):
     """A final job state: no lane stays running or waiting. Uses the status alone (recover() and stop() call it with
-    nothing else at hand): the running lane is done when the job is done and failed otherwise; a waiting lane did not run."""
+    nothing else at hand): the running lane is done when the job is done, skipped ("cancelled") when the job was
+    cancelled, and failed otherwise; a waiting lane did not run."""
     for x in _lanes(p):
         if x["state"] == "running":
-            _close(x, "done" if state == "done" else "failed", t)
+            if state == "cancelled":
+                _close(x, "skipped", t)
+                x["skip"] = "cancelled"
+            else:
+                _close(x, "done" if state == "done" else "failed", t)
         elif x["state"] == "waiting":
             x["state"] = "skipped"
             x["skip"] = "not-run"
@@ -733,6 +749,44 @@ SECRET_NOTICE = ("The install secret was replaced (the earlier one was lost), so
                  "each affected domain is pending until its new TXT record is published and checked.")
 
 
+class Cancelled(Exception):
+    """An admin cancelled the running job (<job id>.cancel in the jobs folder); raised by run_step and cancel_point."""
+
+
+def session_members(sid):
+    """The live processes (not zombies) of session sid, from /proc; [] where there is no /proc. A tool that puts itself
+    in a process group of its own (GNU timeout does) stays in the session the step started."""
+    out = []
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return out
+    for d in names:
+        if not d.isdigit() or int(d) == os.getpid():
+            continue
+        try:
+            with open(f"/proc/{d}/stat", "rb") as fh:
+                fields = fh.read().rsplit(b")", 1)[1].split()
+            if fields[0] != b"Z" and int(fields[3]) == sid:
+                out.append(int(d))
+        except (OSError, IndexError, ValueError):
+            continue
+    return out
+
+
+def signal_session(sid, sig):
+    """sig to the process group sid and to every other process of session sid."""
+    try:
+        os.killpg(sid, sig)
+    except OSError:
+        pass
+    for pid in session_members(sid):
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
+
+
 class PublishError(Exception):
     """The published folder cannot be written. main() turns this into one line and exit 75."""
 
@@ -753,6 +807,7 @@ class Runner:
         self.child = None
         self.current = None
         self.profiles = None
+        self._cancel_open = False                    # a cancel marker still stops the current job
         self._hb_static, self._hb_at = None, 0.0     # heartbeat content that changes only between jobs; last beat time
         self._prog_at, self._log_at = 0.0, 0.0       # last progress publish; last read of recon.log for the phase string
         self._dom_cache = {}                         # target list -> (size, mtime, per-domain counts), for one job
@@ -1080,7 +1135,43 @@ class Runner:
         e.update(extra or {})
         return e
 
+    # ---- cancelling
+    def cancel_asked(self, jid):
+        """True when the brain wrote <jid>.cancel in the jobs folder (looked up by name only; never opened)."""
+        return bool(ID_RE.fullmatch(jid)) and os.path.lexists(os.path.join(self.jobs, jid + CANCEL_SUFFIX))
+
+    def cancel_point(self, job):
+        """Raise Cancelled when the job was cancelled and a cancel still takes effect."""
+        if self._cancel_open and self.cancel_asked(job["id"]):
+            raise Cancelled()
+
+    def close_cancel(self, job):
+        """The last point at which a cancel takes effect: the job is about to store or publish its results."""
+        self.cancel_point(job)
+        self._cancel_open = False
+
+    def stop_child(self):
+        """Stop the running step and everything it started: SIGTERM to its session, then SIGKILL to what is left after
+        CANCEL_GRACE_SECONDS. The step was started in a session of its own (start_new_session), so its id is the
+        step's pid."""
+        p = self.child
+        if p is None:
+            return
+        signal_session(p.pid, signal.SIGTERM)
+        try:
+            p.wait(timeout=CANCEL_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+        signal_session(p.pid, signal.SIGKILL)
+        p.wait()
+        for _ in range(20):          # a tool killed above may take a moment to go
+            if not session_members(p.pid):
+                break
+            signal_session(p.pid, signal.SIGKILL)
+            time.sleep(0.1)
+
     def run_step(self, key, job, phase, argv, logname, extra_env=None, cwd=None):
+        self.cancel_point(job)
         self.set_status(key, phase=phase)
         logp = os.path.join(self.root, "runs", job["id"], f"runner-{logname}.log")
         os.makedirs(os.path.dirname(logp), exist_ok=True)
@@ -1093,6 +1184,11 @@ class Runner:
                     rc = self.child.wait(timeout=STEP_POLL_SECONDS)
                     break
                 except subprocess.TimeoutExpired:
+                    if self._cancel_open and self.cancel_asked(job["id"]):
+                        self.log(f"job {job['id']}: cancel asked; stopping the {logname} step")
+                        self.stop_child()
+                        self.child = None
+                        raise Cancelled()
                     self.progress(key, job, phase)
                     self.beat()
         self.child = None
@@ -1310,7 +1406,12 @@ class Runner:
             return
         if self.finished(jid) is not None:
             return
+        if self.cancel_asked(jid):     # cancelled before it started: nothing is written, nothing runs
+            self.set_status(key, state="cancelled", type=jtype, reason=CANCELLED, ended_at=iso(), phase=None)
+            self.log(f"job {jid} was cancelled before it started; not run")
+            return
         self.current = jid
+        self._cancel_open = True
         self.profiles = {k: job["scope"][k] for k in ("check_profile", "rate_profile", "evidence")}
         self._prog_at, self._dom_cache = 0.0, {}
         self.set_status(key, state="running", type=jtype, run_id=jid if jtype in RUN_TYPES else None, started_at=iso(),
@@ -1326,6 +1427,9 @@ class Runner:
                 self.log(f"job {jid} rejected: {e}")
                 return
             state = getattr(self, "job_" + jtype.replace("-", "_"))(key, job, codes)
+        except Cancelled:
+            state = "cancelled"
+            self.mark_run_cancelled(job)
         except PublishError:
             raise
         except OSError as e:
@@ -1342,10 +1446,25 @@ class Runner:
             codes.setdefault("runner", type(e).__name__)
         finally:
             self.current = None
+            self._cancel_open = False
         self.publish_scope_status()
-        self.set_status(key, state=state, ended_at=iso(), exit_codes=codes, phase=None if state == "done" else self.read_status(key).get("phase"))
+        extra = {"reason": CANCELLED} if state == "cancelled" else {}
+        self.set_status(key, state=state, ended_at=iso(), exit_codes=codes, phase=None if state == "done" else self.read_status(key).get("phase"),
+                        **extra)
         self.heartbeat("idle")
+        if state != "cancelled" and self.cancel_asked(jid):
+            self.log(f"job {jid}: a cancel arrived after the job began storing its results; it was ignored")
         self.log(f"job {jid} {state}")
+
+    def mark_run_cancelled(self, job):
+        """A cancelled run's folder records that it was cancelled (approve.py refuses an approval naming it)."""
+        if job["type"] not in RUN_TYPES:
+            return
+        rdir = os.path.join(self.root, "runs", job["id"])
+        if os.path.islink(rdir):
+            return
+        os.makedirs(rdir, exist_ok=True)
+        write_json(os.path.join(rdir, RUN_CANCELLED_FILE), {"run_id": job["id"], "cancelled_at": iso()})
 
     def job_scan(self, key, job, codes, mode):
         jid = job["id"]
@@ -1374,6 +1493,7 @@ class Runner:
             extra["SCAN_LAB_TEMPLATES"] = LAB_TEMPLATES   # a lab job in lab mode only: the stack pass may run the lab's template
         rc = self.run_step(key, job, "recon", argv, "recon", extra_env=extra)
         codes["recon"] = rc
+        self.close_cancel(job)         # from here the run's results are stored and published: a cancel is ignored
         if mode != "inventory":
             self.publish_held_back(key, jid)
         if rc != 0:
@@ -1436,6 +1556,7 @@ class Runner:
                 extra["SCAN_LAB_TEMPLATES"] = LAB_TEMPLATES   # a lab job in lab mode only: the lab's own template
         rc = self.run_step(key, job, "recon", argv, "recon", extra_env=extra)
         codes["recon"] = rc
+        self.close_cancel(job)         # from here the run's results are stored and published: a cancel is ignored
         result = read_check_result(os.path.join(rdir, CHECK_RESULT_FILE), job["options"])
         if result.get("refused"):
             self.set_status(key, reason=CHECK_REFUSALS[result["refused"]], phase=None)
@@ -1552,6 +1673,7 @@ class Runner:
         rc = self.run_step(key, job, "dns-proof", self.py("scope.py", "sync", "--scope", self.scope_dir(), "--state", self.state_dir),
                            "scope-sync")
         codes["scope_sync"] = rc
+        self.close_cancel(job)
         try:
             ents = S.load_ownership(self.scope_dir())
         except S.ScopeError:
@@ -1592,6 +1714,7 @@ class Runner:
             if rc != 0:      # fail closed: without this job's proof nothing is probed
                 self.set_status(key, counts={"watches": len(job["options"]["watches"]), "files_published": 0})
                 return "failed"
+        self.close_cancel(job)         # version_watch.py writes the state folder that is published: not stopped once started
         rc = self.run_step(key, job, "version-watch", self.py("version_watch.py", "--root", self.root, "--run-dir", rdir,
                                                               "--watches", wfile, "--job-id", job["id"]), "version-watch")
         codes["version_watch"] = rc
@@ -1645,6 +1768,7 @@ class Runner:
 
     def job_retention(self, key, job, codes):
         days = str(job["options"]["retention_days"])
+        self.close_cancel(job)         # removing data is not stopped half way
         rc = self.run_step(key, job, "retention", self.py("retention.py", "--root", self.root, "--days", days, "--apply"), "retention")
         codes["retention"] = rc
         self.prune_snapshots()
@@ -1667,9 +1791,14 @@ class Runner:
         if not os.path.isdir(os.path.join(home, ".config", "nuclei")):
             src = os.path.join(os.environ.get("HOME", "/home/scanner"), ".config", "nuclei")
             shutil.copytree(src, os.path.join(home, ".config", "nuclei"), dirs_exist_ok=True) if os.path.isdir(src) else os.makedirs(os.path.join(home, ".config", "nuclei"), exist_ok=True)
-        rc = self.run_step(key, job, "update-templates", ["nuclei", "-update-templates", "-update-template-dir", new, "-nc"],
-                           "update-templates", extra_env={"HOME": home})
-        codes["update_templates"] = rc
+        try:
+            rc = self.run_step(key, job, "update-templates", ["nuclei", "-update-templates", "-update-template-dir", new, "-nc"],
+                               "update-templates", extra_env={"HOME": home})
+            codes["update_templates"] = rc
+            self.close_cancel(job)     # from here the downloaded set may become current: a cancel is ignored
+        except Cancelled:
+            shutil.rmtree(new, ignore_errors=True)
+            raise
         count = sum(1 for _, _, fs in os.walk(new) for f in fs if f.endswith(".yaml"))
         self.set_status(key, counts={"templates": count})
         if rc != 0 or count <= 1000:

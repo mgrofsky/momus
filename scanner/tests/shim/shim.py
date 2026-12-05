@@ -24,6 +24,19 @@ def files_in(args):
 with open(os.path.join(os.environ["SHIM_LOG"], "calls.jsonl"), "a") as f:
     f.write(json.dumps({"tool": tool, "argv": argv, "stdin": stdin, "files": files_in(argv), "cwd": os.getcwd()}) + "\n")
 
+# scenario X (a cancelled step): the tool named in $SHIM_HANG records its pid, its parent's name and its session, then
+# hangs; with SHIM_HANG_TERM=ignore it also ignores SIGTERM, so only SIGKILL ends it
+if os.environ.get("SHIM_HANG") == tool and not set(argv) <= {"-version", "--version", "-V"}:
+    import signal, time
+    if os.environ.get("SHIM_HANG_TERM") == "ignore":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    parent = open(f"/proc/{os.getppid()}/comm").read().strip()
+    tmp = os.path.join(os.environ["SHIM_LOG"], ".hang.tmp")
+    open(tmp, "w").write(f"{os.getpid()} {os.getppid()} {os.getsid(0)} {parent} {os.getpgrp()}\n")
+    os.rename(tmp, os.path.join(os.environ["SHIM_LOG"], "hang.txt"))
+    time.sleep(600)
+    sys.exit(0)
+
 
 def opt(*names):
     for i, a in enumerate(argv):

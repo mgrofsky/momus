@@ -94,6 +94,25 @@ class TestRetention(unittest.TestCase):
         self.assertEqual(dict(keep)["zz-newest"], "newest run, manifest missing or unreadable")
         self.assertNotIn("zz-newest", [n for n, _, _ in delete])
 
+    def test_a_cancelled_run_never_takes_the_latest_full_runs_protection(self):
+        self.mkrun("full-z", 35, {})                                  # newer than full-b, but cancelled after recon
+        with open(os.path.join(self.runs, "full-z", "cancelled.json"), "w") as f:
+            json.dump({"run_id": "full-z", "cancelled_at": ago(35)}, f)
+        delete, keep = RT.plan(self.root, 30)
+        self.assertEqual(dict(keep)["full-b"], "most recent full run")    # the ingested full run stays protected
+        self.assertIn(("full-z", 35, "cancelled"), delete)
+        # a cancelled run killed before recon wrote a manifest: only the marker and the runner's log; old, removed
+        d = os.path.join(self.runs, "full-y")
+        os.makedirs(d)
+        for f in ("cancelled.json", "runner-recon.log"):
+            with open(os.path.join(d, f), "w") as fh:
+                fh.write("{}\n")
+        old = time.time() - 40 * 86400
+        os.utime(d, (old, old))
+        delete, keep = RT.plan(self.root, 30)
+        self.assertIn(("full-y", 40, "cancelled"), delete)
+        self.assertNotIn("full-y", dict(keep))
+
     def test_days(self):
         delete, _ = RT.plan(self.root, 100)
         self.assertEqual(delete, [])

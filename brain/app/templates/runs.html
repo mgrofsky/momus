@@ -9,6 +9,20 @@
 <p class="note">Live from the scanner's status files; open a job for its details and report downloads.</p>
 {% include "partials/jobs_table.html" %}
 {{ pager("jobs_page", d.jobs_page, d.jobs_more) }}
+{% if d.cancellable %}
+<section class="card" aria-labelledby="cancel-title">
+<h2 id="cancel-title">Cancel the job in flight</h2>
+<p class="note">The scanner stops the job within a few seconds, or never starts it, and stores nothing from it: no snapshot, no report, no finding marked fixed. A job that has begun storing its results finishes.</p>
+<form method="post" action="/runs/cancel" class="row">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="job_id" value="{{ d.cancellable }}"><input type="hidden" name="origin" value="runs">
+  <p><code>{{ d.cancellable }}</code></p>
+  <label class="check"><input type="checkbox" name="confirm" value="yes" required> Stop this run</label>
+  <button class="secondary">Cancel run</button>
+</form>
+</section>
+{% elif d.cancelling %}
+<p class="note">Cancelling <code>{{ d.cancelling }}</code>: the scanner stops it at its next check. New jobs can be queued once it has ended.</p>
+{% endif %}
 {% if d.abandonable %}
 <section class="card">
 <h2>Jobs with no final status</h2>

@@ -8,7 +8,7 @@ ACTIONS = (
     "bootstrap", "login", "login-failed", "login-refused", "login-delay", "login-flood", "logout", "password-change", "session-revoke", "account-create",
     "domain-add", "domain-remove", "exclusion-add", "exclusion-remove", "range-add", "range-remove",
     "host-approve", "host-unapprove", "inventory-approve", "inventory-withdraw", "profile-change",
-    "schedule-change", "job-queue", "job-refused", "job-abandon", "mark-add", "mark-withdraw", "note-add",
+    "schedule-change", "job-queue", "job-refused", "job-abandon", "job-cancel", "mark-add", "mark-withdraw", "note-add",
     "watch-add", "watch-edit", "watch-remove",
     # asset importance (app/importance.py), with the old and new value
     "importance-change",

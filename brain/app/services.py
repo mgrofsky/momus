@@ -181,7 +181,28 @@ def _document_approvals(c, ids):
     return {r["id"]: jobs.document_approval(r["document"]) for r in rows}
 
 
-AHEAD_STATES = ("written", "queued", "running")
+AHEAD_STATES = ("written", "queued", "running", "cancelling")
+NOT_FINAL = ("written", "queued", "running")      # the brain's and the scanner's states of a job that has not ended
+
+
+def cancel_view(c, j, asked_before=None, abandoned=False, known=True):
+    """A job's cancel state, set on j: "cancelling" in place of its state while <id>.cancel is in the jobs folder and no
+    final status has arrived; "cancellable" when a Cancel run button applies (a job this brain wrote, known, that has
+    not ended, is not abandoned, and has no cancel asked yet);
+    "cancel_note" (jobs.CANCEL_TOO_LATE) for a job that ended other than cancelled after a cancel was asked for it.
+    asked_before: the ids with a job-cancel audit entry (jobs.cancel_requested), for that note."""
+    from . import jobs as jobsm
+    jid = j.get("job_id")
+    if j.get("state") in NOT_FINAL:
+        asked = jobsm.cancel_asked(c.settings, jid)
+        if asked:
+            j["state"] = "cancelling"
+        j["cancellable"] = known and not asked and not abandoned
+    else:
+        j["cancellable"] = False
+    j["cancel_note"] = (jobsm.CANCEL_TOO_LATE if asked_before is not None and jid in asked_before
+                        and j.get("state") in published.FINAL and j.get("state") != "cancelled" else None)
+    return j
 
 
 def approval_case(st, doc_approval, snap_kind):
@@ -261,12 +282,20 @@ def runs(c, runs_page=1, jobs_page=1):
     full = [j for j in page_jobs if j.get("type") == "full"]
     docs = _document_approvals(c, [j["job_id"] for j in full])
     kinds = _snap_kinds(c, [j.get("run_id") for j in full])
+    asked = jobsm.cancel_requested(c.db, [j["job_id"] for j in page_jobs])
+    for j in page_jobs:
+        cancel_view(c, j, asked, abandoned=bool((mine.get(j["job_id"]) or {}).get("abandoned_at")), known=j["job_id"] in mine)
     for j in page_jobs:        # labeled only while it runs and once done: a failed or interrupted job claims nothing
         case = approval_case(j, docs.get(j["job_id"]), kinds.get(j.get("run_id")))
         j["inventory_only"] = bool(case and case["when"] != "ended")
+    # the job in flight, when a Cancel run button applies to it (the same check that blocks queueing)
+    cur = jobsm.in_flight(c.settings, c.scanner)
+    cj = job_record(c, cur) if cur and published.is_id(cur) else None
     return {"jobs": page_jobs, "jobs_page": jp, "jobs_more": len(jobs_all) > jp * JOBS_PER_PAGE,
             "scan_runs": scan_runs, "runs_page": queries.page_number(runs_page), "runs_more": runs_more,
-            "snapshot": snap_info(c), "scanner": heartbeat(c), "abandonable": [j["job_id"] for j in stuck]}
+            "snapshot": snap_info(c), "scanner": heartbeat(c), "abandonable": [j["job_id"] for j in stuck],
+            "cancellable": cj["job_id"] if cj and cj.get("cancellable") else None,
+            "cancelling": cj["job_id"] if cj and cj.get("state") == "cancelling" else None}
 
 
 def job_record(c, job_id):
@@ -290,6 +319,7 @@ def job_record(c, job_id):
     j["created_by"] = row["created_by"] if row else None
     j["trigger"] = row["trigger"] if row else None
     from . import jobs as jobsm
+    cancel_view(c, j, jobsm.cancel_requested(c.db, [job_id]), abandoned=bool(row and row.get("abandoned_at")), known=row is not None)
     j["document_approval"] = jobsm.document_approval(row["document"]) if row else None
     if j.get("type") == "cve-check":
         from . import checks

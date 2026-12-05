@@ -18,8 +18,8 @@ INVALID_KEY_RE = re.compile(r"invalid-[0-9a-f]{16}")
 # a host name: dot-separated labels of letters, digits, hyphen and underscore, no empty label, no leading or
 # trailing hyphen, at most 253 characters ("." and ".." do not match)
 HOSTNAME_RE = re.compile(r"(?=.{1,253}\Z)[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*")
-STATES = ("queued", "running", "done", "failed", "rejected", "interrupted")
-FINAL = ("done", "failed", "rejected", "interrupted")
+STATES = ("queued", "running", "done", "failed", "rejected", "interrupted", "cancelled")
+FINAL = ("done", "failed", "rejected", "interrupted", "cancelled")
 MAX_JSON = 4 * 1024 * 1024
 MAX_STATUS_JSON = 64 * 1024        # a status file is well under 2 KB
 MAX_STATUS_FILES = 300             # newest status files read per request; older ones are not parsed
@@ -285,7 +285,7 @@ RECON_LANES = ("recon:0-preflight", "recon:1-enumerate", "recon:2-resolve", "rec
 PROGRESS_PHASE_KEYS = ("scope", "dns-proof", "recheck-targets") + RECON_LANES + (
     "ingest", "snapshot", "report", "publish-report", "version-watch", "retention", "update-templates")
 LANE_STATES = ("waiting", "running", "done", "skipped", "failed")
-SKIP_REASONS = ("inventory", "no-approval", "lab", "not-run")
+SKIP_REASONS = ("inventory", "no-approval", "lab", "not-run", "cancelled")
 PROGRESS_TOOLS = ("dig", "seed", "subfinder", "assetfinder", "crtsh", "dnsrecon", "dnsx", "httpx", "classify", "whatweb",
                   "wafw00f", "enrich", "hold-back", "nmap", "sslscan", "nuclei", "nuclei-stack", "curl")
 PROGRESS_COUNT_KEYS = ("hosts_found", "hosts_resolved", "hosts_answering", "bursts_done", "bursts_total", "passes_done",

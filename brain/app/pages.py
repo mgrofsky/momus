@@ -363,11 +363,11 @@ def register(app):
 
     # after /runs/live, which the id pattern would also match
     @app.get("/runs/{job_id}", response_class=HTMLResponse, include_in_schema=False)
-    def job_page(job_id: str, c: Ctx = Depends(get_ctx)):
+    def job_page(job_id: str, request: Request, c: Ctx = Depends(get_ctx)):
         d = services.job(c, job_id)          # None for anything that is not a job id (published.is_id) or an unknown job
         if not d:
             raise HTTPException(404, "No such job.")
-        return render(c, "job.html", nav="runs", j=d, live_hash=live_hash(c, "partials/job_live.html", j=d))
+        return render(c, "job.html", nav="runs", j=d, f=flash(request), live_hash=live_hash(c, "partials/job_live.html", j=d))
 
     @app.get("/runs/{job_id}/live", response_class=HTMLResponse, include_in_schema=False)
     def job_live(job_id: str, c: Ctx = Depends(get_ctx)):

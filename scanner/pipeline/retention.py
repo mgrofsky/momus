@@ -10,7 +10,7 @@ evidence (minimize.py), so the raw files are needed for a while (re-ingest, veri
 Lists every run directory older than --days (default 30; age from the manifest's finished or started time, else
 the directory's own modification time). Without --apply it only prints what it would delete. With --apply it
 deletes those directories. It never deletes:
-  - the most recent full run (not a recheck, not a cve-check, not inventory-only), whatever its age;
+  - the most recent full run (not a recheck, not a cve-check, not inventory-only, not cancelled), whatever its age;
   - the newest run of all when its manifest is missing or unreadable (it may be that latest full run);
   - any run that a recheck run names as its base (manifest "base_run"): ingest reads the base's assets;
   - anything that is not a directory directly under $SCAN_ROOT/runs, or a symbolic link (never followed);
@@ -87,7 +87,10 @@ def plan(root, days=DEFAULT_DAYS, now=None):
         if not stat.S_ISDIR(st.st_mode):
             continue                       # a stray file in runs/ is not a run directory
         m = _manifest(path)
-        runs.append({"name": name, "kind": _kind(m), "when": _when(m, st), "base": m.get("base_run") if m.get("recheck") else None})
+        # a cancelled run (runner.py writes cancelled.json) was never ingested: never the latest full run or a base
+        kind = "cancelled" if os.path.lexists(os.path.join(path, "cancelled.json")) else _kind(m)
+        runs.append({"name": name, "kind": kind, "when": _when(m, st),
+                     "base": m.get("base_run") if m.get("recheck") and kind != "cancelled" else None})
     protected = {}
     full = [r for r in runs if r["kind"] == "full"]
     if full:

@@ -41,6 +41,7 @@ LABELS = {"inventory": "Queue an inventory run", "full": "Queue a full run", "re
           "cve-check": "Check this"}
 SCHEDULE_TYPE = {"daily-recheck": "recheck", "monthly-full": "full", "daily-version-watch": "version-watch"}
 ABANDONED_SUFFIX = ".abandoned"   # scanner/runner.py ABANDONED_SUFFIX: <job id>.abandoned means "never run this id"
+CANCEL_SUFFIX = ".cancel"         # scanner/runner.py CANCEL_SUFFIX: <job id>.cancel means "stop this id, or never start it"
 MAX_JOB_FILES = 1000              # job files looked at in the jobs folder; more than this counts as busy (fail closed)
 TOO_MANY_JOB_FILES = "too-many-job-files"
 UNRECOGNIZED_JOB = "unrecognized-job"   # a busy heartbeat whose current_job is not a valid job id is reported as this
@@ -58,6 +59,19 @@ QUEUED_NO_APPROVAL = ("Queued full job {job}. No inventory approval is in force,
 FULL_NEEDS_APPROVAL = ("A full run without an approved inventory lists and fingerprints hosts only. The port scan, TLS scan, "
                        "and templates run after an inventory is approved on the Scope page.")
 WITHDRAWN = "Approval withdrawn: full runs list and fingerprint hosts only until an inventory is approved."
+
+# cancelling a job (cancel): the confirmation, the refusals, and the line shown after it was asked
+CANCEL_CONFIRM = "Confirm that this run should be stopped."
+CANCEL_UNKNOWN = "No job with that id was written by this brain."
+CANCEL_ENDED = "This job has already ended; there is nothing to cancel."
+CANCEL_AGAIN = "A cancel was already asked for this job; the scanner stops it at its next check."
+CANCEL_ABANDONED = "This job is marked abandoned; the scanner never runs it."
+CANCEL_MARKER_FAILED = "The cancel marker could not be written in the jobs folder; nothing was changed."
+CANCEL_ASKED = ("Cancel asked for job {job}. The scanner stops it within a few seconds, unless it has begun storing its "
+                "results; then it finishes.")
+# on a job that ended other than cancelled after a cancel was asked for it (the audit log holds the request)
+CANCEL_TOO_LATE = ("A cancel was asked for this job, but it had already begun storing its results or had ended, so it was "
+                   "not stopped.")
 
 
 class QueueError(Exception):
@@ -99,6 +113,7 @@ def remove_finished_job_files(db, settings):
             if not done and not os.path.lexists(os.path.join(settings.jobs_dir, jid + ABANDONED_SUFFIX)):
                 continue
             _keep_document(db, settings, jid)
+            _remove_cancel_marker(settings, jid)     # first: a marker is never left without its job file
             try:
                 os.unlink(os.path.join(settings.jobs_dir, f))
                 n += 1
@@ -106,6 +121,15 @@ def remove_finished_job_files(db, settings):
                 pass
             except OSError:
                 pass       # left in place (for example a directory at that name); it is looked at again next time
+        # a cancel marker whose job file is gone already: removed once the job is final or abandoned
+        for f in published.newest_names(settings.jobs_dir, lambda f: f.endswith(CANCEL_SUFFIX)
+                                        and bool(ID_RE.fullmatch(f[:-len(CANCEL_SUFFIX)])), REAP_LIMIT):
+            jid = f[:-len(CANCEL_SUFFIX)]
+            if os.path.lexists(os.path.join(settings.jobs_dir, jid + ".json")):
+                continue
+            st = published.job_status(settings.published_dir, jid)
+            if (st is not None and st["state"] in published.FINAL) or os.path.lexists(os.path.join(settings.jobs_dir, jid + ABANDONED_SUFFIX)):
+                _remove_cancel_marker(settings, jid)
         if own:
             db.execute("COMMIT")
     except BaseException:
@@ -113,6 +137,13 @@ def remove_finished_job_files(db, settings):
             db.execute("ROLLBACK")
         raise
     return n
+
+
+def _remove_cancel_marker(settings, jid):
+    try:
+        os.unlink(os.path.join(settings.jobs_dir, jid + CANCEL_SUFFIX))     # unlink removes a link itself, never follows one
+    except OSError:
+        pass
 
 
 def _keep_document(db, settings, jid):
@@ -508,6 +539,7 @@ def abandon(c, job_id, confirmed):
             except OSError:
                 pass
         raise
+    _remove_cancel_marker(c.settings, job_id)
     try:
         os.unlink(path)                    # after the commit; unlink removes a link itself and never follows one
     except FileNotFoundError:
@@ -515,6 +547,81 @@ def abandon(c, job_id, confirmed):
     except OSError:
         print(f"brain: job {job_id} is marked abandoned, but its job file could not be removed now; the marker keeps "
               "the scanner from running it", flush=True)
+
+
+# ---------------------------------------------------------------- cancelling the job in flight
+def cancel_asked(settings, job_id):
+    """True when <job id>.cancel is in the jobs folder (the brain wrote it and has not removed it yet)."""
+    return isinstance(job_id, str) and bool(ID_RE.fullmatch(job_id)) and os.path.lexists(os.path.join(settings.jobs_dir, job_id + CANCEL_SUFFIX))
+
+
+def cancel_refusal(db, settings, job_id):
+    """None when job_id may be cancelled, else the fixed sentence why not: it must be a job this brain wrote, not
+    abandoned, with no final status, and not cancelled already."""
+    if not isinstance(job_id, str) or not ID_RE.fullmatch(job_id):
+        return CANCEL_UNKNOWN
+    row = db.execute("SELECT abandoned_at FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row is None:
+        return CANCEL_UNKNOWN
+    if row["abandoned_at"] or os.path.lexists(os.path.join(settings.jobs_dir, job_id + ABANDONED_SUFFIX)):
+        return CANCEL_ABANDONED
+    st = published.job_status(settings.published_dir, job_id)
+    if st is not None and st["state"] in published.FINAL:
+        return CANCEL_ENDED
+    if cancel_asked(settings, job_id):
+        return CANCEL_AGAIN
+    return None
+
+
+def cancel(c, job_id, confirmed):
+    """Ask the scanner to stop a job: <id>.cancel is written in the jobs folder (dot-prefixed temporary name, then a
+    rename), and the audit entry is committed with it; a failure before the commit removes the marker again. The
+    scanner looks at the marker's name only. The job stays in flight until the scanner publishes its final status;
+    the marker is removed with the job file (remove_finished_job_files)."""
+    if not confirmed:
+        raise QueueError(CANCEL_CONFIRM)
+    marker = os.path.join(c.settings.jobs_dir, f"{job_id}{CANCEL_SUFFIX}") if isinstance(job_id, str) and ID_RE.fullmatch(job_id) else None
+    marker_written = False
+    tmp = None
+    c.db.execute("BEGIN IMMEDIATE")        # two requests at once cannot both pass the "already asked" check
+    try:
+        why = cancel_refusal(c.db, c.settings, job_id)     # validates the id before any path is used
+        if why:
+            raise QueueError(why)
+        tmp = os.path.join(c.settings.jobs_dir, f".{job_id}{CANCEL_SUFFIX}.tmp-{secrets.token_hex(8)}")
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o644)
+            with os.fdopen(fd, "w") as fh:
+                json.dump({"job_id": job_id, "cancelled_at": dbm.iso(), "cancelled_by": c.user}, fh)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, marker)        # rename replaces a link at the destination; it never follows one
+        except OSError:
+            raise QueueError(CANCEL_MARKER_FAILED)
+        marker_written = True
+        audit.write(c.db, c.user, "job-cancel", target=job_id,
+                    detail="cancel asked; the scanner stops the job at its next check unless it has begun storing its results",
+                    address=c.address)
+        c.db.execute("COMMIT")
+    except BaseException:
+        if c.db.in_transaction:
+            c.db.execute("ROLLBACK")
+        for p in ((tmp, marker) if marker_written else (tmp,)):
+            if p:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+        raise
+
+
+def cancel_requested(db, job_ids):
+    """The ids among job_ids for which a cancel was asked (the job-cancel audit entries)."""
+    ids = [x for x in job_ids if isinstance(x, str) and ID_RE.fullmatch(x)]
+    if not ids:
+        return set()
+    return {r[0] for r in db.execute("SELECT DISTINCT target FROM audit_log WHERE action='job-cancel' AND target IN "
+                                     "(SELECT value FROM json_each(?))", (json.dumps(ids),))}
 
 
 # ---------------------------------------------------------------- what the pages show
@@ -627,6 +734,10 @@ class DomainIn(BaseModel):
     kind: Literal["domain", "lab"] = "domain"
 
 
+class CancelIn(BaseModel):
+    confirm: StrictBool = False
+
+
 class AbandonIn(BaseModel):
     job_id: str = Field(min_length=2, max_length=64)
     confirm: StrictBool = False
@@ -696,6 +807,15 @@ def register_pages(app, render, back, flash_url):
         except QueueError as e:
             return back(flash_url("/runs", err=str(e)))
         return back(flash_url("/runs", msg=f"Job {job_id} marked abandoned: the scanner will not run it, and new jobs can be queued."))
+
+    @app.post("/runs/cancel", include_in_schema=False)
+    def cancel_page(job_id: str = Form(""), confirm: str = Form(""), origin: str = Form("runs"), c: Ctx = Depends(get_ctx)):
+        where = f"/runs/{job_id}" if origin == "job" and ID_RE.fullmatch(job_id) else "/runs"
+        try:
+            cancel(c, job_id, confirm == "yes")
+        except QueueError as e:
+            return back(flash_url(where, err=str(e)))
+        return back(flash_url(where, msg=CANCEL_ASKED.format(job=job_id)))
 
     @app.post("/scope/domains", include_in_schema=False)
     def add_domain(name: str = Form(""), statement: str = Form(""), kind: str = Form("domain"), c: Ctx = Depends(get_ctx)):
@@ -771,6 +891,15 @@ def register_api(app):
         except QueueError as e:
             raise HTTPException(409, str(e))
         return {"ok": True, "job_id": body.job_id}
+
+    @app.post(V1 + "/jobs/{job_id}/cancel", summary="Cancel the job in flight (confirm: true): the scanner stops it, or never "
+              "starts it, and stores nothing from it; a job that has begun storing its results finishes")
+    def api_cancel(job_id: str, body: CancelIn, c: Ctx = Depends(get_ctx)):
+        try:
+            cancel(c, job_id, body.confirm)
+        except QueueError as e:
+            raise HTTPException(404 if str(e) == CANCEL_UNKNOWN else 409, str(e))
+        return {"ok": True, "job_id": job_id, "state": "cancelling"}
 
     @app.post(f"{V1}/scope/domains", summary="Add a domain (or, in lab mode, a lab target) with the ownership statement")
     def api_add_domain(body: DomainIn, c: Ctx = Depends(get_ctx)):

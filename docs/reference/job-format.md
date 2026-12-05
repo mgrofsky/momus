@@ -19,7 +19,8 @@ right and this page is wrong.
   folder is ignored.
 - **Order.** One job runs at a time, oldest file first by modification time, then by file name.
 - **Who removes job files.** The brain deletes a job file once the scanner has published a final status for it (or
-  once the job is marked abandoned). The scanner never deletes anything in the jobs folder.
+  once the job is marked abandoned), and its cancel marker with it. The scanner never deletes anything in the jobs
+  folder.
 
 ## Job id
 
@@ -33,8 +34,8 @@ right and this page is wrong.
 The brain names its jobs `<prefix>-<YYYYMMDD>-<HHMMSS>-<6 hex>` (UTC), with prefix `sync`, `inv`, `full`, `recheck`,
 `vw`, `tpl`, or `ret` for the seven job types. The scanner does not require this form; any valid id works.
 
-A job id runs at most once on a given scanner. Once a job has a final status (`done`, `failed`, `rejected`, or
-`interrupted`), the scanner never runs that id again, even if a new file with the same id appears (see
+A job id runs at most once on a given scanner. Once a job has a final status (`done`, `failed`, `rejected`,
+`interrupted`, or `cancelled`), the scanner never runs that id again, even if a new file with the same id appears (see
 [Finished jobs](#finished-jobs-and-reused-ids)).
 
 ## File rules
@@ -287,12 +288,12 @@ ids in `cve_check`; a `cve-check` job's hosts appear only as their positions in 
 |---|---|---|---|
 | `schema` | string | always | `"momus-status-v1"` |
 | `job_id` | string | always | the key |
-| `state` | string | always | `queued`, `running`, `done`, `failed`, `rejected`, `interrupted` |
+| `state` | string | always | `queued`, `running`, `done`, `failed`, `rejected`, `interrupted`, `cancelled` |
 | `queued_at` | string | always (see the exception below) | when the scanner first wrote this status |
 | `updated_at` | string | always (see the exception below) | the last rewrite |
 | `type` | string | once queued or started | the job type |
 | `phase` | string or `null` | rejected, running, and finished jobs | the step in progress (below); `null` after `done`, after a rejection, and after a failure from an unexpected runner error; a job that failed in a step, or was interrupted, keeps the phase it stopped in |
-| `reason` | string | `rejected`, `interrupted`, and some `failed` | a fixed text (below) |
+| `reason` | string | `rejected`, `interrupted`, `cancelled`, and some `failed` | a fixed text (below) |
 | `run_id` | string or `null` | once started | the job id for `inventory`, `full`, `recheck`, and `cve-check`; otherwise `null` |
 | `lab` | boolean | once started | whether the job had `lab` |
 | `started_at` | string | once started | |
@@ -311,7 +312,8 @@ All times are UTC, `YYYY-MM-DDTHH:MM:SSZ`.
 `failed`: a step exited with an error, or the runner hit an unexpected error. `rejected`: the file or its content was
 refused, (for `full`, `recheck`, and `cve-check`) the approval was refused, or (for `cve-check`) a host or a CVE id was
 refused before any request reached a host; the job did nothing. `interrupted`: the scanner
-stopped while the job ran. The last four are final.
+stopped while the job ran. `cancelled`: an admin cancelled the job ([the cancel marker](#the-cancel-marker)); it
+stored and published nothing from its run. The last five are final.
 
 **Rejected statuses.** A job rejected while its file was read or validated has only `schema`, `job_id`, `queued_at`,
 `state`, `reason`, `ended_at`, `phase` (`null`), and `updated_at`, plus `type` and `progress` if it had been queued
@@ -366,10 +368,10 @@ Each lane:
 | `key` | string | always | a phase key (below) |
 | `state` | string | always | `waiting`, `running`, `done`, `skipped`, `failed` |
 | `started_at` | string | once the lane ran | the start, UTC, `YYYY-MM-DDTHH:MM:SSZ` |
-| `ended_at` | string | `done` and `failed` | the end |
+| `ended_at` | string | `done` and `failed`, and the lane a cancel stopped | the end |
 | `tool` | string | `running` only, when a tool is known | `dig`, `seed`, `subfinder`, `assetfinder`, `crtsh`, `dnsrecon`, `dnsx`, `httpx`, `classify`, `whatweb`, `wafw00f`, `enrich`, `hold-back`, `nmap`, `sslscan`, `nuclei`, `nuclei-stack` (the stack pass of phase 8), `curl` |
 | `counts` | object | recon lanes with a counter | `recon:1-enumerate`: `hosts_found`; `recon:2-resolve`: `hosts_resolved`; `recon:3-probe`: `hosts_answering`; `recon:6-portscan`: `bursts_done`, `bursts_total`; `recon:8-nuclei`: `passes_done`, `passes_total` |
-| `skip` | string | `skipped` only | `inventory` (an inventory job runs no active phase), `no-approval` (a `full` or `recheck` job without a valid approval ran as an inventory), `lab` (a lab job checks no DNS proof), `not-run` (the job ended before this phase) |
+| `skip` | string | `skipped` only | `inventory` (an inventory job runs no active phase), `no-approval` (a `full` or `recheck` job without a valid approval ran as an inventory), `lab` (a lab job checks no DNS proof), `not-run` (the job ended before this phase), `cancelled` (the job was cancelled while this lane ran) |
 
 **Phase keys by job type.** `recon:<n>-<name>` is one of `recon:0-preflight` (the scope check, this run's DNS proof
 and the approval check), `recon:1-enumerate`, `recon:2-resolve`, `recon:3-probe`, `recon:4-classify`,
@@ -409,6 +411,7 @@ published. The brain checks every value again against its own copy of these list
 |---|---|
 | `interrupted` | `the scanner stopped during this job` (found `running` when the scanner started) |
 | `interrupted` | `the scanner was stopped during this job` (stopped by a signal while it ran) |
+| `cancelled` | `cancelled by an admin; the job stopped and stored nothing from this run` |
 | `failed` | `the runner hit an unexpected error during this job` |
 | `failed` | `the scanner's record of this job is unreadable` (see below) |
 | `rejected` | `file: could not be read or validated` (an unexpected error while reading) |
@@ -446,6 +449,35 @@ jobs folder (through a dot-prefixed temporary name and a rename), records the de
 - The brain refuses to abandon a job that has a final status, or that a fresh scanner heartbeat names as the job it is
   running.
 - Markers are never removed.
+
+## The cancel marker
+
+An admin can cancel the job in flight in the brain. The brain writes `<job id>.cancel` into the jobs folder (through a
+dot-prefixed temporary name and a rename) and an audit entry (`job-cancel`).
+
+- The marker's content is `{"job_id": "<id>", "cancelled_at": "<time>", "cancelled_by": "<account>"}`. The scanner
+  does not read the content: any file, folder, or link with that name counts. Only the marker of the job about to start
+  or running is looked at; a marker for any other id has no effect.
+- A job that has not started is not run: its final status is `cancelled`, and no scope is written.
+- While a step runs, the runner looks for the marker every second (`STEP_POLL_SECONDS`). On a marker it sends SIGTERM
+  to the step's whole session (the step runs in a session of its own, so tools that start their own process group,
+  such as those under `timeout`, are included), SIGKILL to what is left after `CANCEL_GRACE_SECONDS` (10), skips the
+  remaining steps, and publishes the final status `cancelled` with every lane closed.
+- A cancel takes effect until the job starts storing or publishing its results, and is ignored after that:
+
+  | Job type | Last point a cancel takes effect |
+  |---|---|
+  | `inventory`, `full`, `recheck`, `cve-check` | when recon ends, before the held-back list and ingest |
+  | `scope-sync` | when the DNS proof check ends |
+  | `version-watch` | before the `version-watch` step starts (the DNS proof check can be stopped) |
+  | `retention` | before the `retention` step starts |
+  | `update-templates` | when the download ends, before the new set is indexed and made current; a cancelled download is deleted |
+
+- A cancelled run is not ingested: no snapshot, no report, no change to `scan.sqlite`, and `snapshots/latest.json`
+  stays on the previous run. Its run folder keeps the files written so far and `cancelled.json`
+  (`{"run_id", "cancelled_at"}`); an approval that names a cancelled run is refused.
+- The brain shows the job as `cancelling` while the marker exists and no final status has arrived, refuses a second
+  cancel, and removes the marker with the job file once the job is final.
 
 ## How the brain writes jobs
 
