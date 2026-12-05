@@ -59,6 +59,7 @@ All notable changes to this project are recorded in this file. The format follow
 
 ### Fixed
 
+- A full run's port scan kept no host when nmap ran as one burst: the merge of the burst results lost the first burst's hosts. Every host of one burst or several is now kept once (`scanner/pipeline/nmap_merge.py`).
 - The Scope page now shows a new domain's DNS proof record without a reload: the domains list checks every few seconds while it waits for the scanner and updates itself when the record arrives, and shows the record as the separate Type, Name, and Value fields a DNS panel asks for.
 - Browser asset delivery now includes the files used by the refreshed interface.
 - Four guards written as `assert` (in the audit log, the flash-message table, the analyst runner, and the scanner's job status) are explicit checks that stay in force under `python -O`; the scanner's finding-key hash is marked as not used for security; a value list in the scanner entrypoint is quoted; and small shell defects in the test scripts (an unchecked `cd`, a one-item loop, unused loop counters).

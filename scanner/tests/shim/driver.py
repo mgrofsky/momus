@@ -355,6 +355,12 @@ for n in ("excluded.example.test", "outside.test", "planted.elsewhere.test"):
     check(f"4 planted recheck entry {n} reaches no tool", reached(D, n) == [], str(reached(D, n)))
 check("4 planted recheck entry sub.unproven.test reaches only dig (the TXT lookup)", set(reached(D, "sub.unproven.test")) <= {"dig"})
 
+import xml.etree.ElementTree as _ET  # noqa: E402  # nosec B405 -- the shim's own nmap output in this test's run folder
+_nmap_in = sorted({a for c in A.of("nmap") for k, v in c["files"].items() if k == argval(c, "-iL") for a in v.split()})
+_nmap_xml = os.path.join(A.root, "runs", "r-full", "nmap.xml")
+_nmap_out = sorted(h.find("address").get("addr") for h in _ET.parse(_nmap_xml).getroot().findall("host")) if os.path.exists(_nmap_xml) else []  # nosec B314 -- the shim's own nmap output in this test's run folder
+check("A nmap.xml holds every host the nmap bursts reported up, once (one burst here)",
+      _nmap_in and _nmap_out == _nmap_in and "nmap merged hosts: %d" % len(_nmap_in) in log, f"{_nmap_in} -> {_nmap_out}")
 # ================================================================ scenario B: no approval
 print("== B: no approval.json (rate profile low from the environment)")
 B = Run("noapproval", approval=False).run("--run-id", "r-noappr", env={"SCAN_RATE_PROFILE": "low"})

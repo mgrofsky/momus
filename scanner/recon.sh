@@ -656,22 +656,7 @@ phase_portscan(){
     pg_count bursts_done "$i"
     sleep "$NMAP_PAUSE"
   done
-  python3 -I -B - <<'PY'
-import glob, xml.etree.ElementTree as ET
-root=None; hosts=0
-for f in sorted(glob.glob("nmap_parts/chunk_*.xml")):
-    try: r=ET.parse(f).getroot()
-    except ET.ParseError: continue
-    if root is None:
-        root=r
-        for h in list(root.findall("host")): root.remove(h)
-    for h in r.findall("host"):
-        root.append(h); hosts+=1
-if root is not None:
-    ET.ElementTree(root).write("nmap.xml", encoding="unicode", xml_declaration=True)
-open("nmap.txt","w").write("".join(open(f).read() for f in sorted(glob.glob("nmap_parts/chunk_*.txt"))))
-print("nmap merged hosts:",hosts)
-PY
+  python3 -I -B "$PIPE/nmap_merge.py" .
 }
 
 # ---------------------------------------------------------------- 7 tls

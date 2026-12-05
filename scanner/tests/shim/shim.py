@@ -142,7 +142,10 @@ elif tool == "whatweb":
 elif tool == "wafw00f":
     write(opt("-o"), "[]\n")
 elif tool == "nmap":
-    write(opt("-oX"), '<?xml version="1.0"?>\n<nmaprun></nmaprun>\n')
+    # one host up per address of the burst's -iL list, no port open (so nothing later in recon changes)
+    up = "".join(f'<host><status state="up"/><address addr="{a}" addrtype="ipv4"/><ports></ports></host>\n'
+                 for a in lines(opt("-iL")))
+    write(opt("-oX"), '<?xml version="1.0"?>\n<nmaprun>\n' + up + '</nmaprun>\n')
     write(opt("-oN"), "")
 elif tool == "sslscan":
     write(opt("--xml"), "<document></document>\n")
