@@ -211,18 +211,23 @@ def load_coverage(run_dir, manifest):
     for src in COVERAGE_SOURCES + tuple(x for x in NUCLEI_PASS_SOURCES if x in recorded):
         cov[src] = set(read_list(os.path.join(run_dir, "coverage", src + ".txt")))
     # hosts held back from active phases (classed unverified and not approved: they wait for an admin) were not looked
-    # at by any active tool this run, whatever a coverage file says: their findings stay open
-    held = set()
+    # at by any active tool this run, whatever a coverage file says: their findings stay open. A held_back.json that is
+    # there but not exactly the hold-back's shape (scope.read_held_back) cannot say which hosts waited: then no active
+    # source covers any host this run.
     try:
-        with open(os.path.join(run_dir, SC.HELD_BACK_FILE)) as fh:
-            hd = json.load(fh)
-        held = set((hd.get("hosts") or {}).keys())
-    except (OSError, ValueError, AttributeError, TypeError):
-        pass
+        held = held_hosts(run_dir)
+    except SC.ScopeError:
+        held = None
     for src in ACTIVE_COVERAGE_SOURCES:
         if src in cov:
-            cov[src] = cov[src] - held
+            cov[src] = set() if held is None else cov[src] - held
     return cov
+
+def held_hosts(run_dir):
+    """The hosts this run's hold-back kept from active phases (scope.read_held_back; empty when the file does not
+    exist). Raises scope.ScopeError for a file that is not exactly the hold-back's shape."""
+    hd = SC.read_held_back(run_dir)
+    return set(hd["hosts"]) if hd else set()
 
 def template_roots(templates_dir):
     """The real paths of the template folders a template file may be read from: the run's templates folder, and for a

@@ -250,10 +250,11 @@ gate(){
 # called only from the phase functions, which are started by name; shellcheck cannot follow that
 # shellcheck disable=SC2329
 cover_reset(){ local s; for s in "$@"; do : > "$RUN_DIR/coverage/$s.txt"; done; }
-# active phases run only after the hold-back of this run wrote held_back.json (approve.py hold-back)
+# active phases run only after the hold-back of this run wrote held_back.json (approve.py hold-back) in exactly its
+# shape (scope.py held-check reads it strictly; every active gate reads it the same way)
 # called only from the phase functions, which are started by name; shellcheck cannot follow that
 # shellcheck disable=SC2329
-held_back_ok(){ [ -f "$RUN_DIR/held_back.json" ]; }
+held_back_ok(){ python3 -I -B "$PIPE/scope.py" held-check --run-dir "$RUN_DIR"; }
 exclude_tags(){
   # fail closed: nuclei never runs with an empty excluded-tags list
   [ -r "$EXCLUDE_TAGS_FILE" ] || { echo "excluded-tags file $EXCLUDE_TAGS_FILE missing or unreadable" >&2; return 1; }
@@ -632,7 +633,7 @@ print("\n".join(sorted(best.values())))' > waf_targets_raw.txt
 # shellcheck disable=SC2329
 phase_portscan(){
   cover_reset nmap
-  held_back_ok || { echo "no held_back.json for this run: port scan refused"; return 1; }
+  held_back_ok || { echo "no valid held_back.json for this run: port scan refused"; return 1; }
   grep -v ':' owned_ips.txt > owned_ips_v4_raw.txt || true   # nmap needs -6 for IPv6; dual-stack hosts are covered via v4
   gate portscan portscan owned_ips_v4_raw.txt owned_ips_v4.txt nmap || return 1
   if [ "$(count owned_ips_v4.txt)" -eq 0 ]; then echo "no IPv4 addresses approved for port scans; skipping nmap"; return 0; fi
@@ -664,7 +665,7 @@ phase_portscan(){
 # shellcheck disable=SC2329
 phase_tls(){
   cover_reset sslscan
-  held_back_ok || { echo "no held_back.json for this run: TLS scan refused"; return 1; }
+  held_back_ok || { echo "no valid held_back.json for this run: TLS scan refused"; return 1; }
   gate tls hostports https_hosts.txt sslscan_targets.txt sslscan || return 1
   if [ "$(count sslscan_targets.txt)" -eq 0 ]; then echo "no https hosts"; return 0; fi
   # One XML per host, SSLSCAN_PARALLEL at a time; ingest merges sslscan*.xml.
@@ -771,7 +772,7 @@ phase_nuclei(){
   # coverage per pass: a finding is only marked fixed by a pass that could have observed it (ingest.py)
   cover_reset nuclei nuclei_tp nuclei_dns nuclei_fp nuclei_stack
   rm -f nuclei_errors_*.jsonl nuclei_failed_passes.txt nuclei_stack.jsonl stack_targets.txt stack_plan.json stack_result.json
-  held_back_ok || { echo "no held_back.json for this run: nuclei refused"; return 1; }
+  held_back_ok || { echo "no valid held_back.json for this run: nuclei refused"; return 1; }
   local etags
   etags=$(exclude_tags) || return 1
   etags=$etags${PROFILE_ETAGS:+,$PROFILE_ETAGS}

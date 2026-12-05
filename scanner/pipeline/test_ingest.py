@@ -108,10 +108,32 @@ class TestFixedRule(unittest.TestCase):
         with open(os.path.join(d, "coverage", "http.txt"), "w") as f:
             f.write("a.example.test\n")
         with open(os.path.join(d, "held_back.json"), "w") as f:
-            json.dump({"hosts": {"a.example.test": "not-approved"}}, f)
+            json.dump({"run_id": os.path.basename(d), "hosts": {"a.example.test": "not-approved"}, "addresses": {}, "scanned": 0,
+                       "domains": {"scanned": [], "pending": []}}, f)
         cov = I.load_coverage(d, {"coverage": {"nuclei": 1}})
         self.assertEqual(cov["nuclei"], set())                  # held back: not covered by any active source
         self.assertEqual(cov["http"], {"a.example.test"})       # the web inventory did look at it
+
+    def test_load_coverage_with_an_incomplete_held_back_file_covers_nothing_active(self):
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "coverage"))
+        srcs = ("http", "dns") + I.ACTIVE_COVERAGE_SOURCES
+        for src in srcs:
+            with open(os.path.join(d, "coverage", src + ".txt"), "w") as f:
+                f.write("a.example.test\nb.example.test\n")
+        good = {"run_id": os.path.basename(d), "hosts": {"b.example.test": "not-approved"}, "addresses": {}, "scanned": 1,
+                "domains": {"scanned": [], "pending": []}}
+        for bad in ({**good, "hosts": None}, {k: v for k, v in good.items() if k != "hosts"}, {**good, "run_id": "another-run"},
+                    {**good, "hosts": ["b.example.test"]}):
+            with open(os.path.join(d, "held_back.json"), "w") as f:
+                json.dump(bad, f)
+            cov = I.load_coverage(d, {"coverage": {s: 1 for s in srcs}})
+            for src in I.ACTIVE_COVERAGE_SOURCES:
+                self.assertEqual(cov[src], set(), (src, bad))
+            self.assertEqual(cov["http"], {"a.example.test", "b.example.test"})
+        with open(os.path.join(d, "held_back.json"), "w") as f:                       # control: the exact shape
+            json.dump(good, f)
+        self.assertEqual(I.load_coverage(d, {"coverage": {s: 1 for s in srcs}})["nuclei"], {"a.example.test"})
 
     def test_load_coverage_drops_only_the_held_hosts_from_every_active_source(self):
         d = tempfile.mkdtemp()
@@ -121,10 +143,11 @@ class TestFixedRule(unittest.TestCase):
         for src in srcs:
             with open(os.path.join(d, "coverage", src + ".txt"), "w") as f:
                 f.write(both)
-        # b waits for approval; a domains list (and the key an older hold-back wrote) holds back no host by domain
+        # b waits for approval; a domains list holds back no host by domain
         with open(os.path.join(d, "held_back.json"), "w") as f:
-            json.dump({"hosts": {"b.example.test": "not-approved"}, "addresses": {"b.example.test": ["8.8.4.4"]}, "scanned": 1,
-                       "domains": {"scanned": [], "pending": ["a.example.test"], "held_back": ["a.example.test"]}}, f)
+            json.dump({"run_id": os.path.basename(d), "hosts": {"b.example.test": "not-approved"},
+                       "addresses": {"b.example.test": ["8.8.4.4"]}, "scanned": 1,
+                       "domains": {"scanned": [], "pending": ["example.test"]}}, f)
         cov = I.load_coverage(d, {"coverage": {s: 1 for s in srcs}})
         for src in ("nmap", "sslscan", "nuclei") + I.NUCLEI_PASS_SOURCES:
             self.assertEqual(cov[src], {"a.example.test"}, src)
@@ -212,8 +235,8 @@ class TestFixedEndToEnd(unittest.TestCase):
         # second run: b waits for approval (held back); even if a coverage file named it, it was not tested
         self.make_run("2030-02-01", [], coverage={"nuclei": self.HOSTS})
         with open(os.path.join(self.root, "runs", "2030-02-01", "held_back.json"), "w") as f:
-            json.dump({"hosts": {"b.example.test": "not-approved"}, "addresses": {"b.example.test": []}, "scanned": 1,
-                       "domains": {"scanned": ["example.test"], "pending": []}}, f)
+            json.dump({"run_id": "2030-02-01", "hosts": {"b.example.test": "not-approved"}, "addresses": {"b.example.test": []},
+                       "scanned": 1, "domains": {"scanned": ["example.test"], "pending": []}}, f)
         self.ingest("2030-02-01")
         self.assertEqual(self.status(), {"a.example.test exposed-panel": "fixed", "b.example.test exposed-panel": "open"})
 

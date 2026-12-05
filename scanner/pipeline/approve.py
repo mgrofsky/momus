@@ -57,8 +57,9 @@ def domain_summary(scope_dir, run_dir):
 
 def hold_back(scope_dir, run_dir):
     """Write <run dir>/held_back.json from this run's classified hosts (assets.jsonl):
-      {"hosts": {host: "not-approved"}, "addresses": {host: [addresses]}, "scanned": N,
-       "domains": {"scanned", "pending"}}
+      {"run_id": the run folder's name, "hosts": {host: "not-approved"}, "addresses": {host: [addresses]},
+       "scanned": N, "domains": {"scanned", "pending"}}
+    (read back strictly by scope.read_held_back)
     scanned: the live hosts whose class reaches active phases (scope.SCANNED_CLASSES). Raises ScopeError (and writes
     nothing) when assets.jsonl cannot be read: then no active phase may run at all."""
     p = os.path.join(run_dir, "assets.jsonl")
@@ -86,7 +87,7 @@ def hold_back(scope_dir, run_dir):
             scanned.add(h)
     out = os.path.join(run_dir, S.HELD_BACK_FILE)
     with open(out + ".tmp", "w") as fh:
-        json.dump({"hosts": dict(sorted(held.items())), "addresses": dict(sorted(addresses.items())), "scanned": len(scanned),
+        json.dump({"run_id": S.run_id_of(run_dir), "hosts": dict(sorted(held.items())), "addresses": dict(sorted(addresses.items())), "scanned": len(scanned),
                    "domains": domain_summary(scope_dir, run_dir)}, fh, indent=1)
     os.replace(out + ".tmp", out)
     return held

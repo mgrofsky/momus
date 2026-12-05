@@ -78,6 +78,16 @@ class ClassifyTest(unittest.TestCase):
         tp = (self.run / "tp_hosts.txt").read_text().split()
         self.assertEqual(sorted(tp), ["mail.example.test", "www.example.test"])
 
+    def test_tls_list_holds_only_hosts_that_reach_active_phases(self):
+        """https_hosts.txt (the TLS scan's list) holds the https endpoints of owned, cdn_fronted and third_party hosts:
+        never one of a host waiting for approval (unverified)."""
+        _write(self.run / "httpx.jsonl", "".join(json.dumps({"input": h, "url": f"https://{h}" + p}) + "\n" for h, p in (
+            ("plain.example.test", ""), ("ok.example.test", ":8443"), ("edge.example.test", ""), ("mail.example.test", ""),
+            ("range.example.test", ""))))
+        self.classes()
+        self.assertEqual((self.run / "https_hosts.txt").read_text().split(),
+                         ["edge.example.test:443", "mail.example.test:443", "ok.example.test:8443", "range.example.test:443"])
+        self.assertEqual((self.run / "unverified_urls.txt").read_text().split(), ["https://plain.example.test"])   # inventory keeps it
 
     def test_approved_hosts_never_override_a_provider_class(self):
         """approved_hosts.txt is checked after the CDN and third-party checks: a CDN or third-party host on the list keeps

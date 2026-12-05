@@ -514,7 +514,7 @@ class HeldBack(Base):
         held = A.hold_back(self.sc, self.run)
         self.assertEqual(held, {"www.example.test": "not-approved", "shop.example.test": "not-approved"})
         doc = json.loads(read(os.path.join(self.run, S.HELD_BACK_FILE)))
-        self.assertEqual(doc, {"hosts": {"shop.example.test": "not-approved", "www.example.test": "not-approved"},
+        self.assertEqual(doc, {"run_id": "run", "hosts": {"shop.example.test": "not-approved", "www.example.test": "not-approved"},
                                "addresses": {"shop.example.test": ["2001:4860:4860::8888", "8.8.4.4"], "www.example.test": ["8.8.4.4"]},
                                "scanned": 4,                       # owned 2, cdn_fronted 1, third_party 1
                                "domains": {"scanned": ["example.test", "other.test"], "pending": ["pending.test"]}})
@@ -572,6 +572,70 @@ class HeldBack(Base):
         write(os.path.join(self.run, S.HELD_BACK_FILE), "{not json")
         with self.assertRaises(S.ScopeError):
             self.scope()
+
+    def good_held(self, **change):
+        d = {"run_id": "run", "hosts": {"wait.example.test": "not-approved"}, "addresses": {"wait.example.test": ["8.8.4.4"]},
+             "scanned": 1, "domains": {"scanned": ["example.test"], "pending": []}}
+        d.update(change)
+        return d
+
+    def test_hold_back_writes_the_run_id_and_the_strict_reader_takes_it(self):
+        write(os.path.join(self.run, "apexes.txt"), "example.test\n")
+        self.write_assets(self.ASSETS)
+        A.hold_back(self.sc, self.run)
+        d = S.read_held_back(self.run)
+        self.assertEqual(d["run_id"], "run")
+        self.assertEqual(set(d["hosts"]), {"www.example.test", "shop.example.test"})
+        self.assertEqual(set(self.scope().held), {"www.example.test", "shop.example.test"})
+        write(os.path.join(self.run, S.HELD_BACK_FILE), json.dumps(self.good_held()))
+        self.assertEqual(self.scope().held, {"wait.example.test": "not-approved"})        # control: the exact shape loads
+
+    def test_parseable_but_incomplete_held_back_file_fails_closed(self):
+        bad = {"hosts null": self.good_held(hosts=None), "hosts a list": self.good_held(hosts=["wait.example.test"]),
+               "another run": self.good_held(run_id="other-run"), "no run id": {k: v for k, v in self.good_held().items() if k != "run_id"},
+               "unknown reason": self.good_held(hosts={"wait.example.test": "maybe"}),
+               "not a host name": self.good_held(hosts={"Wait.Example.Test.": "not-approved"}, addresses={}),
+               "bad address": self.good_held(addresses={"wait.example.test": ["8.8.4"]}),
+               "address of no held host": self.good_held(addresses={"other.example.test": ["8.8.4.4"]}),
+               "scanned not a number": self.good_held(scanned="1"), "scanned true": self.good_held(scanned=True),
+               "domains missing a list": self.good_held(domains={"scanned": []}), "an extra key": self.good_held(held_back=[]),
+               "not an object": []}
+        for name, doc in bad.items():
+            missing = {k: v for k, v in self.good_held().items() if k != "hosts"}
+            for d in (doc, missing):
+                write(os.path.join(self.run, S.HELD_BACK_FILE), json.dumps(d))
+                with self.assertRaises(S.ScopeError, msg=name):
+                    self.scope()
+                with self.assertRaises(S.ScopeError, msg=name):
+                    S.read_held_back(self.run)
+        self.assertIsNone(S.read_held_back(os.path.join(self.root, "no-such-run")))
+
+    def test_active_gate_without_a_held_back_file_refuses(self):
+        write(os.path.join(self.run, "dns.jsonl"), json.dumps({"host": "range.example.test", "a": ["94.140.14.14"]}) + "\n")
+        write(os.path.join(self.run, "in.txt"), "https://range.example.test/\n")
+        for stage in ("tls", "nuclei", "nuclei-tp", "nuclei-dns", "nuclei-fp", "nuclei-stack", "nuclei-cve", "portscan"):
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc = S.main(["filter", "--scope", self.sc, "--run-dir", self.run, "--stage", stage, "--kind", "urls",
+                             "--in", os.path.join(self.run, "in.txt"), "--out", os.path.join(self.run, "out.txt")])
+            self.assertEqual(rc, 2, stage)
+        with contextlib.redirect_stderr(io.StringIO()):                                   # control: a phase 1-5 stage
+            rc = S.main(["filter", "--scope", self.sc, "--run-dir", self.run, "--stage", "probe", "--kind", "urls",
+                         "--in", os.path.join(self.run, "in.txt"), "--out", os.path.join(self.run, "out.txt")])
+        self.assertEqual(rc, 0)
+        write(os.path.join(self.run, S.HELD_BACK_FILE), json.dumps(self.good_held()))
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc = S.main(["filter", "--scope", self.sc, "--run-dir", self.run, "--stage", "nuclei", "--kind", "urls",
+                         "--in", os.path.join(self.run, "in.txt"), "--out", os.path.join(self.run, "out.txt")])
+        self.assertEqual(rc, 0)
+        self.assertEqual(read(os.path.join(self.run, "out.txt")), "https://range.example.test/\n")
+
+    def test_held_check_command(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(S.main(["held-check", "--run-dir", self.run]), 2)                 # no file
+            write(os.path.join(self.run, S.HELD_BACK_FILE), json.dumps(self.good_held(hosts=None)))
+            self.assertEqual(S.main(["held-check", "--run-dir", self.run]), 2)                 # incomplete
+            write(os.path.join(self.run, S.HELD_BACK_FILE), json.dumps(self.good_held()))
+            self.assertEqual(S.main(["held-check", "--run-dir", self.run]), 0)
 
 
 class Tokens(Base):

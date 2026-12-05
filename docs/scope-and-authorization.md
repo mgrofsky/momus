@@ -395,6 +395,14 @@ the hosts scanned and waiting, and the scope domains scanned and pending. A doma
 that run is pending: nothing is sent to it. If the hold-back cannot be computed or read, no active phase runs, not
 even for owned or approved hosts.
 
+The run folder's `held_back.json` is read strictly before every active phase and by every gate from the port scan on:
+it must have exactly the keys the hold-back writes (`run_id`, equal to the run folder's name; `hosts`, a map of host
+names to `not-approved`; `addresses`, a map of held hosts to addresses; `scanned`, a count; and `domains`, the scanned
+and pending lists). A file that is missing, written for another run, or of any other shape refuses every active phase,
+and ingest then counts no host as covered by an active tool in that run. The TLS scan's list holds only the hosts
+that reach active phases (`owned`, `cdn_fronted`, and `third_party`), so a waiting host is never in it, and the gate
+checks the held list on top of that.
+
 The Scope page's "Hosts waiting for approval" card lists the hosts the newest snapshot classes `unverified` and the
 hosts in the published file, less the approved hosts, each with its class and addresses. The job page and the Runs
 list show "N host(s) scanned, M waiting for approval", linked to that card.
@@ -405,6 +413,10 @@ The tests that show it:
 `scanner/pipeline/test_scope.py::HeldBack::test_hold_back_without_readable_assets_raises_and_writes_nothing`,
 `scanner/pipeline/test_scope.py::HeldBack::test_held_hosts_refused_by_every_active_gate_and_not_covered`,
 `scanner/pipeline/test_scope.py::HeldBack::test_unreadable_held_back_file_fails_closed`,
+`scanner/pipeline/test_scope.py::HeldBack::test_parseable_but_incomplete_held_back_file_fails_closed`,
+`scanner/pipeline/test_scope.py::HeldBack::test_active_gate_without_a_held_back_file_refuses`,
+`scanner/pipeline/test_ingest.py::TestFixedRule::test_load_coverage_with_an_incomplete_held_back_file_covers_nothing_active`,
+`scanner/pipeline/test_classify.py::ClassifyTest::test_tls_list_holds_only_hosts_that_reach_active_phases`,
 `scanner/pipeline/test_runner.py::HeldBackPublished::test_a_run_stopped_before_the_hold_back_publishes_an_empty_list_and_its_pending_domains`,
 `brain/tests/test_one_approval.py::test_waiting_is_the_snapshots_unverified_hosts_and_the_held_back_file_less_the_approved_hosts`,
 `brain/tests/test_one_approval.py::test_a_done_job_says_how_many_hosts_were_scanned_and_how_many_wait`,
@@ -412,6 +424,7 @@ The tests that show it:
 `scanner/tests/shim/driver.py` check "A no waiting host reaches nmap, sslscan or nuclei",
 `scanner/tests/shim/driver.py` check "6 with no host authorized, nmap is never invoked and no host reaches sslscan or nuclei",
 `scanner/tests/shim/driver.py` check "hold-back fails: no active tool is invoked, not even for owned-range or approved hosts",
+`scanner/tests/shim/driver.py` check "hold-back incomplete: phases 6, 7 and 8 fail and no active tool is invoked",
 `tests/e2e/run_demo.sh` check "2b the full job's status counts one host waiting for approval".
 
 ## 9. Host classes and what each receives

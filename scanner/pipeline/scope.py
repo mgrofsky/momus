@@ -24,6 +24,8 @@ Command line (used by recon.sh):
               urls (same, on the URL's host), hostports (host:port, same), ips (ip_allowed),
               portscan (addresses whose hosts pass portscan_allowed)
   scope.py lab-check --cidr CIDR                                lab mode limits (SCAN_LAB=1, private, <= /24)
+  scope.py held-check --run-dir DIR                             exit 0 only when the run's held_back.json exists and
+                                has exactly the hold-back's shape (read_held_back)
   scope.py ns-check --scope DIR --run-dir DIR --stage S APEX... print the apexes whose every nameserver address
                                 passes the DNS proof's address check now; log a rejection for the others
   scope.py sync --scope DIR                                     the scope-sync job: re-check the DNS proof of every
@@ -52,6 +54,9 @@ HELD_NOT_APPROVED = "not-approved"
 HELD_REASONS = (HELD_NOT_APPROVED,)
 WAITING_CLASSES = ("unverified",)                         # classes held back as not-approved
 SCANNED_CLASSES = ("owned", "cdn_fronted", "third_party")  # classes that reach active phases (each by its class rules)
+# the gate stages of phases 6-8 (port scan, TLS scan, every nuclei pass) and of the targeted check: each needs this
+# run's held_back.json
+ACTIVE_STAGES = ("portscan", "tls", "nuclei", "nuclei-tp", "nuclei-dns", "nuclei-fp", "nuclei-stack", "nuclei-cve")
 ACTIVE_TAGS = ("default-login", "sqli", "rce", "lfi", "ssrf", "xss", "injection")
 
 _LABEL = re.compile(r"^(?!-)[a-z0-9_-]{1,63}(?<!-)$")
@@ -227,15 +232,8 @@ class Scope:
         self._classes = None              # host -> class of this run's assets.jsonl, read when first asked (host_class)
         # hosts held back from active phases this run (written by approve.py hold-back after phase 5); every gate
         # from then on refuses them
-        self.held = {}
-        hp = os.path.join(run_dir, HELD_BACK_FILE) if run_dir else None
-        if hp and os.path.exists(hp):
-            try:
-                with open(hp) as fh:
-                    hd = json.load(fh)
-                self.held = {norm_name(h): r for h, r in (hd.get("hosts") or {}).items() if norm_name(h)}
-            except (OSError, ValueError, AttributeError, TypeError):
-                raise ScopeError(f"{hp}: unreadable; refusing to guess which hosts are held back")
+        hd = read_held_back(run_dir) if run_dir else None
+        self.held = dict(hd["hosts"]) if hd else {}
 
     # ---- names
     def apex_of(self, h):
@@ -759,6 +757,52 @@ def dns_map(run_dir):
     return dns_records(run_dir)[0]
 
 
+HELD_BACK_KEYS = {"run_id", "hosts", "addresses", "scanned", "domains"}
+
+
+def run_id_of(run_dir):
+    """The run id a run folder stands for: its own name (recon.sh's runs/<run id>)."""
+    return os.path.basename(os.path.normpath(run_dir))
+
+
+def read_held_back(run_dir):
+    """<run dir>/held_back.json, read strictly, or None when the file does not exist (the hold-back has not run).
+    The exact shape approve.py hold-back writes: {"run_id": this run folder's name, "hosts": {host name:
+    "not-approved"}, "addresses": {held host: [addresses]}, "scanned": N, "domains": {"scanned": [...], "pending":
+    [...]}}, host names already normalized, addresses written as parse_ip writes them. Anything else raises
+    ScopeError: a file that cannot say exactly which hosts wait never lets one through."""
+    p = os.path.join(run_dir, HELD_BACK_FILE)
+    if not os.path.lexists(p):
+        return None
+    def bad(what):
+        return ScopeError(f"{p}: {what}; refusing to guess which hosts are held back")
+    try:
+        with open(p) as fh:
+            d = json.load(fh)
+    except (OSError, ValueError) as e:
+        raise bad(f"unreadable ({type(e).__name__})")
+    if not isinstance(d, dict) or set(d) != HELD_BACK_KEYS:
+        raise bad("not the hold-back's shape")
+    if d["run_id"] != run_id_of(run_dir):
+        raise bad("written for another run")
+    hosts, addrs, doms = d["hosts"], d["addresses"], d["domains"]
+    if not isinstance(hosts, dict) or not all(isinstance(h, str) and norm_name(h) == h and r in HELD_REASONS
+                                              for h, r in hosts.items()):
+        raise bad("hosts is not a map of host names to reason codes")
+    def addr_ok(x):
+        o = parse_ip(x) if isinstance(x, str) else None
+        return o is not None and str(o) == x
+    if not isinstance(addrs, dict) or not all(h in hosts and isinstance(v, list) and all(addr_ok(x) for x in v)
+                                              for h, v in addrs.items()):
+        raise bad("addresses is not a map of held hosts to addresses")
+    if type(d["scanned"]) is not int or d["scanned"] < 0:
+        raise bad("scanned is not a count")
+    if not isinstance(doms, dict) or set(doms) != {"scanned", "pending"} or not all(
+            isinstance(v, list) and all(isinstance(x, str) and norm_name(x) == x for x in v) for v in doms.values()):
+        raise bad("domains is not the scanned and pending lists")
+    return d
+
+
 def compute_held_back(assets):
     """{host: HELD_NOT_APPROVED} for the live hosts of this run classed unverified (classify.py): no address in an
     owned range, no provider match, and not in approved_hosts.txt. They get the inventory phases only; every gate from
@@ -854,6 +898,7 @@ def main(argv=None):
         f.add_argument(k, required=True)
     f.add_argument("--cover", help="append the hosts handed on to <run dir>/coverage/<SOURCE>.txt")
     lc = sub.add_parser("lab-check"); lc.add_argument("--cidr", required=True)
+    hc = sub.add_parser("held-check"); hc.add_argument("--run-dir", required=True)
     nc = sub.add_parser("ns-check")
     for k in ("--scope", "--run-dir", "--stage"):
         nc.add_argument(k, required=True)
@@ -867,6 +912,11 @@ def main(argv=None):
             if net is None:
                 raise ScopeError("lab mode refused: " + why)
             print(net)
+            return 0
+        if a.cmd == "held-check":
+            # recon.sh, before every active phase: this run's hold-back wrote a file of exactly its shape
+            if read_held_back(a.run_dir) is None:
+                raise ScopeError(f"no {HELD_BACK_FILE} for this run; the hold-back has not run")
             return 0
         sc = Scope(a.scope, getattr(a, "run_dir", None))
         if a.cmd == "check":
@@ -905,6 +955,9 @@ def main(argv=None):
         if a.cmd == "filter":
             if a.kind not in ("names", "hosts", "urls", "hostports", "ips", "portscan"):
                 raise ScopeError(f"unknown kind {a.kind}")
+            if a.stage in ACTIVE_STAGES and read_held_back(a.run_dir) is None:
+                # a stage from phase 6 on runs only after this run's hold-back (the file is read strictly above)
+                raise ScopeError(f"stage {a.stage}: no {HELD_BACK_FILE} for this run; the hold-back has not run")
             items = []
             if os.path.exists(a.__dict__["in"]):
                 with open(a.__dict__["in"], errors="ignore") as fh:

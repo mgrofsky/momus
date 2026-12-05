@@ -8,7 +8,8 @@ Inputs (in --config):   the shipped generic provider lists (cdn_cnames.txt, thir
                         third_party_ranges.txt); the scope directory's own lists are merged with them
 Outputs (in --run-dir): assets.jsonl plus target lists:
    owned_hosts / owned_ips / cdn_hosts / tp_hosts / unverified_hosts / dead_hosts      (.txt)
-   owned_urls / cdn_urls / tp_urls / unverified_urls / all_urls / https_hosts          (.txt)
+   owned_urls / cdn_urls / tp_urls / unverified_urls / all_urls                         (.txt)
+   https_hosts (.txt): host:port of the https endpoints of owned, cdn_fronted and third_party hosts (the TLS scan's list)
 
 Classes:
   owned        an address in owned_ranges.txt, or (when no provider class applies) the host is in
@@ -214,8 +215,8 @@ def main():
     owned_ips = sorted({ip for r in assets if r["class"] == "owned" for ip in r["ips"] if scannable(r["hostname"], ip)})
     https_hosts = sorted({
         (e["url"].split("://", 1)[1].split("/")[0] + ("" if ":" in e["url"].split("://", 1)[1].split("/")[0] else ":443"))
-        for r in assets if r["class"] in LIVE for e in r["endpoints"] if (e.get("url") or "").startswith("https://")
-    })
+        for r in assets if r["class"] in SC.SCANNED_CLASSES for e in r["endpoints"] if (e.get("url") or "").startswith("https://")
+    })   # the TLS scan's list: hosts that reach active phases only (a host waiting for approval is never in it)
     write("owned_hosts.txt", out["owned"]); write("owned_ips.txt", owned_ips)
     write("cdn_hosts.txt", out["cdn_fronted"]); write("tp_hosts.txt", out["third_party"]); write("unverified_hosts.txt", out["unverified"])
     write("dead_hosts.txt", out["dead"]); write("excluded_hosts.txt", out["excluded"]); write("internal_hosts.txt", out["internal"])

@@ -72,6 +72,22 @@ if __name__ == "__main__":
     runpy.run_path(real, run_name="__main__")
 """
 
+# approve.py hold-back as a step that writes a parseable but incomplete held_back.json: the real hold-back runs, then
+# its "hosts" becomes null (a reader that took null as "no host waits" would let every waiting host through)
+INCOMPLETE_HOLD_BACK = """import json, os, runpy, sys
+real = os.path.join(os.path.dirname(os.path.abspath(__file__)), "approve_real.py")
+if __name__ == "__main__":
+    sys.argv[0] = real
+    try:
+        runpy.run_path(real, run_name="__main__")
+    finally:
+        if "hold-back" in sys.argv:
+            p = os.path.join(sys.argv[sys.argv.index("--run-dir") + 1], "held_back.json")
+            d = json.load(open(p))
+            d["hosts"] = None
+            json.dump(d, open(p, "w"))
+"""
+
 results = []
 
 
@@ -82,7 +98,8 @@ def check(name, cond, detail=""):
 
 class Run:
     def __init__(self, label, approved=APPROVED, owned=OWNED, profile=None, exclude_tags="keep", classify_fails=False,
-                 recheck_of=None, extra_domains=(), scope_files=None, fail_tools=(), hold_back_unreadable=False):
+                 recheck_of=None, extra_domains=(), scope_files=None, fail_tools=(), hold_back_unreadable=False,
+                 hold_back_incomplete=False, canned_extra=None):
         self.label = label
         self.work = tempfile.mkdtemp(prefix=f"shim-{label}-")
         self.root = recheck_of.root if recheck_of else os.path.join(self.work, "root")
@@ -94,10 +111,10 @@ class Run:
             open(os.path.join(self.scanner, "config", "exclude_tags.txt"), "w").write("# nothing\n\n")
         if classify_fails:
             open(os.path.join(self.scanner, "pipeline", "classify.py"), "w").write("import sys\nsys.exit('forced failure')\n")
-        if hold_back_unreadable:
+        if hold_back_unreadable or hold_back_incomplete:
             ap = os.path.join(self.scanner, "pipeline", "approve.py")
             os.rename(ap, os.path.join(self.scanner, "pipeline", "approve_real.py"))
-            open(ap, "w").write(UNREADABLE_HOLD_BACK)
+            open(ap, "w").write(UNREADABLE_HOLD_BACK if hold_back_unreadable else INCOMPLETE_HOLD_BACK)
         self.log = os.path.join(self.work, "log"); os.makedirs(self.log)
         self.canned = os.path.join(self.work, "canned.json")
         # the install secret the scanner would have created; the TXT records carry the tokens derived from it
@@ -122,6 +139,10 @@ class Run:
             for d in extra_domains:
                 c["ns"][d] = [f"ns1.{d}"]
                 c["ns_addr"][f"ns1.{d}"] = [NS_ADDR]
+            json.dump(c, open(self.canned, "w"))
+        if canned_extra:            # a scenario's own names: {"enum": [...], "dns": {...}, "http": [...]} added to the shared ones
+            c = json.load(open(self.canned))
+            c["enum"] += canned_extra.get("enum", []); c["dns"].update(canned_extra.get("dns", {})); c["http"] += canned_extra.get("http", [])
             json.dump(c, open(self.canned, "w"))
         if recheck_of:
             return
@@ -407,7 +428,7 @@ scannedA = sorted(h for h, a in assetsA.items() if a.get("class") in SCANNED_CLA
 check("A control: the waiting hosts are the apex, moved.example.test and the two CNAME hosts (no CDN list in this scope)",
       waitA == ["cdn.example.test", "cdnmoved.example.test", "example.test", "moved.example.test"], str(waitA))
 check("A held_back.json holds exactly the unverified hosts as not-approved, with their addresses, the scanned count and the domains",
-      set(hbA) == {"hosts", "addresses", "scanned", "domains"} and hbA["hosts"] == {h: "not-approved" for h in waitA}
+      set(hbA) == {"run_id", "hosts", "addresses", "scanned", "domains"} and hbA["run_id"] == "r-full" and hbA["hosts"] == {h: "not-approved" for h in waitA}
       and hbA["addresses"] == {h: sorted(assetsA[h]["ips"]) for h in waitA} and hbA["scanned"] == len(scannedA) > 0
       and hbA["domains"] == {"scanned": ["example.test", "flip.test"], "pending": ["badns.test", "unproven.test"]}, json.dumps(hbA))
 check("A manifest: a full run with its active phases, no approval or inventory record, the hold-back counts",
@@ -419,10 +440,12 @@ check("A no waiting host reaches nmap, sslscan or nuclei, and none is in an acti
       all(reached(A, h, ACTIVE) == [] for h in waitA) and not (set(waitA) & set().union(*covA6.values())),
       str({h: reached(A, h, ACTIVE) for h in waitA}) + str(covA6))
 check("A control: the waiting hosts that answer HTTP reach httpx and whatweb", all(WEB <= set(reached(A, h)) for h in ("moved.example.test", "cdn.example.test")))
-check("A every gate after the hold-back logs the waiting host's refusal with the fixed reason",
-      any(r["what"].startswith("https://moved.example.test") and "(not-approved)" in r["reason"] and r["stage"] == "nuclei" for r in rej)
-      and any("moved.example.test" in r["what"] and "(not-approved)" in r["reason"] and r["stage"] == "tls" for r in rej),
-      str([r for r in rej if "moved.example.test" in r["what"]])[:600])
+_tlsA = open(os.path.join(A.root, "runs", "r-full", "https_hosts.txt")).read().split()
+check("A the TLS list holds no waiting host (only hosts that reach active phases), and the DNS-template gate, which reads every "
+      "resolved name, logs the waiting host's refusal with the fixed reason",
+      not any(x.split(":")[0] in waitA for x in _tlsA) and "www.example.test:443" in _tlsA
+      and any(r["what"] == "moved.example.test" and "(not-approved)" in r["reason"] and r["stage"] == "nuclei-dns" for r in rej),
+      str(_tlsA) + str([r for r in rej if "moved.example.test" in r["what"]])[:600])
 check("A the hold-back is logged with its counts", f"hosts scanned {len(scannedA)}, waiting for approval {len(waitA)}" in log)
 
 # ================================================================ scenario D: recheck with planted entries
@@ -504,6 +527,16 @@ check("hold-back fails: the run exits non-zero with the fixed reason and writes 
       and "assets.jsonl unreadable" in HB.recon_log("r-hb") and HB.run_file("r-hb", "held_back.json") is None,
       f"rc={HB.rc} " + HB.recon_log("r-hb")[-1200:])
 check("hold-back fails: no active tool is invoked, not even for owned-range or approved hosts", not (ACTIVE & HB.tools()), str(HB.tools()))
+
+# a held_back.json that parses but is not the hold-back's shape ("hosts": null) refuses every active phase
+HI = Run("hold-back-incomplete", hold_back_incomplete=True).run("--run-id", "r-hi")
+hipg = json.load(open(os.path.join(HI.root, "runs", "r-hi", "progress.json")))
+check("hold-back incomplete: control, phases 1 to 5 ended 0, the web inventory ran and held_back.json is there with hosts null",
+      all(hipg["phases"].get(str(n), [0, 0, 1])[2] == 0 for n in range(1, 6)) and WEB <= HI.tools()
+      and (HI.run_file("r-hi", "held_back.json") or {"hosts": 1}).get("hosts", 1) is None, json.dumps(hipg["phases"]))
+check("hold-back incomplete: phases 6, 7 and 8 fail and no active tool is invoked, not even for owned-range or approved hosts",
+      not (ACTIVE & HI.tools()) and all(hipg["phases"].get(str(n), [0, 0, 0])[2] != 0 for n in (6, 7, 8))
+      and "no valid held_back.json for this run" in HI.recon_log("r-hi"), str(HI.tools()) + json.dumps(hipg["phases"]))
 
 # ================================================================ 9. lab mode limits
 print("== L: lab mode")
