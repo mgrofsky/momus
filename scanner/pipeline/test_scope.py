@@ -181,6 +181,7 @@ class AddressGate(Base):
 
 class PortScan(Base):
     def test_owned_range_or_approved_host(self):
+        write(os.path.join(self.run, "assets.jsonl"), json.dumps({"hostname": "approved.example.test", "class": "owned"}) + "\n")
         s = self.scope()
         self.assertTrue(s.portscan_allowed("r.example.test", ["94.140.14.14"])[0])
         self.assertFalse(s.portscan_allowed("r.example.test", ["94.140.14.14", PUB])[0])   # one address outside
@@ -193,6 +194,7 @@ class PortScan(Base):
         write(os.path.join(self.run, "dns.jsonl"), "".join(json.dumps(d) + "\n" for d in (
             {"host": "r.example.test", "a": ["94.140.14.14"]}, {"host": "plain.example.test", "a": [PUB]},
             {"host": "approved.example.test", "a": ["8.8.4.4"]})))
+        write(os.path.join(self.run, "assets.jsonl"), json.dumps({"hostname": "approved.example.test", "class": "owned"}) + "\n")
         write(os.path.join(self.run, "in.txt"), "94.140.14.14\n8.8.8.8\n8.8.4.4\n10.0.0.1\n")
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
@@ -210,11 +212,39 @@ class PortScan(Base):
     def test_portscan_coverage_lists_every_name_on_the_address(self):
         write(os.path.join(self.run, "dns.jsonl"), "".join(json.dumps(d) + "\n" for d in (
             {"host": "approved.example.test", "a": ["8.8.4.4"]}, {"host": "aa.example.test", "a": ["8.8.4.4"]})))
+        write(os.path.join(self.run, "assets.jsonl"), json.dumps({"hostname": "approved.example.test", "class": "owned"}) + "\n")
         write(os.path.join(self.run, "in.txt"), "8.8.4.4\n")   # aa is not approved itself, but its address was scanned
         with contextlib.redirect_stderr(io.StringIO()):
             S.main(["filter", "--scope", self.sc, "--run-dir", self.run, "--stage", "nmap", "--kind", "portscan",
                     "--in", os.path.join(self.run, "in.txt"), "--out", os.path.join(self.run, "out.txt"), "--cover", "nmap"])
         self.assertEqual(sorted(read(os.path.join(self.run, "coverage", "nmap.txt")).split()), ["aa.example.test", "approved.example.test"])
+
+    def test_approved_name_authorizes_a_port_scan_only_when_its_class_is_owned(self):
+        # mixed: classed owned by its in-range address, so its outside address is in owned_ips.txt; it is not approved.
+        # approved.example.test is on the approved list but this run classes it cdn_fronted: it shares the outside
+        # address, and its approval must not open that address to the port scan.
+        write(os.path.join(self.run, "dns.jsonl"), "".join(json.dumps(d) + "\n" for d in (
+            {"host": "mixed.example.test", "a": ["94.140.14.14", PUB]}, {"host": "approved.example.test", "a": [PUB]})))
+        write(os.path.join(self.run, "assets.jsonl"), "".join(json.dumps(a) + "\n" for a in (
+            {"hostname": "mixed.example.test", "ips": ["94.140.14.14", PUB], "class": "owned"},
+            {"hostname": "approved.example.test", "ips": [PUB], "class": "cdn_fronted"})))
+        sc = self.scope()
+        ok, why = sc.portscan_allowed("approved.example.test", [PUB])
+        self.assertFalse(ok)
+        self.assertIn("cdn_fronted", why)
+        keep, hosts = S.filter_items(sc, ["94.140.14.14", PUB], "portscan", "portscan", S.dns_map(self.run))
+        self.assertEqual(keep, [])                     # mixed has an address outside the ranges; the approval is not owned
+        self.assertEqual(hosts, {})
+        # control: the same approved name classed owned does authorize its address
+        write(os.path.join(self.run, "assets.jsonl"), json.dumps(
+            {"hostname": "approved.example.test", "ips": [PUB], "class": "owned"}) + "\n")
+        self.assertTrue(self.scope().portscan_allowed("approved.example.test", [PUB])[0])
+
+    def test_approved_name_without_a_class_this_run_authorizes_no_port_scan(self):
+        self.assertFalse(self.scope().portscan_allowed("approved.example.test", [PUB])[0])      # no assets.jsonl
+        os.makedirs(os.path.join(self.run, "assets.jsonl"))                                       # unreadable
+        self.assertFalse(self.scope().portscan_allowed("approved.example.test", [PUB])[0])
+        self.assertTrue(self.scope().portscan_allowed("r.example.test", ["94.140.14.14"])[0])     # owned range: unchanged
 
 
 class Filters(Base):

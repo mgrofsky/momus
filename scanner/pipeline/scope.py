@@ -13,7 +13,7 @@ Rules:
   ip_allowed(ip, host=None)     globally routable and not excluded; in lab mode, addresses in the lab CIDR are
                                 allowed for names in the lab targets file only
   portscan_allowed(host, ips)   every address passes ip_allowed and sits in owned_ranges.txt, or the host is in
-                                approved_hosts.txt
+                                approved_hosts.txt and this run's assets.jsonl classes it owned
 Each returns (ok, reason). Scope.reject() appends a rejection to <run dir>/scope_rejected.jsonl.
 
 Command line (used by recon.sh):
@@ -224,6 +224,7 @@ class Scope:
                 raise ScopeError(f"owned_ranges.txt: {c!r} is not a CIDR")
         self.approved_hosts = {h for h in (norm_name(x) for x in read_list(os.path.join(scope_dir, "approved_hosts.txt"))) if h}
         self.ownership = load_ownership(scope_dir)
+        self._classes = None              # host -> class of this run's assets.jsonl, read when first asked (host_class)
         # hosts held back from active phases this run (written by approve.py hold-back after phase 5); every gate
         # from then on refuses them
         self.held = {}
@@ -337,6 +338,26 @@ class Scope:
                 return False, f"{ip}: {why}"
         return True, "every address allowed"
 
+    def host_class(self, host):
+        """The class this run's assets.jsonl (classify.py) gives host, or None: no run folder, no such file, an
+        unreadable file, or no record for the host."""
+        if self._classes is None:
+            self._classes = {}
+            p = os.path.join(self.run_dir, "assets.jsonl") if self.run_dir else None
+            try:
+                with open(p, errors="ignore") as fh:
+                    for line in fh:
+                        try:
+                            a = json.loads(line)
+                        except ValueError:
+                            continue
+                        h = norm_name(a.get("hostname", "")) if isinstance(a, dict) else None
+                        if h and isinstance(a.get("class"), str):
+                            self._classes[h] = a["class"]
+            except (OSError, TypeError):
+                pass
+        return self._classes.get(norm_name(host) or "")
+
     def portscan_allowed(self, host, ips):
         ok, why = self.name_allowed(host)
         if not ok:
@@ -345,7 +366,14 @@ class Scope:
         if not ok:
             return False, why
         if norm_name(host) in self.approved_hosts:
-            return True, "host in approved_hosts.txt"
+            # the approval stands for the host only while this run classes it owned: a provider class (cdn_fronted,
+            # third_party) wins over the approved list, and its addresses are never port-scanned on that approval
+            klass = self.host_class(host)
+            if klass == "owned":
+                return True, "host in approved_hosts.txt, classed owned this run"
+            if not all(any(o.version == n.version and o in n for n in self.owned_nets) for o in (parse_ip(ip) for ip in ips)):
+                return False, (f"host in approved_hosts.txt but classed {klass or 'nothing'} this run (an approval "
+                               "authorizes a port scan only for a host classed owned), and not every address is in owned_ranges.txt")
         for ip in ips:
             o = parse_ip(ip)
             if not any(o.version == n.version and o in n for n in self.owned_nets):

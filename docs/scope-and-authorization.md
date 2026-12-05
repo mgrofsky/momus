@@ -202,7 +202,9 @@ A host is carried past resolution only when every one of its addresses passes. A
 classed `internal` (section 9) and nothing is sent to it.
 
 **Port scans** need more. Every address of the host must pass the gate and either lie in one of the scope's owned
-ranges or belong to a host in the approved-hosts list. The brain accepts only public ranges as owned ranges.
+ranges or belong to a host in the approved-hosts list that the same run classes `owned`. An approved host that the
+run classes `cdn_fronted` or `third_party` authorizes no port scan, including of an address it shares with another
+host. The brain accepts only public ranges as owned ranges.
 
 **Provider lists in `scanner/config/`.** These files decide a host's class, which decides what it receives
 (section 9). They never widen what the address gate allows.
