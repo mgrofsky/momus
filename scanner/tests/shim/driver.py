@@ -905,8 +905,8 @@ def cancel_run(label, term, grace):
                 break
             time.sleep(0.1)
         if os.path.exists(hang):
-            pid, ppid, sid, parent = open(hang).read().split()
-            seen.update(pid=int(pid), ppid=int(ppid), sid=int(sid), parent=parent, alive=not gone(int(pid)))
+            pid, ppid, sid, parent, pgrp = open(hang).read().split()
+            seen.update(pid=int(pid), ppid=int(ppid), sid=int(sid), parent=parent, pgrp=int(pgrp), alive=not gone(int(pid)))
         open(os.path.join(jobs_dir, jid + RUN.CANCEL_SUFFIX), "w").close()
     t = threading.Thread(target=cancel_when_hung)
     t.start()
@@ -927,8 +927,9 @@ def cancel_run(label, term, grace):
 
 for label, term, grace in (("cancel", "default", 30), ("cancel-kill", "ignore", 3)):
     run, jid, seen, outcome, took = cancel_run(label, term, grace)
-    check(f"X {label} control: subfinder hung under timeout in the step's session, alive when the cancel was asked",
-          seen.get("alive") and seen.get("parent") == "timeout" and seen.get("ppid") != seen.get("sid"), json.dumps(seen))
+    check(f"X {label} control: subfinder hung under timeout, in the step's session but not its process group, alive when "
+          "the cancel was asked", seen.get("alive") and seen.get("parent") == "timeout" and seen.get("ppid") != seen.get("sid")
+          and seen.get("pgrp") not in (None, seen.get("sid")), json.dumps(seen))
     check(f"X {label}: run_step raised Cancelled", outcome == "cancelled", str(outcome))
     check(f"X {label}: the hung tool and its timeout wrapper ended", gone(seen.get("pid", 0)) and gone(seen.get("ppid", 0)), json.dumps(seen))
     check(f"X {label}: no process of the step's session is left", RUN.session_members(seen.get("sid", 0)) == [],

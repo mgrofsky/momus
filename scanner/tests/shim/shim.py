@@ -32,7 +32,7 @@ if os.environ.get("SHIM_HANG") == tool and not set(argv) <= {"-version", "--vers
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     parent = open(f"/proc/{os.getppid()}/comm").read().strip()
     tmp = os.path.join(os.environ["SHIM_LOG"], ".hang.tmp")
-    open(tmp, "w").write(f"{os.getpid()} {os.getppid()} {os.getsid(0)} {parent}\n")
+    open(tmp, "w").write(f"{os.getpid()} {os.getppid()} {os.getsid(0)} {parent} {os.getpgrp()}\n")
     os.rename(tmp, os.path.join(os.environ["SHIM_LOG"], "hang.txt"))
     time.sleep(600)
     sys.exit(0)

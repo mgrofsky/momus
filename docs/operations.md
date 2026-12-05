@@ -138,7 +138,7 @@ In continuous integration every job builds the scanner image from `scanner/Docke
 
 ## Retention
 
-Raw tool output is kept in one folder per run in the scanner's data volume. A **retention** job (Runs page, "Queue retention clean-up", with a number of days from 1 to 3650, 30 by default) removes run folders older than that, except the most recent full run and any run a recheck is based on. It also trims the published snapshots to `SCAN_KEEP_SNAPSHOTS` and removes version-watch folders whose newest result is older than 90 days. Retention never runs on a schedule: it runs only when someone queues it. It does not remove rows from the scan database. What is stored, and for how long, is in `docs/findings-and-evidence.md`.
+Raw tool output is kept in one folder per run in the scanner's data volume. A **retention** job (Runs page, "Queue retention clean-up", with a number of days from 1 to 3650, 30 by default) removes run folders older than that, except the most recent full run that was not cancelled and any run a recheck is based on. It also trims the published snapshots to `SCAN_KEEP_SNAPSHOTS` and removes version-watch folders whose newest result is older than 90 days. Retention never runs on a schedule: it runs only when someone queues it. It does not remove rows from the scan database. What is stored, and for how long, is in `docs/findings-and-evidence.md`.
 
 ## Running behind a reverse proxy with TLS
 

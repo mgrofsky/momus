@@ -1837,8 +1837,11 @@ class CancelJobs(Base):
         self.assertEqual([c[0] for c in calls], ["recon"])
         self.assertEqual(rd(os.path.join(self.pub, "snapshots", "latest.json")), latest)
         # the run's manifest says rc 0, but a cancelled run is never an inventory an approval may name
-        with self.assertRaises(S.ScopeError):
+        with self.assertRaises(S.ScopeError) as e:
             R.A.inventory_record(self.root, "inv-1")
+        self.assertIn("was cancelled", str(e.exception))
+        os.unlink(os.path.join(self.root, "runs", "inv-1", R.RUN_CANCELLED_FILE))    # control: the same folder without it
+        self.assertEqual(R.A.inventory_record(self.root, "inv-1")["domains"], ["example.test"])
 
     def test_cancel_after_ingest_began_is_ignored(self):
         self.put("full-1.json", good_job())
