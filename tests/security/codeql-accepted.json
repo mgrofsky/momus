@@ -323,5 +323,67 @@
   "line": "os.chmod(p, 0o640 if problem == \"group-readable\" else 0o600)",
   "sources": [],
   "reason": "a test that loosens the brain's install secret file's mode on purpose to prove the brain refuses to start with it"
+ },
+ {
+  "rule": "py/path-injection",
+  "file": "brain/app/jobs.py",
+  "line": "os.unlink(os.path.join(settings.jobs_dir, jid + CANCEL_SUFFIX))     # unlink removes a link itself, never follows one",
+  "sources": [
+   "brain/app/jobs.py: def abandon_page(job_id: str = Form(\"\"), confirm: str = Form(\"\"), c: Ctx = Depends(get_ctx)):",
+   "brain/app/jobs.py: def api_abandon(body: AbandonIn, c: Ctx = Depends(get_ctx)):"
+  ],
+  "reason": "job_id is checked against ID_RE in abandonable() before abandon() removes the job's cancel marker, and unlink never follows a link"
+ },
+ {
+  "rule": "py/path-injection",
+  "file": "brain/app/jobs.py",
+  "line": "return isinstance(job_id, str) and bool(ID_RE.fullmatch(job_id)) and os.path.lexists(os.path.join(settings.jobs_dir, job_id + CANCEL_SUFFIX))",
+  "sources": [
+   "brain/app/jobs.py: def api_cancel(job_id: str, body: CancelIn, c: Ctx = Depends(get_ctx)):",
+   "brain/app/jobs.py: def cancel_page(job_id: str = Form(\"\"), confirm: str = Form(\"\"), origin: str = Form(\"runs\"), c: Ctx = Depends(get_ctx)):",
+   "brain/app/pages.py: def job_live(job_id: str, c: Ctx = Depends(get_ctx)):",
+   "brain/app/pages.py: def job_page(job_id: str, request: Request, c: Ctx = Depends(get_ctx)):"
+  ],
+  "reason": "job_id is checked against ID_RE in the same expression, before the path is built; the path is only tested with lexists"
+ },
+ {
+  "rule": "py/path-injection",
+  "file": "brain/app/jobs.py",
+  "line": "if row[\"abandoned_at\"] or os.path.lexists(os.path.join(settings.jobs_dir, job_id + ABANDONED_SUFFIX)):",
+  "sources": [
+   "brain/app/jobs.py: def api_cancel(job_id: str, body: CancelIn, c: Ctx = Depends(get_ctx)):",
+   "brain/app/jobs.py: def cancel_page(job_id: str = Form(\"\"), confirm: str = Form(\"\"), origin: str = Form(\"runs\"), c: Ctx = Depends(get_ctx)):"
+  ],
+  "reason": "job_id is checked against ID_RE at the top of cancel_refusal() before any path is built, and the files are opened with O_NOFOLLOW"
+ },
+ {
+  "rule": "py/path-injection",
+  "file": "brain/app/jobs.py",
+  "line": "fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, \"O_CLOEXEC\", 0), 0o644)",
+  "sources": [
+   "brain/app/jobs.py: def api_cancel(job_id: str, body: CancelIn, c: Ctx = Depends(get_ctx)):",
+   "brain/app/jobs.py: def cancel_page(job_id: str = Form(\"\"), confirm: str = Form(\"\"), origin: str = Form(\"runs\"), c: Ctx = Depends(get_ctx)):"
+  ],
+  "reason": "job_id is checked against ID_RE at the top of cancel_refusal() before any path is built, and the files are opened with O_NOFOLLOW"
+ },
+ {
+  "rule": "py/path-injection",
+  "file": "brain/app/jobs.py",
+  "line": "os.replace(tmp, marker)        # rename replaces a link at the destination; it never follows one",
+  "sources": [
+   "brain/app/jobs.py: def api_cancel(job_id: str, body: CancelIn, c: Ctx = Depends(get_ctx)):",
+   "brain/app/jobs.py: def cancel_page(job_id: str = Form(\"\"), confirm: str = Form(\"\"), origin: str = Form(\"runs\"), c: Ctx = Depends(get_ctx)):"
+  ],
+  "reason": "job_id is checked against ID_RE at the top of cancel_refusal() before any path is built, and the files are opened with O_NOFOLLOW"
+ },
+ {
+  "rule": "py/path-injection",
+  "file": "brain/app/jobs.py",
+  "line": "os.unlink(p)",
+  "sources": [
+   "brain/app/jobs.py: def api_cancel(job_id: str, body: CancelIn, c: Ctx = Depends(get_ctx)):",
+   "brain/app/jobs.py: def cancel_page(job_id: str = Form(\"\"), confirm: str = Form(\"\"), origin: str = Form(\"runs\"), c: Ctx = Depends(get_ctx)):"
+  ],
+  "reason": "job_id is checked against ID_RE at the top of cancel_refusal() before any path is built, and the files are opened with O_NOFOLLOW"
  }
 ]
