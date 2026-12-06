@@ -1226,12 +1226,15 @@ def host_counts_checks(page, base, watch, shots, jid, waiting_host):
     page.emulate_media(color_scheme="light")
     page.goto(base + f"/runs/{jid}")
     link = page.locator('#job-live p.host-counts a[href="/scope#waiting"]')
-    if link.count():
+    links = link.count()          # counted on the job page, before the click leaves it
+    if links:
         with page.expect_navigation():
             link.first.click()
+    card = page.locator("section#waiting")
     check(f"browser 3h following the waiting link lands on the Scope page's waiting card, which lists {waiting_host}",
-          link.count() == 1 and urllib.parse.urlsplit(page.url).path == "/scope" and urllib.parse.urlsplit(page.url).fragment == "waiting"
-          and waiting_row(page, waiting_host).count() == 1, page.url)
+          links == 1 and urllib.parse.urlsplit(page.url).path == "/scope" and urllib.parse.urlsplit(page.url).fragment == "waiting"
+          and waiting_row(page, waiting_host).count() == 1,
+          f"{page.url} links={links} {card.first.inner_text()[:400] if card.count() else 'no card'}")
     page_clean(watch, "browser 3h scope after the full run")
 
 
