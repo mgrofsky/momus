@@ -188,7 +188,7 @@ The strip refreshes itself every 4 seconds while a job is active. With no job ac
 
 Check these, in order:
 
-1. **The job's status.** The Runs page shows each job's state and phase or reason; open the job for its exit codes, counts, and full reason. A job that failed or was rejected did not scan.
+1. **The job's status.** The Runs page shows each job's state and phase or reason; open the job for its exit codes, counts, and full reason. A rejected job shows the brain's fixed sentence for the scanner's refusal code (the file, its checks, its age, its date, or one of the targeted check's refusals); the scanner's log has the details. A job that failed or was rejected did not scan.
 2. **DNS proof.** The Scope page shows each domain's verification state and the TXT record to publish. The scanner sends nothing to a domain that is not verified. "Check DNS proof now" queues a `scope-sync` job that checks again. When no domain passes the DNS proof, the run stops with "no apex passed the DNS proof check; nothing may be scanned" in the run's `recon.log`.
 3. **Hosts waiting for approval.** A full run discovers and fingerprints every host, then holds back each live host classed `unverified` (no address in your owned ranges, no CDN or provider match, and not an approved host). Those hosts get no port scan, TLS scan, or templates. The job's page and the Runs list show "N host(s) scanned, M waiting for approval", and the waiting count links to the Scope page's "Hosts waiting for approval" card, where "Approve" adds one host and "Approve all" adds every listed host. The next full run scans them. A recheck holds back the same hosts, and a targeted check naming a waiting host is refused whole before anything is sent.
 4. **Scope.** Exclusions remove hosts and addresses. The port scan runs only on addresses inside your owned ranges or on hosts listed as approved hosts. A host classed `unverified` waits for approval (item 3) ([scope and authorization](scope-and-authorization.md#9-host-classes-and-what-each-receives)). In the run folder, `scope_rejected.jsonl` lists every rejection by the scope checks, and `coverage/<source>.txt` lists the hosts handed to each tool.
@@ -266,11 +266,15 @@ A candidate CVE's Check column says whether the scanner's pinned template set ha
 "Check this" (asset page, Candidate CVEs page, Overview notice) queues a `cve-check` job that runs only those templates,
 only on that candidate's hosts (at most 50), only on the URLs the scan found for them. It runs only on hosts the
 scanner's targeted check accepts: not waiting for approval, and, by the newest snapshot and the scope as it is now, an
-address in an owned range, `cdn_fronted` by a CNAME, or an approved host that is not `third_party`. Where no host of a
-product version qualifies, the Candidate CVEs page shows "no approved host" for that version, linked to the Scope page,
-in place of its button, and the server refuses that version's form with the same rule. A refusal shows at the top of
+address in an owned range, `cdn_fronted` by a CNAME, or an approved host that is not `third_party`. A check reads its
+hosts and URLs from the newest full run (or the recheck or check that carried it forward); an inventory run is never
+its base, since it holds no port scan, TLS scan, or templates. So a host qualifies only when that run holds it. Where no
+host of a product version qualifies, the Overview, Candidate CVEs, and asset pages show "no approved host", linked to
+the Scope page, or, when hosts are approved but no full run holds them yet, "after the next full run", linked to the
+Runs page, in place of the button, and the server refuses that version's form with the same rule. A refusal shows at the top of
 the page the form was sent from. A check follows the same one-job-at-a-time rule as every job; a check that needs the active profile is offered only when the
-scope's check profile is active (Scope page). The scanner refuses the whole job, with a fixed reason on the job's page,
+scope's check profile is active (Scope page). The scanner refuses the whole job, with a fixed sentence for its refusal
+code on the job's page, the Runs page, and the API,
 when a host's domain does not pass this job's DNS proof, a host fails a scope gate, is not in the newest snapshot,
 is classed now by the job's own lookup in a class that gets no CVE templates (only owned and cdn_fronted hosts get
 them), or waits for approval, or a CVE id has no check in its index;

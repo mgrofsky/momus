@@ -572,6 +572,52 @@ class Hostile(Base):
             self.then_valid("vbug-1.json", json.dumps(good_job(jid="vbug-1")).encode(), "could not be validated")
 
 
+class Refusals(Base):
+    """Every rejected job's status carries a fixed refusal code (the brain shows its own sentence for it)."""
+    def test_every_rejection_while_reading_carries_its_code(self):
+        self.put("bad-1.json", good_job(jid="bad-1", extra=1))
+        self.put("Bad Name!.json", good_job(jid="x1"))
+        self.put("big-1.json", "{" + " " * (R.MAX_JOB_BYTES + 1) + "}")
+        self.put("notjson-1.json", "{nope")
+        self.put("old-1.json", good_job(jid="old-1", created_at=_iso_ago(10000)))
+        self.put("new-1.json", good_job(jid="new-1", created_at=_iso_ago(-1)))
+        with mock.patch.object(R.Runner, "run_job"):
+            self.r.step()
+        key = "invalid-" + hashlib.sha256(b"Bad Name!.json").hexdigest()[:16]
+        got = {k: (self.status(k)["state"], self.status(k).get("refusal"))
+               for k in ("bad-1", key, "big-1", "notjson-1", "old-1", "new-1")}
+        self.assertEqual(got, {"bad-1": ("rejected", "invalid"), key: ("rejected", "file"), "big-1": ("rejected", "file"),
+                               "notjson-1": ("rejected", "file"), "old-1": ("rejected", "too-old"),
+                               "new-1": ("rejected", "too-new")})
+
+    def test_a_job_file_that_breaks_the_reader_is_rejected_with_code_file(self):
+        self.put("boom-1.json", good_job(jid="boom-1"))
+        with mock.patch.object(R.Runner, "load", side_effect=RuntimeError("x")):
+            self.r.step()
+        st = self.status("boom-1")
+        self.assertEqual((st["state"], st["refusal"]), ("rejected", "file"))
+
+    def test_every_check_refusal_carries_its_code(self):
+        for code in R.CHECK_REFUSALS:
+            jid = "chk-" + code.replace("-", "")[:20]
+            self.put(f"{jid}.json", good_job(jid=jid, jtype="cve-check"))
+
+            def run_step(self_, key, job, phase, argv, logname, extra_env=None, cwd=None, code=code):
+                R.write_json(os.path.join(self.root, "runs", job["id"], R.CHECK_RESULT_FILE), {"refused": code})
+                return 3
+            with mock.patch.object(R.Runner, "run_step", run_step):
+                self.r.step()
+            st = self.status(jid)
+            self.assertEqual((st["state"], st["refusal"], st["reason"]), ("rejected", code, R.CHECK_REFUSALS[code]))
+            os.unlink(os.path.join(self.jobs, f"{jid}.json"))
+
+    def test_the_codes(self):
+        self.assertEqual(R.REFUSAL_CODES, R.REJECTIONS + tuple(R.CHECK_REFUSALS))
+        self.assertEqual(len(set(R.REFUSAL_CODES)), len(R.REFUSAL_CODES))
+        self.assertEqual(R.rejection_code(R.TOO_OLD), "too-old")
+        self.assertEqual(R.rejection_code("scope: unknown field 'approval'"), "invalid")
+
+
 class HeldBackPublished(Base):
     """published/held_back.json (momus-held-back-v2) from the run's held_back.json: the hosts waiting for approval with
     the fixed reason and their validated addresses; the status gets four counts, never names."""

@@ -210,7 +210,8 @@ def stored(s, rid):
     db = app_db(s)
     try:
         r = dict(db.execute("SELECT * FROM agent_runs WHERE id=?", (rid,)).fetchone())
-        steps = [{k: v for k, v in dict(x).items() if k not in ("id", "created_at")}
+        # problems (0015) is NULL on a step that was not an invalid answer: left out, so the record is what it was
+        steps = [{k: v for k, v in dict(x).items() if k not in ("id", "created_at") and not (k == "problems" and v is None)}
                  for x in db.execute("SELECT * FROM agent_steps WHERE agent_run_id=? ORDER BY id", (rid,))]
         props = [{k: v for k, v in dict(x).items() if k not in ("created_at",)}
                  for x in db.execute("SELECT * FROM proposals WHERE agent_run_id=? ORDER BY id", (rid,))]
@@ -288,7 +289,7 @@ GOLDEN_RUNS = {
     "brief:prompts": "40f56575fa123383c5915abc97fe821f723d07543268ae6a9c5ff3885ca3dda0",
     "brief:stored": "2a6ce453428fb65aaf1f7f3e5463c3327eae67ff13441f2d8b4e2cc327c6ed23",
     "chat:prompts": "59ae0f4a455c0abef2fbb7466bb2f76309ad96334e4274afffd263525de85525",
-    "chat:stored": "063c8a2d25007ee56433155693803d01330a83832e7e657d7ce58e6c8473c5c5",
+    "chat:stored": "d6cce88c57cf5015630077012b3e07a660906cb6e51c8c1c881ff6218f329115",
 }
 
 
@@ -349,7 +350,7 @@ GOLDEN_NESTED = {
     "brief:prompts": "bb97ad14bce2d2475e43f7168b228a6595abd41d0d54afc019b4ae4422a2d56e",
     "brief:stored": "bdf42d7aea55ef5346b2ed2f8b575fe76a484b3cbc077afdb1f72b5ed222e17a",
     "chat:prompts": "98962582628b563b45f03e4beb03dec8da5d6f0a4e05f2b7e8e825740b0f7b83",
-    "chat:stored": "2e829b0542c0e25eb9280a96e423d656ae71c8e375954469f4710f5b8d9e25d2",
+    "chat:stored": "5032f3118427f09d800f7137d1e7ea8512cb16713be37117fccc2dc27ab9ec9a",
 }
 
 

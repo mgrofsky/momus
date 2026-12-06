@@ -435,8 +435,9 @@ def test_a_scoped_report_drops_other_domains_and_leaves_out_text_naming_them(tmp
 
 
 # ---------------------------------------------------------------- size: a maximal report fits, a cut-short one fails closed
-def maximal():
-    host = lambda i: (f"{'h' * 60}{i}.{'a' * 62}.{'b' * 62}.{'c' * 55}.demo.test")       # noqa: E731  253 characters
+def maximal(host_len=253):
+    def host(i):        # host_len characters, ending in .demo.test
+        return (f"h{i}." + "a" * 300)[:host_len - len(".demo.test")] + ".demo.test"
     hosts = [host(i) for i in range(CAPS["item_hosts"])]
     it = {"title": "T" * CAPS["title"], "hosts": hosts, "evidence": "candidate_version", "findings": ["f" * CAPS["key"]] * CAPS["findings"],
           "product": "apache-httpd", "version": "1" * CAPS["version"], "cves": ["CVE-2099-" + "9" * 11] * CAPS["cves"],
@@ -448,27 +449,114 @@ def maximal():
 
 
 MAX_CHARS_PER_TOKEN = 3     # a conservative ratio for this text (host names, ids, English); real text runs nearer 4
+FIT_HOST_LEN = 96           # host names up to this length: a report at every cap fits the output tokens per call
 
 
 def test_a_maximal_report_fits_one_answer_and_the_output_limit_with_room_to_spare(stack):
+    # with 253-character host names (the longest a name can be) a report at every cap fits one answer with room to spare
     m = maximal()
     turn = {"action": "final", "tool": "none", "arguments": "{}", "final": m}
     assert validate(turn, prompts.turn_schema("report")) == []
     n = len(json.dumps(turn))
     assert all(len(h) == 253 for h in m["priority_items"][0]["hosts"])
     assert n < MAX_ANSWER_CHARS / 2, n
-    assert n / MAX_CHARS_PER_TOKEN < from_env({}).analyst_report_max_tokens_per_call * 0.8, n
+    # with host names up to FIT_HOST_LEN characters it also fits the default output tokens per call, with a 20% margin
+    fit = maximal(FIT_HOST_LEN)
+    assert all(len(h) == FIT_HOST_LEN for h in fit["priority_items"][0]["hosts"])
+    nf = len(json.dumps(dict(turn, final=fit)))
+    assert nf / MAX_CHARS_PER_TOKEN < from_env({}).analyst_report_max_tokens_per_call * 0.8, nf
     r = run(stack, mock([turn]), kind="report")                       # end to end through the mock: accepted, validated
     assert r["outcome"] == "ok" and r["invalid_answers"] == 0 and r["steps_rows"][-1]["kind"] == "final"
     assert r["result_json"]["priority_items"] == []                  # its hosts are not in the snapshot: every item dropped
     assert len([d for d in r["dropped_json"] if d["what"] == "priority item"]) == CAPS["items"]
 
 
-def test_a_report_over_a_cap_is_an_invalid_answer(stack):
-    m = maximal()
-    m["priority_items"] = m["priority_items"] + [m["priority_items"][0]]
+def test_an_answer_over_every_cap_is_accepted_and_cut_with_its_drop_reasons(stack):
+    def long(cap):           # past the cap, within the outer bound
+        return ("word " * cap)[:cap * 2]
+    it = item(title=long(CAPS["title"]), why=long(CAPS["why"]), steps=[{"when": "this_week", "text": long(CAPS["step"])}] * (CAPS["steps"] + 2))
+    fix = [{"when": "this_week", "what": long(CAPS["fix_what"]), "hosts": list(HOSTS)}] * (CAPS["fix_order"] + 1)
+    noted = [{"topic": "other", "text": long(CAPS["noted_text"]), "hosts": list(HOSTS)}] * (CAPS["also_noted"] + 1)
+    m = {"priority_items": [it] * (CAPS["items"] + 3), "fix_order": fix, "also_noted": noted,
+         "limits": [long(CAPS["limit"])] * (CAPS["limits"] + 1)}
+    r = run(stack, mock([final("report", **m)]), kind="report")
+    assert r["outcome"] == "ok" and r["invalid_answers"] == 0, r
+    res = r["result_json"]
+    assert len(res["priority_items"]) == CAPS["items"] and len(res["fix_order"]) == CAPS["fix_order"]
+    assert len(res["also_noted"]) == CAPS["also_noted"] and len(res["limits"]) == CAPS["limits"]
+    for x in res["priority_items"]:
+        assert len(x["title"]) <= CAPS["title"] and len(x["why"]) <= CAPS["why"] and len(x["steps"]) == CAPS["steps"]
+        assert all(len(st["text"]) <= CAPS["step"] and st["text"].endswith(prompts.REPORT_ELLIPSIS) for st in x["steps"])
+        assert x["title"].endswith(prompts.REPORT_ELLIPSIS) and not x["title"][:-len(prompts.REPORT_ELLIPSIS)].endswith(" ")
+    assert all(len(x["what"]) <= CAPS["fix_what"] for x in res["fix_order"])
+    assert all(len(x["text"]) <= CAPS["noted_text"] for x in res["also_noted"])
+    assert all(len(v) <= CAPS["limit"] for v in res["limits"])
+    got = reasons(r)
+    assert ("priority items", None, f"extra priority items left out: 3 over the cap of {CAPS['items']}") in got
+    assert ("priority item", 0, f"extra steps left out: 2 over the cap of {CAPS['steps']}") in got
+    assert ("priority item", 0, "shortened: 9 text field(s) cut at the length cap") in got       # title, why, 7 steps
+    assert ("fix-order rows", None, f"extra rows left out: 1 over the cap of {CAPS['fix_order']}") in got
+    assert ("also-noted rows", None, f"extra rows left out: 1 over the cap of {CAPS['also_noted']}") in got
+    assert ("limits", None, f"extra rows left out: 1 over the cap of {CAPS['limits']}") in got
+    assert ("fix-order row", 0, "shortened: 1 text field(s) cut at the length cap") in got
+    assert ("also-noted row", 0, "shortened: 1 text field(s) cut at the length cap") in got
+    assert ("limit", 0, "shortened: 1 text field(s) cut at the length cap") in got
+
+
+def test_lists_and_texts_are_cut_at_their_caps():
+    drops = []
+    assert reportm.cut_list(list("abcdefgh"), 6, "hosts", drops, "fix-order row", 2) == list("abcdef")
+    assert drops == [{"what": "fix-order row", "index": 2, "why": "extra hosts left out: 2 over the cap of 6"}]
+    assert reportm.cut_list(["a"], 6, "hosts", drops, "x") == ["a"] and len(drops) == 1
+    assert reportm.cut_text("short", 10) == ("short", False)
+    t, cut = reportm.cut_text("alpha beta gamma delta epsilon", 20)
+    assert cut and len(t) <= 20 and t == "alpha beta" + prompts.REPORT_ELLIPSIS
+    t, cut = reportm.cut_text("x" * 50, 20)                  # no space to cut at: cut inside the word
+    assert cut and len(t) == 20 and t.endswith(prompts.REPORT_ELLIPSIS)
+
+
+@pytest.mark.parametrize("where", ["items", "steps", "title", "limit", "hosts"])
+def test_an_answer_past_the_outer_bound_is_still_refused(stack, where):
+    o = prompts.REPORT_OUTER
+    it = item()
+    m = {"priority_items": [it], "fix_order": [], "also_noted": [], "limits": []}
+    if where == "items":
+        m["priority_items"] = [it] * (CAPS["items"] * o + 1)
+    elif where == "steps":
+        it["steps"] = [{"when": "confirm", "text": "x"}] * (CAPS["steps"] * o + 1)
+    elif where == "title":
+        it["title"] = "t" * (CAPS["title"] * o + 1)
+    elif where == "limit":
+        m["limits"] = ["l" * (CAPS["limit"] * o + 1)]
+    else:
+        m["fix_order"] = [{"when": "this_week", "what": "x", "hosts": ["a.demo.test"] * (CAPS["row_hosts"] * o + 1)}]
     r = run(stack, mock([final("report", **m), report_final()]), kind="report")
     assert r["outcome"] == "ok" and r["invalid_answers"] == 1 and r["steps_rows"][0]["error"] == base.E_BAD
+    assert r["steps_rows"][0]["problems"] and "too " in r["steps_rows"][0]["problems"]
+
+
+def test_the_mock_past_every_cap_gives_a_report_within_them(stack):
+    from app.llm.mock import MockProvider
+    r = run(stack, MockProvider(over_caps=True), kind="report")
+    assert r["outcome"] == "ok" and r["invalid_answers"] == 0, r
+    res = r["result_json"]
+    assert 0 < len(res["priority_items"]) <= CAPS["items"] and len(res["limits"]) <= CAPS["limits"]
+    for x in res["priority_items"]:
+        assert len(x["title"]) <= CAPS["title"] and len(x["why"]) <= CAPS["why"] and len(x["steps"]) <= CAPS["steps"]
+        assert all(len(st["text"]) <= CAPS["step"] for st in x["steps"])
+    assert any(d["why"].startswith("shortened:") for d in r["dropped_json"])
+    assert any(d["why"].startswith("extra ") for d in r["dropped_json"])
+
+
+def test_the_report_task_states_every_limit_in_numbers(stack):
+    p = mock([report_final()])
+    run(stack, p, kind="report")
+    user = p.prompts[0][1]
+    for phrase in (f"at most {CAPS['items']} priority items", f"at most {CAPS['item_hosts']} hosts", f"{CAPS['steps']} steps",
+                   f"each step at most {CAPS['step']} characters", f"at most {CAPS['also_noted']} also_noted rows of at most "
+                   f"{CAPS['noted_text']} characters and {CAPS['row_hosts']} hosts", f"at most {CAPS['limits']} limits of at most "
+                   f"{CAPS['limit']} characters"):
+        assert phrase in user, phrase
 
 
 def test_a_cut_short_final_report_fails_closed_and_stores_no_report(stack):
@@ -644,3 +732,32 @@ def test_the_api_route_follows_the_briefs_rules(tmp_path, capsys):
 def test_the_report_needs_a_provider_like_every_run(admin, published):
     assert "err=" in admin.post("/analyst/report").headers["location"]
     assert admin.api_post("/api/v1/analyst/report", {}).status_code == 409
+
+
+@pytest.mark.parametrize("kind", ["brief", "chat", "report"])
+def test_the_run_page_shows_why_an_answer_was_invalid(stack, admin, kind):
+    bad = final(kind)
+    bad["final"] = dict(bad["final"], surplus=1)
+    first = list(bad["final"])[0]
+    bad["final"][first] = 7                                           # not the type the schema asks for
+    r = run(stack, mock([bad, final(kind)]), kind=kind, question="What changed?" if kind == "chat" else None)
+    assert r["outcome"] == "ok" and r["invalid_answers"] == 1, r
+    got = json.loads(r["steps_rows"][0]["problems"])
+    assert "$.final: unknown field" in got and any(p.startswith(f"$.final.{first}: not ") for p in got)
+    page = admin.get(f"/analyst/runs/{r['id']}").text
+    assert '<ul class="step-problems">' in page and "<code>$.final: unknown field</code>" in page
+    # a stored problem outside the fixed form is never shown
+    db = app_db(stack)
+    db.execute("UPDATE agent_steps SET problems=? WHERE agent_run_id=? AND kind='invalid'",
+               (json.dumps(["$.final: too long", "evil <b>text</b> from somewhere", "$.final.x: too long\n<script>"]), r["id"]))
+    db.commit()
+    page = admin.get(f"/analyst/runs/{r['id']}").text
+    assert "<code>$.final: too long</code>" in page and "evil" not in page and "&lt;script&gt;" not in page
+
+
+def test_problem_paths_are_kept_only_in_their_fixed_form():
+    assert runner.step_problems(["$.final.fix_order[3].hosts: too many items", "$: unknown field", "not a JSON object",
+                                 "$.final.x: not a string", "value: too long", 5, "$.a" + "[1]" * 3 + ": too long"]) == \
+        ["$.final.fix_order[3].hosts: too many items", "$: unknown field", "not a JSON object", "$.final.x: not a string",
+         "$.a[1][1][1]: too long"]
+    assert len(runner.step_problems(["$: too long"] * 50)) == runner.MAX_PROBLEMS

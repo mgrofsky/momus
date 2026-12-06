@@ -115,8 +115,11 @@ def run_detail(c, run_id):
     if not r:
         return None
     d = with_report(c.db, run_row(r))
-    d["steps"] = [dict(x) for x in c.db.execute("SELECT step, kind, tool, arguments, result_bytes, tokens_in, tokens_out, error, created_at "
-                                                "FROM agent_steps WHERE agent_run_id=? ORDER BY id LIMIT 200", (run_id,))]
+    d["steps"] = [dict(x) for x in c.db.execute("SELECT step, kind, tool, arguments, result_bytes, tokens_in, tokens_out, error, problems, "
+                                                "created_at FROM agent_steps WHERE agent_run_id=? ORDER BY id LIMIT 200", (run_id,))]
+    from . import runner
+    for x in d["steps"]:
+        x["problems"] = runner.step_problems(_j(x.get("problems"), []) if isinstance(x.get("problems"), str) else [])
     d["proposals"] = [dict(x) for x in c.db.execute("SELECT id, kind, finding_key, status FROM proposals WHERE agent_run_id=? ORDER BY id",
                                                     (run_id,))]
     d["messages"] = [dict(x) for x in c.db.execute("SELECT seq, role, content FROM agent_messages WHERE agent_run_id=? ORDER BY id LIMIT 200",

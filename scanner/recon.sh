@@ -903,17 +903,22 @@ phase_manifest(){
   python3 -I -B - "$RUN_DIR" "$RUN_ID" "$rc" "$INVENTORY_ONLY" "${SCAN_NUCLEI_TEMPLATES:-$NUCLEI_TEMPLATES}" "$NUCLEI_PASSES" "$RECHECK_BASE" \
     "$CHECK_PROFILE" "$RATE_PROFILE" "$PROFILE_SOURCE" "$LAB" "${LAB_NET:-}" "$BASE" "$EVIDENCE_LEVEL" \
     "$([ -n "$CVE_JOB" ] && echo 1 || echo 0)" <<'PY'
-import sys,os,json,subprocess,glob,re
+import sys,os,json,subprocess,glob,re,shutil
 run,run_id,rc,inv,tdir,passes,recheck_base,check_p,rate_p,prof_src,lab,lab_net,root,evidence,cve=sys.argv[1:16]
 ANSI=re.compile(r"\x1b\[[0-9;]*[A-Za-z]"); VER=re.compile(r"\bv?\d+\.\d+(?:\.\d+)?\b")
+# the version probes run with a writable home of their own, as discovery does (subfinder creates its config folder
+# under $HOME even for -version, and the image's home is on the read-only root); removed once the probes are done
+VHOME=os.path.join(run,".version-home")
 def ver(cmd):
-    # the ProjectDiscovery tools print banners with colour codes on stderr and the version on a middle line
+    # the ProjectDiscovery tools print banners with colour codes on stderr and the version on a middle line; a probe
+    # that fails, or prints no version, records null: never its error text
     try:
-        p=subprocess.run(cmd,capture_output=True,text=True,timeout=60)
-        text=ANSI.sub("",(p.stdout or "")+"\n"+(p.stderr or ""))
-        m=VER.search(text)
-        return m.group(0) if m else (text.strip().splitlines() or ["unknown"])[0][:120]
-    except Exception: return "unknown"
+        os.makedirs(os.path.join(VHOME,".config"),exist_ok=True)
+        env=dict(os.environ,HOME=VHOME,XDG_CONFIG_HOME=os.path.join(VHOME,".config"))
+        p=subprocess.run(cmd,capture_output=True,text=True,timeout=60,env=env)
+        m=VER.search(ANSI.sub("",(p.stdout or "")+"\n"+(p.stderr or "")))
+        return m.group(0) if m and p.returncode==0 else None
+    except Exception: return None
 def cnt(f):
     p=os.path.join(run,f)
     return sum(1 for l in open(p,errors="ignore") if l.strip()) if os.path.exists(p) else 0
@@ -930,6 +935,7 @@ tools={
  "whatweb":ver(["whatweb","--version"]),
  "os":(open("/etc/os-release").read().split("\n")[0] if os.path.exists("/etc/os-release") else "unknown"),
 }
+shutil.rmtree(VHOME,ignore_errors=True)
 try: tcfg=json.load(open(os.path.join(os.path.expanduser("~"),".config","nuclei",".templates-config.json")))
 except Exception: tcfg={}
 tcount=len(glob.glob(os.path.join(tdir,"**","*.yaml"),recursive=True))

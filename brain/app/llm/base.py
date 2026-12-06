@@ -222,7 +222,7 @@ class Provider:
         problems = validate(data, schema) if data is not None else ["not a JSON object"]
         if problems:
             err = spent(BadResponse(), tin, tout)      # a bad answer still spent tokens; the loop counts them
-            err.problems = problems[:5]
+            err.problems = problems[:20]
             raise err
         return Result(text=text, data=data, tokens_in=tin, tokens_out=tout)
 

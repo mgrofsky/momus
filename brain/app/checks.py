@@ -59,12 +59,18 @@ SKIP_WORDS = {"excluded-tags": "every check carries an always-excluded tag", "ac
 E_NO_INDEX = "No template index is loaded yet; nothing was queued."
 E_NO_CANDIDATE = "That candidate is not in the current list; nothing was queued."
 E_NOT_IN_SNAPSHOT = "A host is not in the newest snapshot; nothing was queued."
+E_AFTER_FULL_RUN = ("A check reads the hosts and endpoints of the newest full run, and a host is not in one yet; nothing "
+                    "was queued. Check it after the next full run.")
 E_BAD = "Choose one to 20 CVE ids and one to 50 host names; nothing was queued."
 E_NO_APPROVED_HOST = ("None of these hosts is approved for templates; nothing was queued. Approve the hosts waiting on the "
                       "Scope page first.")
 E_HOST_NOT_APPROVED = ("A host is not approved for templates; nothing was queued. Approve the hosts waiting on the Scope "
                        "page first.")
 NO_APPROVED_HOST = "no approved host"     # the words in place of "Check this" when none of a row's hosts is authorized
+AFTER_FULL_RUN = "after the next full run"   # ... when some are, but none is in the newest full run (base_run) yet
+# scanner/pipeline/cve_check.py SNAPSHOT_KINDS: the kinds of run a cve-check job reads its hosts and URLs from
+# (test_check_base_run.py runs both rules over the same databases)
+SNAPSHOT_KINDS = ("full", "recheck", "cve-check")
 
 
 def no_check(cve):
@@ -269,31 +275,59 @@ def validate_options(opts):
     return {"cves": sorted(cves), "hosts": sorted(hosts)}
 
 
+def base_run(snap):
+    """The run a cve-check job reads its hosts and URLs from, by the scanner's own rule (cve_check.py newest_snapshot):
+    the newest run of a kind in SNAPSHOT_KINDS that still holds a complete snapshot (snapshot=1). An inventory run is
+    never one: it has no port scan, TLS scan or templates for the check's result to be carried with. None without
+    such a run, or when the snapshot cannot say (the scanner then refuses every host)."""
+    if snap is None:
+        return None
+    marks = ",".join("?" * len(SNAPSHOT_KINDS))
+    try:
+        row = snap.execute(f"SELECT run_id FROM runs WHERE kind IN ({marks}) AND snapshot=1 ORDER BY seq DESC LIMIT 1",  # nosec B608 -- marks is only "?" placeholders
+                           SNAPSHOT_KINDS).fetchone()
+    except Exception:
+        return None
+    return row[0] if row and isinstance(row[0], str) else None
+
+
 def snapshot_hosts(c, hosts):
-    """The hosts of the list that the newest snapshot's inventory holds."""
-    from . import queries
-    if c.snap is None:
-        return set()
-    run_id = queries.latest_asset_run(c.snap)
+    """The hosts of the list that the base run's inventory holds (base_run): the hosts the scanner's targeted check
+    finds in its newest snapshot."""
+    run_id = base_run(c.snap)
     if not run_id:
         return set()
     out = set()
     hosts = sorted(set(hosts))
-    for i in range(0, len(hosts), 500):
-        part = hosts[i:i + 500]
-        marks = ",".join("?" * len(part))
-        for r in c.snap.execute(f"SELECT hostname FROM asset_observations WHERE run_id=? AND hostname IN ({marks})",  # nosec B608 -- marks is only "?" placeholders
-                                [run_id, *part]):
-            out.add(r[0])
+    try:
+        for i in range(0, len(hosts), 500):
+            part = hosts[i:i + 500]
+            marks = ",".join("?" * len(part))
+            for r in c.snap.execute(f"SELECT hostname FROM asset_observations WHERE run_id=? AND hostname IN ({marks})",  # nosec B608 -- marks is only "?" placeholders
+                                    [run_id, *part]):
+                out.add(r[0])
+    except Exception:
+        return set()
     return out
+
+
+def checkable(c, hosts):
+    """(authorized, checkable): the hosts of the list a cve-check job may name by approval and class
+    (services.check_hosts), and of those the ones the base run holds (snapshot_hosts), each in the list's order.
+    "Check this" is offered, and POST /checks and the API accept a host, exactly when it is checkable."""
+    from . import services
+    ok = services.check_hosts(c, hosts)
+    there = snapshot_hosts(c, ok) if ok else set()
+    return ok, [h for h in ok if h in there]
 
 
 def prepare(c, cves, hosts):
     """The options of a cve-check job for these ids and hosts, or CheckError with a fixed sentence: the scanner's
-    rules, every host in the newest snapshot and one the scanner's targeted check accepts (services.check_hosts: a host
-    waiting for approval, or one it would class third_party, is refused, since the scanner refuses the whole job for
-    it), every id with a check in the loaded
-    index, and none that needs the active profile while the scope's profile is safe."""
+    rules, every host one the scanner's targeted check accepts (services.check_hosts: a host waiting for approval, or
+    one it would class third_party, is refused, since the scanner refuses the whole job for it) and in the base run
+    (snapshot_hosts; else E_AFTER_FULL_RUN, or E_NOT_IN_SNAPSHOT for a host the newest snapshot does not have at all),
+    every id with a check in the loaded index, and none that needs the active profile while the scope's profile is
+    safe."""
     from . import services
     try:
         opts = validate_options({"cves": cves, "hosts": hosts})
@@ -308,18 +342,22 @@ def prepare(c, cves, hosts):
             raise CheckError(no_check(cve))
         if have[cve][1] == "active" and profile != "active":
             raise CheckError(needs_active(cve))
-    if snapshot_hosts(c, opts["hosts"]) != set(opts["hosts"]):
+    if not set(opts["hosts"]) <= set(services.snapshot_names(c)):
         raise CheckError(E_NOT_IN_SNAPSHOT)
-    if len(services.check_hosts(c, opts["hosts"])) != len(opts["hosts"]):
+    ok, there = checkable(c, opts["hosts"])
+    if len(ok) != len(opts["hosts"]):
         raise CheckError(E_HOST_NOT_APPROVED)
+    if len(there) != len(opts["hosts"]):
+        raise CheckError(E_AFTER_FULL_RUN)
     return opts
 
 
 def candidate_hosts(c, cve, product, version, host=None):
-    """The hosts a check may name (services.check_hosts) of the computed candidate (cve, product, version), sorted (the
-    first MAX_CHECK_HOSTS of them), and how many it has. host: only that host, which must be one of them. CheckError
-    when there is no such candidate, or when none of its hosts (or the host given) is authorized."""
-    from . import candidates, services
+    """The hosts a check may name (checkable) of the computed candidate (cve, product, version), sorted (the first
+    MAX_CHECK_HOSTS of them), and how many it has. host: only that host, which must be one of them. CheckError when
+    there is no such candidate, when none of its hosts (or the host given) is authorized (E_NO_APPROVED_HOST), or when
+    none of the authorized ones is in the base run yet (E_AFTER_FULL_RUN)."""
+    from . import candidates
     got = candidates.current(c.settings, c.db)
     for r in got["rows"]:
         if r["id"] == cve and r["product"] == product and r["version"] == version:
@@ -328,9 +366,11 @@ def candidate_hosts(c, cve, product, version, host=None):
                 if host not in hosts:
                     break
                 hosts = [host]
-            hosts = services.check_hosts(c, hosts)
-            if not hosts:
+            ok, hosts = checkable(c, hosts)
+            if not ok:
                 raise CheckError(E_NO_APPROVED_HOST)
+            if not hosts:
+                raise CheckError(E_AFTER_FULL_RUN)
             return hosts[:MAX_CHECK_HOSTS], len(hosts)
     raise CheckError(E_NO_CANDIDATE)
 
@@ -425,13 +465,13 @@ def annotate(c, rows, host=None):
     checked: "confirmed" (a recorded check matched on the host and the open finding carrying the CVE was last observed
     by that check's run), else "open-finding" (an open finding carries the CVE, from any source), else the newest
     recorded check of the row's hosts: "not-observed" or "not-completed", with its date."""
-    from . import services
     have, loaded = entries(c.db, [r["id"] for r in rows])
     profile = scopem.profile(c.db)["check_profile"]
     def row_hosts(r):
         return [host] if host else list(r.get("all_hosts") or r.get("hosts") or [])
     every = {h for r in rows for h in row_hosts(r)} | {h for r in rows for v in r.get("versions") or [] for h in v.get("all_hosts") or []}
-    allowed = set(services.check_hosts(c, sorted(every)))      # the hosts POST /checks would accept
+    authorized, allowed = checkable(c, sorted(every))
+    authorized, allowed = set(authorized), set(allowed)       # allowed: the hosts POST /checks would accept
     for r in rows:
         hosts = row_hosts(r)
         entry = have.get(r["id"])
@@ -460,8 +500,8 @@ def annotate(c, rows, host=None):
         why = None
         if code in ("none", "unknown"):
             why = "no check"
-        elif hosts and not n:           # the server refuses it (E_NO_APPROVED_HOST): no live form, the way out instead
-            why = NO_APPROVED_HOST
+        elif hosts and not n:           # the server refuses it: no live form, the way out instead
+            why = AFTER_FULL_RUN if any(h in authorized for h in hosts) else NO_APPROVED_HOST
         elif code == "active" and profile != "active":
             why = "needs the active check profile"
         r["check_form"] = {"allowed": why is None and n > 0, "why": why, "hosts": n, "checked_hosts": min(n, MAX_CHECK_HOSTS)}
@@ -471,6 +511,8 @@ def annotate(c, rows, host=None):
             if "all_hosts" in v:
                 v["check_hosts"] = len([h for h in v["all_hosts"] if h in allowed])
                 v["check_allowed"] = v["check_hosts"] > 0
+                v["check_why"] = None if v["check_allowed"] else (
+                    AFTER_FULL_RUN if any(h in authorized for h in v["all_hosts"]) else NO_APPROVED_HOST)
     return rows
 
 

@@ -57,6 +57,7 @@ REPORT_TASK = """Write a vulnerability report for the latest scan snapshot (scan
 - fix_order: what to do when (this_week, 30_days, 90_days), naming hosts.
 - also_noted: smaller matters: expiring certificates and when to renew, mail and DNS settings (SPF, DMARC, CAA), outdated front-end libraries, other end-of-life software.
 - limits: anything you could not check that a reader should know (it is fine to have none).
+Limits (the application shortens anything longer and drops what is over a count): at most {items} priority items, each with at most {item_hosts} hosts, {findings} findings, {cves} CVE ids and {steps} steps, a title of at most {title} characters, why it matters in at most {why} characters, and each step at most {step} characters; at most {fix_order} fix_order rows of at most {fix_what} characters and {row_hosts} hosts; at most {also_noted} also_noted rows of at most {noted_text} characters and {row_hosts} hosts; at most {limits} limits of at most {limit} characters each.
 Useful tools: stack_summary and end_of_life for outdated software, software_hosts and software_cves for one product version, host_profiles for several hosts, search_findings for confirmed findings, expiring_certificates, domain_posture. Use the tools to read what you need, then give the final answer."""
 
 INVENTORY_SENTENCE = "This snapshot is from an inventory run: the port scan, TLS scan, and templates did not run in this run."
@@ -98,12 +99,16 @@ FINAL = {
         "proposals": PROPOSALS}),
     "chat": _obj({"answer": _str(4000), "references": _refs(30), "proposals": PROPOSALS}),
 }
-# The report's caps (validated here, checked again by analyst/report.py and on the page). A report at every cap is
-# measured by test_analyst_report.py: it must fit one answer (llm.schema.MAX_ANSWER_CHARS) and the report's output
-# tokens per call (MOMUS_ANALYST_REPORT_MAX_TOKENS_PER_CALL) with room to spare.
-REPORT_CAPS = {"items": 6, "item_hosts": 5, "findings": 5, "cves": 8, "title": 160, "why": 500, "steps": 5, "step": 250,
-               "fix_order": 6, "fix_what": 200, "row_hosts": 3, "also_noted": 4, "noted_text": 400, "limits": 4, "limit": 200,
+# The report's caps. analyst/report.py cuts an answer to them (a longer list keeps its first entries, a longer text is
+# cut at a word with REPORT_ELLIPSIS, each with a fixed drop reason), so an answer over a cap is never invalid. The
+# answer's schema bounds each list and text at REPORT_OUTER times its cap: past that an answer is refused as absurd. A
+# report at every cap is measured by test_analyst_report.py: it must fit one answer (llm.schema.MAX_ANSWER_CHARS) and
+# the report's output tokens per call (MOMUS_ANALYST_REPORT_MAX_TOKENS_PER_CALL) with room to spare.
+REPORT_CAPS = {"items": 6, "item_hosts": 5, "findings": 5, "cves": 8, "title": 160, "why": 500, "steps": 5, "step": 400,
+               "fix_order": 6, "fix_what": 300, "row_hosts": 6, "also_noted": 6, "noted_text": 500, "limits": 4, "limit": 300,
                "host": 253, "key": 64, "version": 32, "cve": 20}
+REPORT_OUTER = 4
+REPORT_ELLIPSIS = " [...]"
 EVIDENCE = ("confirmed_finding", "candidate_version")
 STEP_WHEN = ("this_week", "confirm", "lasting_fix")
 FIX_WHEN = ("this_week", "30_days", "90_days")
@@ -111,7 +116,7 @@ NOTED_TOPICS = ("certificate", "mail_dns", "end_of_life", "other")
 
 
 def _report_schema():
-    c = REPORT_CAPS
+    c = {k: v * REPORT_OUTER for k, v in REPORT_CAPS.items()}     # the outer bound; report.py cuts to REPORT_CAPS
 
     def strs(n, length):
         return {"type": "array", "items": _str(length), "maxItems": n}
@@ -186,7 +191,7 @@ def report_scope_sentence(domain):
 def task_text(kind, facts=None, question=None, domain=None):
     if kind == "report":
         b = (facts or {}).get("basis") or {}
-        text = REPORT_TASK.format(run_id=_run_id(b.get("run_id")), run_kind=b.get("run_kind") or "(unknown)")
+        text = REPORT_TASK.format(run_id=_run_id(b.get("run_id")), run_kind=b.get("run_kind") or "(unknown)", **REPORT_CAPS)
         if b.get("inventory"):
             text += "\n" + INVENTORY_SENTENCE
         return text if domain is None else text + "\n" + report_scope_sentence(domain)

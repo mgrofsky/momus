@@ -22,7 +22,7 @@
 <h2>Steps</h2>
 <div class="scroll"><table><thead><tr><th>Step</th><th>Kind</th><th>Tool</th><th>Arguments</th><th>Result size</th><th>Tokens in / out</th><th>Error</th></tr></thead><tbody>
 {% for s in r.steps %}<tr><td>{{ s.step }}</td><td>{{ s.kind }}</td><td>{{ s.tool or "-" }}</td><td>{% if s.arguments %}<span class="note">Arguments (the model's own text)</span> <code class="pre">{{ s.arguments }}</code>{% endif %}</td>
-<td>{{ s.result_bytes if s.result_bytes is not none else "" }}</td><td>{{ s.tokens_in }} / {{ s.tokens_out }}</td><td>{{ s.error or "" }}</td></tr>{% endfor %}
+<td>{{ s.result_bytes if s.result_bytes is not none else "" }}</td><td>{{ s.tokens_in }} / {{ s.tokens_out }}</td><td>{{ s.error or "" }}{% if s.problems %}<ul class="step-problems">{% for p in s.problems %}<li><code>{{ p }}</code></li>{% endfor %}</ul>{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>
 {% if r.dropped %}<h2>Dropped by the validator</h2><ul>{% for x in r.dropped %}<li>{{ x.what }}{% if x.index is not none %} {{ x.index }}{% endif %}: {{ x.why }}</li>{% endfor %}</ul>{% endif %}
 {% if r.proposals %}<h2>Proposals</h2><ul>{% for p in r.proposals %}<li><a href="/analyst/proposals/{{ p.id }}">{{ p.id }}</a> {{ p.kind|replace("_", " ") }}{% if p.finding_key is finding_key %} on <code>{{ p.finding_key }}</code>{% endif %}: {{ p.status }}</li>{% endfor %}</ul>{% endif %}

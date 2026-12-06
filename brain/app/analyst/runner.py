@@ -21,6 +21,7 @@ call: each step the model returns one tool call or its final answer, both checke
 import dataclasses
 import datetime as dt
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -57,6 +58,19 @@ _threads = []
 class RunRefused(Exception):
     """Why a run cannot start (a fixed sentence)."""
 
+
+
+# why an answer was invalid, as stored with its step and shown on the run page: llm.schema.validate's problems, each a
+# path of schema names and indexes and a rule name ("$.final.limits[2]: too long"), never a value; anything else is
+# left out. The corrective note sent back carries the first NOTE_PROBLEMS.
+PROBLEM_RE = re.compile(r"\$(?:\.[a-z_]{1,40}|\[[0-9]{1,4}\])*: [a-z ]{3,60}")
+MAX_PROBLEMS, NOTE_PROBLEMS = 20, 5
+NOT_JSON = "not a JSON object"            # llm.base: the answer held no JSON object
+
+
+def step_problems(problems):
+    """The problems that are in PROBLEM_RE's form, at most MAX_PROBLEMS, in order."""
+    return [p for p in (problems or []) if isinstance(p, str) and (p == NOT_JSON or PROBLEM_RE.fullmatch(p))][:MAX_PROBLEMS]
 
 def today_start(now=None):
     return dbm.iso(now or dbm.now()).split("T")[0] + "T00:00:00Z"
@@ -201,11 +215,12 @@ class _Run:
             except sqlite3.Error:
                 pass
 
-    def step_row(self, step, kind, tool=None, arguments=None, result_bytes=None, tin=0, tout=0, error=None):
+    def step_row(self, step, kind, tool=None, arguments=None, result_bytes=None, tin=0, tout=0, error=None, problems=None):
+        kept = step_problems(problems)
         self.db.execute("INSERT INTO agent_steps(agent_run_id, step, kind, tool, arguments, result_bytes, tokens_in, tokens_out, error, "
-                        "created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        "problems, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                         (self.id, step, kind, tool, None if arguments is None else json.dumps(arguments, ensure_ascii=False)[:2000],
-                         result_bytes, tin, tout, error, dbm.iso()))
+                         result_bytes, tin, tout, error, json.dumps(kept) if kept else None, dbm.iso()))
         self.db.execute("UPDATE agent_runs SET steps=?, tokens_in=?, tokens_out=?, tools_json=? WHERE id=?",
                         (step, self.tin, self.tout, json.dumps(self.tools_called), self.id))
 
@@ -281,10 +296,10 @@ class _Run:
                     return self.finish(why, facts=facts, invalid=invalid_total)
                 invalid_row += 1
                 invalid_total += 1
-                self.step_row(step, "invalid", tin=tin, tout=tout, error=str(e))
+                self.step_row(step, "invalid", tin=tin, tout=tout, error=str(e), problems=getattr(e, "problems", None))
                 if invalid_row > s.analyst_max_invalid:
                     return self.finish("invalid-answers", facts=facts, invalid=invalid_total)
-                why = "; ".join(getattr(e, "problems", []) or ["it was not one JSON object of the required form"])
+                why = "; ".join((getattr(e, "problems", []) or ["it was not one JSON object of the required form"])[:NOTE_PROBLEMS])
                 self.transcript.append({"type": "note", "step": step,
                                         "text": redaction.outgoing(f"Your previous answer was not valid ({why}). Answer again.")})
                 continue

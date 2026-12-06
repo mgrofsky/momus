@@ -217,6 +217,43 @@ def scanner(pub):
 
 
 # ---------------------------------------------------------------- job status
+# Why the scanner rejected a job: the status's "refusal" code (scanner/runner.py REFUSAL_CODES; test_scanner_contract
+# keeps the keys equal) and the sentence the brain shows for it. A rejected job shows only this sentence, never the
+# status file's own text; a missing or unknown code shows REFUSAL_UNKNOWN.
+REFUSAL_WORDS = {
+    "file": "The scanner could not read the job file as a regular file of the allowed size holding valid JSON; the job "
+            "was not run.",
+    "invalid": "The job file did not pass the scanner's checks; the job was not run. The scanner's log names the field.",
+    "too-old": "The job was older than the scanner's job age limit (SCAN_JOB_MAX_AGE_HOURS) when the scanner read it; "
+               "it was not run. Queue it again.",
+    "too-new": "The job was dated more than five minutes ahead of the scanner's clock; it was not run. Check the clocks "
+               "of the brain and scanner hosts.",
+    "dns-proof": "The domain of a host did not pass the DNS proof when the check ran; the check was refused whole and "
+                 "nothing was sent to any host. See the domain's TXT record on the Scope page.",
+    "host-scope": "A host is outside the scope (excluded, or under no verified domain); the check was refused whole and "
+                  "nothing was sent to any host.",
+    "host-gate": "A host did not resolve, or its CNAME chain or addresses failed the scope gates (an excluded name, or "
+                 "a private, reserved or excluded address); the check was refused whole and nothing was sent to any "
+                 "host.",
+    "host-class": "A host is not in the newest full run, or the scanner now classes it as third_party, internal or "
+                  "dead (only owned and cdn_fronted hosts get CVE templates); the check was refused whole and nothing "
+                  "was sent to any host. Check it after the next full run.",
+    "held-back": "A host is waiting for approval; the check was refused whole and nothing was sent to any host. Approve "
+                 "it on the Scope page.",
+    "cve-not-in-index": "A CVE id has no check in the scanner's current template set; the check was refused whole and "
+                        "nothing was sent to any host.",
+}
+REFUSAL_UNKNOWN = "The scanner rejected this job for a reason this brain does not know; the scanner's log has the details."
+
+
+def refusal(d, state):
+    """(code, sentence) of a rejected job's status, from the fixed table only; (None, None) for any other state."""
+    if state != "rejected":
+        return None, None
+    code = d.get("refusal") if isinstance(d.get("refusal"), str) and d.get("refusal") in REFUSAL_WORDS else "unknown"
+    return code, REFUSAL_WORDS.get(code, REFUSAL_UNKNOWN)
+
+
 def _status(d, key):
     if not isinstance(d, dict):
         return None
@@ -224,9 +261,13 @@ def _status(d, key):
     counts = d.get("counts") if isinstance(d.get("counts"), dict) else {}
     codes = d.get("exit_codes") if isinstance(d.get("exit_codes"), dict) else {}
     progress = clean_progress(d.get("progress"))
+    state = st if st in STATES else "unknown"
+    code, words = refusal(d, state)
     return {
-        "job_id": key, "state": st if st in STATES else "unknown", "type": s(d.get("type"), 30), "phase": s(d.get("phase"), 60),
-        "reason": s(d.get("reason"), 300), "queued_at": s(d.get("queued_at"), 40), "started_at": s(d.get("started_at"), 40),
+        "job_id": key, "state": state, "type": s(d.get("type"), 30), "phase": s(d.get("phase"), 60),
+        # a rejected job's reason is the brain's own sentence for its refusal code, never the status file's text
+        "reason": words if state == "rejected" else s(d.get("reason"), 300), "refusal": code,
+        "queued_at": s(d.get("queued_at"), 40), "started_at": s(d.get("started_at"), 40),
         "ended_at": s(d.get("ended_at"), 40), "updated_at": s(d.get("updated_at"), 40),
         "run_id": d.get("run_id") if is_id(d.get("run_id")) else None,
         "lab": d.get("lab") is True,

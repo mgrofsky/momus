@@ -62,20 +62,23 @@ def write(path, text):
 VERSIONS = {"subfinder": "[INF] Current Version: v2.17.0", "dnsx": "[INF] Current Version: 1.3.1",
             "httpx-toolkit": "[INF] Current Version: v1.9.0", "nuclei": "[INF] Nuclei Engine Version: v3.11.1",
             "nmap": "Nmap version 7.991", "sslscan": "2.1.5", "whatweb": "WhatWeb version 0.6.4"}
-if any(a in ("-version", "--version", "-V") for a in argv):
-    print(VERSIONS.get(tool, "0.0"))
-    sys.exit(0)
-
-enum, dns = canned.get("enum", []), canned.get("dns", {})
-
-# subfinder and dnsrecon create a config folder under $HOME when they start and exit 1 when they cannot,
-# as the real tools do on the scanner's read-only home
+# subfinder and dnsrecon create a config folder under $HOME when they start, even for -version, and exit 1 when they
+# cannot, as the real tools do on the scanner's read-only home
 if tool in ("subfinder", "dnsrecon"):
     try:
         os.makedirs(os.path.join(os.environ.get("HOME", "/nonexistent"), ".config", tool), exist_ok=True)
     except OSError as e:
         print(f"create config directory: {e}", file=sys.stderr)
         sys.exit(1)
+if any(a in ("-version", "--version", "-V") for a in argv):
+    if f"{tool}-version" in canned.get("fail", []):     # a version probe the scenario makes fail: error text, exit 1
+        print(f"{tool}: cannot start: mkdir /home/scanner/.config/{tool} 1.2.3: read-only file system", file=sys.stderr)
+        sys.exit(1)
+    print(VERSIONS.get(tool, "0.0"))
+    sys.exit(0)
+
+enum, dns = canned.get("enum", []), canned.get("dns", {})
+
 # a discovery source the scenario makes fail ("crtsh" is curl's crt.sh request)
 if tool in canned.get("fail", []) or (tool == "curl" and "crtsh" in canned.get("fail", []) and "crt.sh" in argv[-1]):
     sys.exit(1)
