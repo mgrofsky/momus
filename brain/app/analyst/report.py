@@ -15,6 +15,7 @@ recorded with a fixed reason, never the model's text. The report's schema has no
 those come from the brain's own records when the page is drawn (cve_facts)."""
 import json
 import re
+import unicodedata
 
 from .. import candidates as candidatesm, published, queries
 from ..nvd import products as productsm, store as nvdstore
@@ -41,6 +42,58 @@ TOPIC_WORDS = {"certificate": "Certificate", "mail_dns": "Mail and DNS", "end_of
 EVIDENCE_WORDS = {"confirmed_finding": "confirmed by findings in the scan",
                   "candidate_version": "software version the scan detected, with candidate CVEs (possible, not confirmed)"}
 MAX_ROWS = 200000
+# Shown above every priority item's steps, and when the run read text that reads like instructions to an AI system.
+STEP_WARNING = ("These steps were written by the model. Check each one before you run it, and never paste a command that "
+                "downloads and runs code from the internet.")
+INSTRUCTION_WARNING = ("During this run, text a tool returned from scan data contained wording that reads like instructions "
+                       "to an AI system (a page title, a server banner, a DNS record, a finding). Someone who controls a scanned "
+                       "site may have written it to steer this report: read its steps with extra care. (A hint from a word "
+                       "list, not a control: its absence proves nothing.)")
+
+# A step is removed when it names a URL (a scheme followed by "://", or "www.") or a host name other than the item's own
+# hosts and the run's scope domains. A host name here is a run of dot-separated labels in the step, case folded, whose
+# last label is two or more letters, outside a path (not right after one "/"), and whose last label is not one of the
+# file name endings below (so "php.ini", "nginx.service" and "/etc/php/8.3/fpm/php.ini" stay).
+URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://|www\.")
+STEP_NAME_RE = re.compile(r"(?<![a-z0-9_.-])((?:[a-z0-9_-]+\.)+[a-z][a-z0-9-]*[a-z0-9])(?![a-z0-9_-]|\.[a-z0-9_-])")
+FILE_ENDINGS = frozenset((
+    "conf cnf cfg ini service socket timer mount php phtml html htm js mjs cjs ts json xml yml yaml toml txt log sh bash zsh py "
+    "rb pl pm lua go java jar war ear jsp asp aspx cgi css map svg png jpg jpeg gif ico pem crt cer key csr der pfx so gz tgz "
+    "tar zip xz bz rpm deb apk lock pid sock bak old orig dist sample local list rules env htaccess htpasswd sql db sqlite md "
+    "rst csv tpl twig inc vcl repo plist policy properties jks keystore crl").split())
+STEP_NAMES_ALLOWED = frozenset(("asp.net",))
+
+
+def clean_text(v):
+    """A report text field as stored: line breaks, tabs and other control characters (Cc), and line and paragraph
+    separators become a space; format characters (Cf: the bidirectional controls U+202A-U+202E, U+2066-U+2069, U+200E,
+    U+200F, zero-width characters, the soft hyphen) are removed, so none can hide or reorder what a reader sees."""
+    if not isinstance(v, str):
+        return ""
+    out = []
+    for ch in v:
+        cat = unicodedata.category(ch)
+        if cat in ("Cc", "Zl", "Zp"):
+            out.append(" ")
+        elif cat != "Cf":
+            out.append(ch)
+    return "".join(out)
+
+
+def step_names_other(text, hosts, domains):
+    """Whether a step names a URL, or a host name that is neither one of `hosts` nor one of the scope `domains`."""
+    t = text.casefold()
+    if URL_RE.search(t):
+        return True
+    ok = {h.casefold() for h in hosts} | {d.casefold() for d in domains} | STEP_NAMES_ALLOWED
+    for m in STEP_NAME_RE.finditer(t):
+        name, at = m.group(1), m.start(1)
+        if name in ok or name.rsplit(".", 1)[-1] in FILE_ENDINGS:
+            continue
+        if at >= 1 and t[at - 1] == "/" and not (at >= 2 and t[at - 2] == "/"):
+            continue                        # a component of a path, not a host
+        return True
+    return False
 
 
 def _int(v):
@@ -129,23 +182,26 @@ def _uniq(xs):
 
 
 class _Text:
-    """The prose checks every text field gets: whitespace-only is empty, and in a run limited to one domain a text that
-    names another of the scope's domains is replaced by scoping.TEXT_LEFT_OUT."""
+    """The prose checks every text field gets: control and format characters are filtered (clean_text), whitespace-only
+    is empty, and in a run limited to one domain a text that names another of the scope's domains is replaced by
+    scoping.TEXT_LEFT_OUT."""
 
     def __init__(self, scope):
         self.scope, self.left_out = scope, False
 
     def __call__(self, v, cap):
-        v = v[:cap] if isinstance(v, str) else ""
+        v = clean_text(v)[:cap]
         if self.scope.names_other(v):
             self.left_out = True
             return scoping.TEXT_LEFT_OUT
         return v
 
 
-def validate(final, known, c, scope, got):
+def validate(final, known, c, scope, got, domains=()):
     """(the cleaned report, drops). final: the model's report (schema-valid); known: proposals.Known for the run; c: the
-    pinned snapshot; scope: the run's scoping.Scope; got: the run's candidates (candidates.pinned)."""
+    pinned snapshot; scope: the run's scoping.Scope; got: the run's candidates (candidates.pinned); domains: the names of
+    the scope table's domains."""
+    domains = tuple(d for d in domains if isinstance(d, str))
     caps = prompts.REPORT_CAPS
     out = json.loads(json.dumps(final))           # a copy
     drops = []
@@ -215,6 +271,13 @@ def validate(final, known, c, scope, got):
         kept = [x for x in cves if x in allowed and CVE_RE.fullmatch(x)]
         if len(kept) < len(cves):
             drops.append({"what": what, "index": i, "why": f"{len(cves) - len(kept)} CVE id(s) not known for this item removed"})
+        steps = [st for st in it["steps"] if not step_names_other(st["text"], hosts, domains)]
+        if not steps:
+            drops.append({"what": what, "index": i, "why": "no step left after removing steps that name a URL or a host the item does not name"})
+            continue
+        if len(steps) < len(it["steps"]):
+            drops.append({"what": what, "index": i, "why": f"{len(it['steps']) - len(steps)} step(s) naming a URL or a host the item does not name removed"})
+        it["steps"] = steps
         if txt.left_out:
             drops.append({"what": what, "index": i, "why": "text naming another of your domains left out"})
         keep.append({"title": it["title"], "hosts": hosts[:caps["item_hosts"]], "evidence": it["evidence"], "findings": keys[:caps["findings"]],

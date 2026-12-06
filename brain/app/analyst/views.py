@@ -73,7 +73,10 @@ def latest_brief(db):
 
 def with_report(db, d):
     """A report run's row with what the page adds from the brain's own records: KEV, EPSS, CVSS, severity and published
-    date per CVE id the report names (report.cve_facts), and the product map's display names."""
+    date per CVE id the report names (report.cve_facts), the product map's display names, and the fixed warnings (above
+    each item's steps, and when the run read text that reads like instructions)."""
+    if d and d.get("kind") == "report":
+        d["step_warning"], d["instruction_warning"] = reportm.STEP_WARNING, reportm.INSTRUCTION_WARNING
     if d and d.get("kind") == "report" and d.get("result"):
         d["cve_facts"] = reportm.cve_facts(db, d["result"])
         d["report_limits"] = list(reportm.LIMIT_SENTENCES)

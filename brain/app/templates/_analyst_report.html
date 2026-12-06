@@ -5,6 +5,7 @@
 {% macro report(r) %}
 {% set b = (r.facts or {}).get("basis") or {} %}
 {% set cf = r.cve_facts or {} %}
+{% if r.instruction_seen %}<p class="rule" role="alert">{{ r.instruction_warning }}</p>{% endif %}
 <h3>Basis (computed by the application from the run's snapshot)</h3>
 <div class="scroll"><table><tbody>
 <tr><th>Scan run</th><td><code>{{ b.run_id or "-" }}</code>{% if b.run_kind %} ({{ b.run_kind }}){% endif %}{% if b.finished %}, finished <span class="nowrap">{{ b.finished|t }}</span>{% endif %}</td></tr>
@@ -28,6 +29,7 @@ Evidence: {{ {"confirmed_finding": "confirmed by findings in the scan", "candida
 <td class="num">{{ "%.3f"|format(f.epss) if f.epss is number else "-" }}</td><td>{{ f.severity or "-" }}{% if f.cvss is number %} ({{ f.cvss }}){% endif %}</td><td>{{ f.published or "-" }}</td></tr>{% endfor %}
 </tbody></table></div>{% endif %}
 <div class="pre">{{ it.why[:600] }}</div>
+<p class="note">{{ r.step_warning }}</p>
 <ol>{% for st in it.steps[:6] %}<li><span class="note">{{ {"this_week": "This week", "confirm": "Confirm on the host", "lasting_fix": "Lasting fix"}.get(st.when, "") }}:</span> <code class="pre">{{ st.text[:300] }}</code></li>{% endfor %}</ol>
 </li>{% endfor %}</ol>{% else %}<p class="note">None.</p>{% endif %}
 <h3>Fix order (written by the model)</h3>

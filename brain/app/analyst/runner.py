@@ -333,7 +333,8 @@ class _Run:
                 known = proposals.Known(queries.known_ids(c))
             if self.kind == "report":           # a report stores no proposal: its schema has none
                 got = candidatesm.pinned(self.s, self.ro, self.state, c)
-                cleaned, drops = reportm.validate(final, known, c, self.scope, got)
+                domains = [r[0] for r in self.ro.execute("SELECT name FROM domains LIMIT 10000")]
+                cleaned, drops = reportm.validate(final, known, c, self.scope, got, domains)
                 self.step_row(step, "final", tin=res.tokens_in, tout=res.tokens_out)
                 return self.finish("ok", result=cleaned, facts=facts, drops=drops, invalid=invalid_total)
             cleaned, props, drops = proposals.validate_final(self.kind, final, known, self.s.analyst_max_proposals)
