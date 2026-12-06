@@ -177,8 +177,16 @@ def test_cut_off_answers():
     for kind, ans in (("anthropic", a_msg(stop="max_tokens")), ("openai", o_resp(status="incomplete", reason="max_output_tokens")),
                       ("gemini", g_resp(finish="MAX_TOKENS")), ("bedrock", b_resp(stop="max_tokens"))):
         p, _ = make(kind, ans)
-        with pytest.raises(base.BadResponse):
+        with pytest.raises(base.OutputLimit) as e:          # a BadResponse, which a report's loop ends the run on
             p.chat_json("S", "U", SCHEMA, 100)
+        assert isinstance(e.value, base.BadResponse) and str(e.value) == base.E_BAD and e.value.tokens[0] == 11
+    # cut short for another reason: a bad response, not the output limit
+    for kind, ans in (("anthropic", a_msg(stop="model_context_window_exceeded")), ("openai", o_resp(status="incomplete", reason="other")),
+                      ("gemini", g_resp(finish="OTHER")), ("bedrock", b_resp(stop="model_context_window_exceeded"))):
+        p, _ = make(kind, ans)
+        with pytest.raises(base.BadResponse) as e:
+            p.chat_json("S", "U", SCHEMA, 100)
+        assert not isinstance(e.value, base.OutputLimit)
 
 
 def test_refusals():

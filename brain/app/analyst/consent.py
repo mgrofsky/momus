@@ -29,16 +29,19 @@ STACK_PART = (", candidate CVE ids per host (with likelihood, impact and their r
               "of targeted checks, whether the person who started the run has seen each candidate, and dates: published, "
               "added to the known exploited list, the EPSS score date, the targeted check, end of life), a summary of the "
               "detected stack (product names and versions, component categories, host counts, lookup states, candidate CVE "
-              "counts, and end-of-life flags; no text from NVD)")
+              "counts, and end-of-life flags; no text from NVD), and for a vulnerability report also the hosts that run a "
+              "product version (with their classes, HTTP status codes and page titles, and whether each waits for approval), "
+              "the candidate CVEs of a product version, profiles of up to four hosts at a time, and the components past end of "
+              "life with their hosts")
 
 
-# What a brief limited to one domain sends, in every statement.
-SCOPE_PART = ("A brief for one verified domain sends only that domain's hosts (with their addresses, ports and DNS records), its "
+# What a brief or a report limited to one domain sends, in every statement.
+SCOPE_PART = ("A brief or a report for one verified domain sends only that domain's hosts (with their addresses, ports and DNS records), its "
               "mail and DNS settings, its findings, components, certificates, candidate CVEs, held-back hosts and version-watch "
               "results, the counts computed over them, and the notes and marks attached to them, leaving out the text of any note "
               "or mark that names another of your domains; it still sends what is not tied to a host: scan run ids, kinds and "
               "dates, version-watch ids, products, CVE ids and version floors, and lookup states and capped flags that depend on "
-              "the whole estate. A brief for all domains and every chat question read all domains.")
+              "the whole estate. A brief for all domains, a report for all domains, and every chat question read all domains.")
 
 
 def statement(settings):
@@ -56,13 +59,13 @@ def statement(settings):
                      "Redaction will miss some secrets; turn on metadata-only mode (MOMUS_ANALYST_METADATA_ONLY=1) to keep all of that "
                      "text out.")
     if not s.analyst_auto_brief:
-        when = "only when a person asks for a brief or a chat answer (the automatic brief is off)"
+        when = "only when a person asks for a brief, a report or a chat answer (the automatic brief is off)"
     elif s.analyst_auto_brief_per_domain:
-        when = ("when a person asks for a brief or a chat answer, and automatically for each new scan snapshot "
+        when = ("when a person asks for a brief, a report or a chat answer, and automatically for each new scan snapshot "
                 "(MOMUS_ANALYST_AUTO_BRIEF=1) as one brief per verified domain (MOMUS_ANALYST_AUTO_BRIEF_PER_DOMAIN=1, at most "
                 f"{AUTO_BRIEF_MAX_DOMAINS} domains per snapshot)")
     else:
-        when = ("when a person asks for a brief or a chat answer, and automatically for each new scan snapshot "
+        when = ("when a person asks for a brief, a report or a chat answer, and automatically for each new scan snapshot "
                 "(MOMUS_ANALYST_AUTO_BRIEF=1) as one brief for all domains (MOMUS_ANALYST_AUTO_BRIEF_PER_DOMAIN=0)")
     via = (f", through the proxy {s.analyst_proxy} (MOMUS_ANALYST_PROXY; it sees which provider is contacted and how much is "
            "sent, not the content: TLS inspection by the proxy is not supported)" if getattr(s, "analyst_proxy", "") else "")

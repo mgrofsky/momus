@@ -1,0 +1,48 @@
+{# A vulnerability report (analyst run kind "report"). The basis, the evidence words, the CVE numbers and the fixed
+   limits are the application's; every other text is the model's, shown escaped as plain text and capped again here.
+   Host names and finding keys were checked by the validator against the run's snapshot; like every reference the
+   model chose, they are shown as plain text, never as links. #}
+{% macro report(r) %}
+{% set b = (r.facts or {}).get("basis") or {} %}
+{% set cf = r.cve_facts or {} %}
+{% if r.instruction_seen %}<p class="rule" role="alert">{{ r.instruction_warning }}</p>{% endif %}
+<h3>Basis (computed by the application from the run's snapshot)</h3>
+<div class="scroll"><table><tbody>
+<tr><th>Scan run</th><td><code>{{ b.run_id or "-" }}</code>{% if b.run_kind %} ({{ b.run_kind }}){% endif %}{% if b.finished %}, finished <span class="nowrap">{{ b.finished|t }}</span>{% endif %}</td></tr>
+<tr><th>Snapshot</th><td>SHA-256 <code>{{ (b.snapshot_sha256 or "-")[:16] }}</code></td></tr>
+<tr><th>Scope</th><td>{{ b.scope or r.scope }}</td></tr>
+<tr><th>Hosts</th><td>{{ b.assets or 0 }} in the snapshot; {{ b.hosts_scanned or 0 }} scanned; {{ b.hosts_waiting or 0 }} waiting for approval</td></tr>
+<tr><th>Open findings</th><td>{% for band, n in (b.open_by_band or {}).items() %}{{ band }} {{ n }}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
+<tr><th>Candidate CVEs</th><td>{{ b.candidate_cves or 0 }}, of which {{ b.known_exploited or 0 }} known exploited; {{ b.hosts_with_stack or 0 }} host(s) with detected software</td></tr>
+</tbody></table></div>
+{% if b.inventory_sentence %}<p class="note">{{ b.inventory_sentence }}</p>{% endif %}
+{% if r.result %}
+<h3>Priority items (written by the model)</h3>
+{% if r.result.priority_items %}<ol>{% for it in r.result.priority_items %}
+<li><strong class="pre">{{ it.title[:160] }}</strong>
+<div class="note">Hosts: {% for h in it.hosts[:5] %}<code>{{ h }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.
+Evidence: {{ {"confirmed_finding": "confirmed by findings in the scan", "candidate_version": "software version the scan detected, with candidate CVEs (possible, not confirmed)"}.get(it.evidence, "-") }}.
+{% if it.product %}Software: {{ (r.product_names or {}).get(it.product, it.product) }} {{ it.version }}.{% endif %}
+{% if it.findings %}Findings: {% for k in it.findings[:5] %}<code>{{ k }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.{% endif %}</div>
+{% if it.cves %}<div class="scroll"><table><thead><tr><th>CVE</th><th>Known exploited</th><th class="num">EPSS</th><th>Severity (CVSS)</th><th>Published</th></tr></thead><tbody>
+{% for x in it.cves[:8] %}{% set f = cf.get(x) or {} %}<tr><td><code>{{ x }}</code></td><td>{% if f.known_exploited %}yes{% if f.kev_added %}, added {{ f.kev_added }}{% endif %}{% else %}no{% endif %}</td>
+<td class="num">{{ "%.3f"|format(f.epss) if f.epss is number else "-" }}</td><td>{{ f.severity or "-" }}{% if f.cvss is number %} ({{ f.cvss }}){% endif %}</td><td>{{ f.published or "-" }}</td></tr>{% endfor %}
+</tbody></table></div>{% endif %}
+<div class="pre">{{ it.why[:500] }}</div>
+<p class="note">{{ r.step_warning }}</p>
+<ol>{% for st in it.steps[:5] %}<li><span class="note">{{ {"this_week": "This week", "confirm": "Confirm on the host", "lasting_fix": "Lasting fix"}.get(st.when, "") }}:</span> <code class="pre">{{ st.text[:250] }}</code></li>{% endfor %}</ol>
+</li>{% endfor %}</ol>{% else %}<p class="note">None.</p>{% endif %}
+<h3>Fix order (written by the model)</h3>
+{% if r.result.fix_order %}<div class="scroll"><table><thead><tr><th>When</th><th>What</th><th>Hosts</th></tr></thead><tbody>
+{% for x in r.result.fix_order[:6] %}<tr><td class="nowrap">{{ {"this_week": "This week", "30_days": "Within 30 days", "90_days": "Within 90 days"}.get(x.when, "") }}</td><td class="pre">{{ x.what[:200] }}</td>
+<td>{% for h in x.hosts[:3] %}<code>{{ h }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>{% endfor %}
+</tbody></table></div>{% else %}<p class="note">None.</p>{% endif %}
+<h3>Also noted (written by the model)</h3>
+{% if r.result.also_noted %}<ul>{% for x in r.result.also_noted[:4] %}<li><span class="note">{{ {"certificate": "Certificate", "mail_dns": "Mail and DNS", "end_of_life": "End of life", "other": "Other"}.get(x.topic, "") }}{% if x.hosts %} ({% for h in x.hosts[:3] %}<code>{{ h }}</code>{% if not loop.last %}, {% endif %}{% endfor %}){% endif %}:</span>
+<span class="pre">{{ x.text[:400] }}</span></li>{% endfor %}</ul>{% else %}<p class="note">None.</p>{% endif %}
+{% endif %}
+<h3>Limits</h3>
+<ul>{% for x in b.not_tested or [] %}<li>{{ x }}</li>{% endfor %}{% for x in r.report_limits or [] %}<li>{{ x }}</li>{% endfor %}
+{% if r.result %}{% for x in r.result.limits[:4] %}<li><span class="note">Written by the model:</span> <span class="pre">{{ x[:200] }}</span></li>{% endfor %}{% endif %}</ul>
+{% if r.dropped %}<p class="note">The validator dropped or changed {{ r.dropped|length }} part(s) of the model's report; see the run.</p>{% endif %}
+{% endmacro %}

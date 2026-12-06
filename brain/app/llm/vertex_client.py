@@ -25,7 +25,7 @@ import re
 import threading
 import time
 
-from .base import (AuthError, BadResponse, NoAccess, NotConfigured, Provider, RateLimited, Refused, Timeout, Unavailable,
+from .base import (AuthError, BadResponse, NoAccess, NotConfigured, OutputLimit, Provider, RateLimited, Refused, Timeout, Unavailable,
                    by_status, clamp_tokens, spent)
 from .schema import wire
 
@@ -64,6 +64,7 @@ E_NO_CRYPTO = ("The Vertex AI adapter cannot load the cryptography library it si
 E_KEY_DEST = ("The file named by MOMUS_ANALYST_CREDENTIALS_FILE names a token_uri other than https://oauth2.googleapis.com/token "
               "or a universe_domain other than googleapis.com, so it is refused.")
 _COMPLETE = ("STOP",)
+_OUTPUT_LIMIT = ("MAX_TOKENS",)
 _DECLINED = ("SAFETY", "RECITATION", "LANGUAGE", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY",
              "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION", "MODEL_ARMOR")
 
@@ -341,6 +342,8 @@ class VertexProvider(Provider):
         finish = c.get("finishReason")
         if finish in _DECLINED:
             raise spent(Refused(), tin, tout)
+        if finish in _OUTPUT_LIMIT:
+            raise spent(OutputLimit(), tin, tout)
         if finish not in _COMPLETE:
             raise spent(BadResponse(), tin, tout)
         content = c.get("content") if isinstance(c.get("content"), dict) else {}

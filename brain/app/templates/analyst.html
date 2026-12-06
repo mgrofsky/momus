@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_pager.html" import pager %}
 {% from "_analyst_refs.html" import refs %}
+{% from "_analyst_report.html" import report %}
 {% block title %}Analyst{% endblock %}
 {% block body %}
 <h1>Analyst</h1>
@@ -13,7 +14,7 @@
 <h3>What it does</h3>
 <ul>
 <li>It reads the scan results of the latest verified snapshot, and the candidate CVEs from vulnerability lookups' stored answers, through a fixed set of read-only tools.</li>
-<li>It writes a brief (the top three items, commentary on what changed, remediation grouped by cause) and answers questions typed here.</li>
+<li>It writes a brief (the top three items, commentary on what changed, remediation grouped by cause), a vulnerability report (issues grouped by root cause with steps, a fix order, and smaller matters), and answers questions typed here.</li>
 <li>It may propose marks and notes. A person accepts or rejects each one on its own page; until then nothing changes.</li>
 <li>It never queues a scan and never changes the scope, a score, a verdict or a status.</li>
 </ul>
@@ -71,6 +72,23 @@ Open now: {% for band, n in b.facts.bands.items() %}{{ band }} {{ n }}{% if not 
 {% endif %}
 {% if b.dropped %}<p class="note">The validator dropped {{ b.dropped|length }} item(s) that cited something not in the snapshot; see the run.</p>{% endif %}
 {% else %}<p class="note">No brief yet.</p>{% endif %}
+</section>
+
+<section class="analyst-section" id="analyst-report">
+<h2>Vulnerability report</h2>
+{% if not d.state.problem %}
+<form method="post" action="/analyst/report" class="row">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Domains <select name="domain"><option value="">All domains</option>{% for x in d.brief_domains %}<option value="{{ x }}">{{ x }}</option>{% endfor %}</select></label>
+  <button>Write a report now</button>
+</form>
+<p class="note">A report groups the issues that most need action by root cause, with steps to cut exposure, confirm on the host, and fix for good. It writes no proposals. <a href="/docs/analyst#the-vulnerability-report">How the report works</a>.</p>
+{% endif %}
+{% set rp = d.report %}
+{% if rp %}
+<p class="note">From analyst run <a href="/analyst/runs/{{ rp.id }}">{{ rp.id }}</a>, <span class="nowrap">{{ rp.finished_at|t }}</span>, snapshot of scan run <code>{{ rp.scan_run_id or "-" }}</code>, scope: {{ rp.scope }}.</p>
+{{ report(rp) }}
+{% else %}<p class="note">No report yet.</p>{% endif %}
 </section>
 
 <section class="analyst-section">

@@ -14,14 +14,15 @@ HTTP: the SDK gets an HTTP client built here: trust_env=False, so no proxy, CA b
 netrc variable has any effect; follow_redirects=False, so a redirect answer is an error, never followed with the key;
 the proxy is MOMUS_ANALYST_PROXY when set (passed explicitly), else none. Variables the SDK reads at import or that no
 constructor argument overrides (its log level, extra headers) are removed at start-up (envguard.py)."""
-from .base import (check_failed, AuthError, BadModel, BadResponse, NotConfigured, Provider, RateLimited, Refused, Timeout,
-                   Unavailable, by_status, log_failure, spent, status_of)
+from .base import (check_failed, AuthError, BadModel, BadResponse, NotConfigured, OutputLimit, Provider, RateLimited, Refused,
+                   Timeout, Unavailable, by_status, log_failure, spent, status_of)
 from .schema import wire
 
 NAME = "openai"
 BASE_URL = "https://api.openai.com/v1"
 NO_KEY = "The OpenAI adapter needs MOMUS_ANALYST_API_KEY or MOMUS_ANALYST_API_KEY_FILE. It never uses OPENAI_API_KEY."
 SCHEMA_NAME = "momus_answer"
+_OUTPUT_LIMIT = ("max_output_tokens",)       # incomplete_details.reason of an answer cut at max_output_tokens
 
 
 def _sdk():
@@ -99,6 +100,8 @@ class OpenAIProvider(Provider):
             reason = getattr(getattr(r, "incomplete_details", None), "reason", None)
             if reason == "content_filter":
                 raise spent(Refused(), tin, tout)
+            if reason in _OUTPUT_LIMIT:
+                raise spent(OutputLimit(), tin, tout)
             raise spent(BadResponse(), tin, tout)
         text = "".join(texts)
         if not text.strip():

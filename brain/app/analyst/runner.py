@@ -12,19 +12,22 @@ call: each step the model returns one tool call or its final answer, both checke
     the pages poll a fixed path for status.
   - The snapshot is pinned when the run starts (its verified local copy); every tool call opens it again with its own
     query deadline. If that copy is gone or a query runs past its deadline, the run fails cleanly.
-  - A brief can be limited to one verified domain (scoping.py): the domain is checked against the scope table when
-    the run starts and stored with the run, and every tool, the counted facts, the accepted notes and the validator
-    read only that domain. A chat question reads all domains.
+  - A brief or a report can be limited to one verified domain (scoping.py): the domain is checked against the scope
+    table when the run starts and stored with the run, and every tool, the counted facts, the accepted notes and the
+    validator read only that domain. A chat question reads all domains.
+  - A report (kind "report", analyst/report.py) has its own limits (steps, output tokens per call, tokens per run, wall
+    clock), its own system text and four more tools, writes no proposals, and is never started by the scheduler.
 """
+import dataclasses
 import datetime as dt
 import json
 import sqlite3
 import threading
 import time
 
-from .. import db as dbm, queries, snapshot
+from .. import candidates as candidatesm, db as dbm, queries, snapshot
 from ..llm import base as llm, factory, redaction
-from . import consent, prompts, proposals, scoping, tools as toolsm
+from . import consent, prompts, proposals, report as reportm, scoping, tools as toolsm
 
 RUNNING = ("running",)
 OUTCOMES = {
@@ -36,12 +39,18 @@ OUTCOMES = {
     "invalid-answers": "Stopped: the model gave too many invalid answers in a row.",
     "refused": "Stopped: the model declined to answer.",
     "provider-error": "Stopped: the model provider failed (see the step).",
+    "output-limit": ("Stopped: the model's answer reached the output token limit of one call "
+                     "(MOMUS_ANALYST_REPORT_MAX_TOKENS_PER_CALL) before it was complete."),
     "snapshot-changed": "Stopped: the snapshot this run started with can no longer be read.",
     "interrupted": "Stopped: the brain was restarted during the run.",
     "abandoned": ("Stopped: the run was still marked running after its time limit plus one request timeout, so it was "
                   "treated as abandoned and the slot was freed."),
     "error": "Stopped: an unexpected error in the brain (logged by type only).",
 }
+# added to the provider's fixed sentence when it rejects a report's request: a model that accepts fewer output tokens per
+# call than the report asks for rejects the request
+REPORT_REJECTED = (" If the model accepts fewer output tokens per call than MOMUS_ANALYST_REPORT_MAX_TOKENS_PER_CALL, "
+                   "lower that setting.")
 _threads = []
 
 
@@ -58,12 +67,20 @@ def tokens_today(db):
     return r["n"]
 
 
-def limits(settings):
+def limits(settings, kind="brief"):
+    """The limits a run of this kind keeps (stored with the run, and the values its loop enforces). A report has its own
+    steps, output tokens per call, tokens per run, wall clock and request timeout (never above its wall clock), and
+    keeps no proposals."""
     s = settings
-    return {"max_steps": s.analyst_max_steps, "max_tokens_per_call": s.analyst_max_tokens_per_call,
-            "run_token_budget": s.analyst_run_token_budget, "daily_token_budget": s.analyst_daily_token_budget,
-            "run_seconds": s.analyst_run_seconds, "max_proposals": s.analyst_max_proposals, "max_invalid": s.analyst_max_invalid,
-            "timeout_seconds": s.analyst_timeout_seconds, "metadata_only": s.analyst_metadata_only}
+    out = {"max_steps": s.analyst_max_steps, "max_tokens_per_call": s.analyst_max_tokens_per_call,
+           "run_token_budget": s.analyst_run_token_budget, "daily_token_budget": s.analyst_daily_token_budget,
+           "run_seconds": s.analyst_run_seconds, "max_proposals": s.analyst_max_proposals, "max_invalid": s.analyst_max_invalid,
+           "timeout_seconds": s.analyst_timeout_seconds, "metadata_only": s.analyst_metadata_only}
+    if kind == "report":
+        out.update(max_steps=s.analyst_report_max_steps, max_tokens_per_call=s.analyst_report_max_tokens_per_call,
+                   run_token_budget=s.analyst_report_run_token_budget, run_seconds=s.analyst_report_run_seconds, max_proposals=0,
+                   timeout_seconds=min(s.analyst_report_timeout_seconds, s.analyst_report_run_seconds))
+    return out
 
 
 def interrupt_stale(db):
@@ -90,8 +107,9 @@ def start(settings, db, kind, requested_by, trigger, question=None, address=None
           domain=None):
     """Claim the one run slot and start a run. Returns the agent run id. RunRefused with a fixed sentence when it
     cannot start. provider: tests pass one; otherwise the factory builds it from the settings (only here). domain: a
-    brief's scope as requested (None or "" for all domains); only a verified domain of the scope table is accepted."""
-    if kind not in ("brief", "chat"):          # an explicit check, kept under python -O
+    brief's or report's scope as requested (None or "" for all domains); only a verified domain of the scope table is
+    accepted."""
+    if kind not in ("brief", "chat", "report"):          # an explicit check, kept under python -O
         raise AssertionError(kind)
     if kind == "chat" and domain not in (None, ""):
         raise RunRefused(scoping.E_DOMAIN)
@@ -112,24 +130,31 @@ def start(settings, db, kind, requested_by, trigger, question=None, address=None
     if tokens_today(db) >= settings.analyst_daily_token_budget:
         raise RunRefused("Today's token budget for the analyst is used up (MOMUS_ANALYST_DAILY_TOKEN_BUDGET).")
     try:
-        prov = provider or factory.build(settings)
+        # a report's provider is built with the report's request timeout (the HTTP client's and Bedrock's read timeouts
+        # are fixed when the client is built)
+        prov = provider or factory.build(settings if kind != "report" else
+                                         dataclasses.replace(settings, analyst_timeout_seconds=limits(settings, kind)["timeout_seconds"]))
     except llm.LLMError as e:
         raise RunRefused(str(e)) from None
     from .. import audit
     db.execute("BEGIN IMMEDIATE")
     try:
         # a run still marked running after its time limit plus one request timeout never returned (a provider that
-        # kept the answer open, a failure handler that could not write): it is abandoned and the slot freed
+        # kept the answer open, a failure handler that could not write): it is abandoned and the slot freed. A report
+        # keeps its own, longer time limit and request timeout.
         stale = dbm.iso(dbm.now() - dt.timedelta(seconds=settings.analyst_run_seconds + settings.analyst_timeout_seconds))
+        stale_report = dbm.iso(dbm.now() - dt.timedelta(seconds=settings.analyst_report_run_seconds
+                                                        + limits(settings, "report")["timeout_seconds"]))
         db.execute("UPDATE agent_runs SET status='failed', outcome='abandoned', finished_at=?, error=? "
-                   "WHERE status='running' AND started_at < ?", (dbm.iso(), OUTCOMES["abandoned"], stale))
+                   "WHERE status='running' AND ((kind='report' AND started_at < ?) OR (kind IS NOT 'report' AND started_at < ?))",
+                   (dbm.iso(), OUTCOMES["abandoned"], stale_report, stale))
         busy = db.execute("SELECT id FROM agent_runs WHERE status='running' LIMIT 1").fetchone()
         if busy:
             raise RunRefused(f"Analyst run {busy['id']} is still running. One run at a time.")
         cur = db.execute("INSERT INTO agent_runs(started_at, trigger, scan_run_id, provider, model, status, kind, requested_by, "
                          "snapshot_sha256, metadata_only, limits_json, question, scope_domain) VALUES(?,?,?,?,?, 'running', ?,?,?,?,?,?,?)",
                          (dbm.iso(), trigger, state.info.get("run_id"), prov.name, prov.model, kind, requested_by,
-                          state.info.get("sha256"), int(settings.analyst_metadata_only), json.dumps(limits(settings)), question,
+                          state.info.get("sha256"), int(settings.analyst_metadata_only), json.dumps(limits(settings, kind)), question,
                           scope.domain))
         run_id = cur.lastrowid
         audit.write(db, requested_by, "analyst-run", target=f"analyst run {run_id}",
@@ -155,6 +180,8 @@ class _Run:
     def __init__(self, settings, run_id, kind, provider, state, question, store, scope=scoping.ALL):
         self.s, self.id, self.kind, self.p, self.state, self.question, self.store = settings, run_id, kind, provider, state, question, store
         self.scope = scope
+        self.lim = limits(settings, kind)
+        self.tools = toolsm.registry(kind)
         self.db = dbm.connect(settings.db_path)
         self.ro = toolsm.app_db_readonly(settings.db_path)
         # a review state belongs to the person who asked for the run; a run the scheduler started has none
@@ -212,6 +239,9 @@ class _Run:
                 facts = queries.brief_facts(c, scoped=True) if self.ctx.scoped else queries.brief_facts(c)
             finally:
                 c.close()
+        elif self.kind == "report":
+            facts = {"basis": toolsm._snap_call(self.ctx, lambda c: reportm.basis(self.ctx, c))}
+        lim = self.lim
         # The outgoing redaction pass runs on each free-text segment: the chat question, each accepted
         # note, every untrusted part of a tool result, every corrective note. The data parts (strict identifiers,
         # vocabularies, dates, versions, addresses: test_analyst_redaction_segments proves it) and the application's own text
@@ -223,24 +253,32 @@ class _Run:
                                  domain=self.scope.domain)
         schema = prompts.turn_schema(self.kind)
         invalid_row = invalid_total = 0
-        for step in range(1, s.analyst_max_steps + 1):
+        system = prompts.system_text(self.kind)
+        for step in range(1, lim["max_steps"] + 1):
             elapsed = time.monotonic() - self.t0
-            if elapsed >= s.analyst_run_seconds:
+            if elapsed >= lim["run_seconds"]:
                 return self.finish("wall-clock", facts=facts, invalid=invalid_total)
-            if self.used() >= s.analyst_run_token_budget:
+            if self.used() >= lim["run_token_budget"]:
                 return self.finish("run-budget", facts=facts, invalid=invalid_total)
             if tokens_today(self.db) >= s.analyst_daily_token_budget:
                 return self.finish("daily-budget", facts=facts, invalid=invalid_total)
             user = prompts.user_text(self.kind, task, notes, self.transcript, s.analyst_metadata_only)
-            self.p.timeout_seconds = max(1, int(min(s.analyst_timeout_seconds, s.analyst_run_seconds - elapsed)))
-            max_out = max(1, min(s.analyst_max_tokens_per_call, s.analyst_run_token_budget - self.used()))
+            self.p.timeout_seconds = max(1, int(min(lim["timeout_seconds"], lim["run_seconds"] - elapsed)))
+            max_out = max(1, min(lim["max_tokens_per_call"], lim["run_token_budget"] - self.used()))
             self.message(step, "user", user)
             try:
-                res = self.p.chat_json(prompts.SYSTEM_TEXT, user, schema, max_out)
+                res = self.p.chat_json(system, user, schema, max_out)
             except llm.BadResponse as e:
                 tin, tout = llm.tokens_of(e)
                 self.tin += tin
                 self.tout += tout
+                if self.kind == "report" and isinstance(e, llm.OutputLimit):
+                    # a report cut at the output limit ends here: the same request would be cut again. When the request's
+                    # limit was what was left of the run's token budget, the budget is the reason. A brief or a chat
+                    # treats it like any cut-short answer (below).
+                    why = "run-budget" if max_out < lim["max_tokens_per_call"] else "output-limit"
+                    self.step_row(step, "error", tin=tin, tout=tout, error=OUTCOMES[why])
+                    return self.finish(why, facts=facts, invalid=invalid_total)
                 invalid_row += 1
                 invalid_total += 1
                 self.step_row(step, "invalid", tin=tin, tout=tout, error=str(e))
@@ -260,13 +298,14 @@ class _Run:
                 tin, tout = llm.tokens_of(e)
                 self.tin += tin
                 self.tout += tout
-                self.step_row(step, "error", tin=tin, tout=tout, error=str(e))
-                return self.finish("provider-error", error=str(e), facts=facts, invalid=invalid_total)
+                err = str(e) + (REPORT_REJECTED if self.kind == "report" and isinstance(e, llm.RequestRejected) else "")
+                self.step_row(step, "error", tin=tin, tout=tout, error=err)
+                return self.finish("provider-error", error=err, facts=facts, invalid=invalid_total)
             self.tin += res.tokens_in
             self.tout += res.tokens_out
             self.message(step, "assistant", res.text)
             d = res.data
-            if self.used() > s.analyst_run_token_budget:
+            if self.used() > lim["run_token_budget"]:
                 self.step_row(step, "error", tin=res.tokens_in, tout=res.tokens_out, error="The run's token budget was exceeded by this answer.")
                 return self.finish("run-budget", facts=facts, invalid=invalid_total)
             if d["action"] == "final":
@@ -280,11 +319,11 @@ class _Run:
             try:
                 if not isinstance(args, dict):
                     raise toolsm.ToolError("The arguments must be a JSON object.")
-                result = toolsm.call(self.ctx, name, args)
+                result = toolsm.call(self.ctx, name, args, kind=self.kind)
             except toolsm.ToolError as e:
                 invalid_row += 1
                 invalid_total += 1
-                self.step_row(step, "invalid", tool=name if name in toolsm.TOOLS else None, arguments=args if name in toolsm.TOOLS else None,
+                self.step_row(step, "invalid", tool=name if name in self.tools else None, arguments=args if name in self.tools else None,
                               tin=res.tokens_in, tout=res.tokens_out, error=str(e))
                 if invalid_row > s.analyst_max_invalid:
                     return self.finish("invalid-answers", facts=facts, invalid=invalid_total)
@@ -313,6 +352,12 @@ class _Run:
                 known = proposals.Known(inside, {k: every[k] - inside[k] for k in every})
             else:
                 known = proposals.Known(queries.known_ids(c))
+            if self.kind == "report":           # a report stores no proposal: its schema has none
+                got = candidatesm.pinned(self.s, self.ro, self.state, c)
+                domains = [r[0] for r in self.ro.execute("SELECT name FROM domains LIMIT 10000")]
+                cleaned, drops = reportm.validate(final, known, c, self.scope, got, domains)
+                self.step_row(step, "final", tin=res.tokens_in, tout=res.tokens_out)
+                return self.finish("ok", result=cleaned, facts=facts, drops=drops, invalid=invalid_total)
             cleaned, props, drops = proposals.validate_final(self.kind, final, known, self.s.analyst_max_proposals)
             self.db.execute("BEGIN IMMEDIATE")
             try:

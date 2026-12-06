@@ -22,7 +22,7 @@ here, and only when a client is built."""
 import re
 import json
 
-from .base import (check_failed, AuthError, BadModel, BadResponse, NotConfigured, Provider, RateLimited, Refused, RequestRejected,
+from .base import (check_failed, AuthError, BadModel, BadResponse, NotConfigured, OutputLimit, Provider, RateLimited, Refused, RequestRejected,
                    Timeout, Unavailable, by_status, log_failure, spent, status_of)
 from .schema import wire
 
@@ -34,6 +34,7 @@ CONNECT_TIMEOUT = 10
 SCHEMA_NAME = "momus_answer"
 _COMPLETE = ("end_turn", "stop_sequence")
 _DECLINED = ("guardrail_intervened", "content_filtered")
+_OUTPUT_LIMIT = ("max_tokens",)
 _CODES = {
     "AccessDeniedException": AuthError, "UnrecognizedClientException": AuthError, "ExpiredTokenException": AuthError,
     "ThrottlingException": RateLimited, "ServiceQuotaExceededException": RateLimited, "ModelNotReadyException": RateLimited,
@@ -151,6 +152,8 @@ class BedrockProvider(Provider):
         stop = r.get("stopReason")
         if stop in _DECLINED:
             raise spent(Refused(), tin, tout)
+        if stop in _OUTPUT_LIMIT:
+            raise spent(OutputLimit(), tin, tout)
         if stop not in _COMPLETE:
             raise spent(BadResponse(), tin, tout)
         msg = ((r.get("output") or {}).get("message") or {}) if isinstance(r.get("output"), dict) else {}

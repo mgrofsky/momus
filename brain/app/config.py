@@ -107,6 +107,11 @@ class Settings:
     analyst_run_token_budget: int = 200000    # input + output tokens per run
     analyst_daily_token_budget: int = 1000000 # input + output tokens per UTC day, all runs
     analyst_run_seconds: int = 300            # wall clock per run
+    analyst_report_max_steps: int = 24        # the report kind's own limits (analyst/runner.py limits)
+    analyst_report_max_tokens_per_call: int = 16000
+    analyst_report_run_token_budget: int = 400000
+    analyst_report_run_seconds: int = 600
+    analyst_report_timeout_seconds: int = 300     # one provider request of a report (never above its run seconds)
     analyst_max_proposals: int = 10           # proposals kept per run; more are dropped and recorded
     analyst_max_invalid: int = 2              # corrective retries for an invalid answer before the run fails
     analyst_metadata_only: bool = False       # tools omit every untrusted (target-derived) part
@@ -222,6 +227,11 @@ def _analyst(e):
         analyst_run_token_budget=_int(e.get("MOMUS_ANALYST_RUN_TOKEN_BUDGET"), 200000, 1000, 5000000),
         analyst_daily_token_budget=_int(e.get("MOMUS_ANALYST_DAILY_TOKEN_BUDGET"), 1000000, 1000, 100000000),
         analyst_run_seconds=_int(e.get("MOMUS_ANALYST_RUN_SECONDS"), 300, 10, 3600),
+        analyst_report_max_steps=_int(e.get("MOMUS_ANALYST_REPORT_MAX_STEPS"), 24, 1, 60),
+        analyst_report_max_tokens_per_call=_int(e.get("MOMUS_ANALYST_REPORT_MAX_TOKENS_PER_CALL"), 16000, 1024, 64000),
+        analyst_report_run_token_budget=_int(e.get("MOMUS_ANALYST_REPORT_RUN_TOKEN_BUDGET"), 400000, 1000, 5000000),
+        analyst_report_run_seconds=_int(e.get("MOMUS_ANALYST_REPORT_RUN_SECONDS"), 600, 10, 3600),
+        analyst_report_timeout_seconds=_int(e.get("MOMUS_ANALYST_REPORT_TIMEOUT_SECONDS"), 300, 10, 1800),
         analyst_max_proposals=_int(e.get("MOMUS_ANALYST_MAX_PROPOSALS"), 10, 0, 50),
         analyst_max_invalid=_int(e.get("MOMUS_ANALYST_MAX_INVALID"), 2, 0, 5),
         analyst_metadata_only=_bool(e.get("MOMUS_ANALYST_METADATA_ONLY"), False),

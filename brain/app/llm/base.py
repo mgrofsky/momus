@@ -62,6 +62,12 @@ class BadResponse(LLMError):
     kind, default = "bad-response", E_BAD
 
 
+class OutputLimit(BadResponse):
+    """The answer stopped at the output token limit of the request (the provider's own stop reason says so, never its
+    text). A BadResponse with the same sentence, so a brief or a chat treats it like any cut-short answer; a report's
+    loop ends the run on it with a fixed reason (analyst/runner.py)."""
+
+
 class Unavailable(LLMError):
     kind, default = "unavailable", E_UNAVAILABLE
 

@@ -11,6 +11,12 @@
                               secrets); then it gives a final answer built from the finding keys it saw: the first three as the top items, one remediation group, and one
                               proposal (a false positive on the last finding it saw) so the proposal queue has
                               something a person can accept.
+                              For a report (kind "report") it reads open findings, the stack summary and the
+                              components past end of life, then for the first detected product version with candidate
+                              CVEs the hosts running it (software_hosts) and its candidates (software_cves), the
+                              profiles of those hosts, expiring certificates and the mail and DNS settings, and gives
+                              a report built from what it read: one item per product version it looked at, one item for
+                              the open findings it saw, a fix order, and also-noted rows.
 
 Every prompt is kept in .prompts as (system, user). With record_path set (MOMUS_ANALYST_MOCK_RECORD, lab only), each is
 also appended to that file as one JSON line, so the end-to-end test can check what would have left the machine."""
@@ -52,11 +58,91 @@ def final_answer(kind, final):
 
 
 def kind_of(user):
-    return "chat" if "Kind of final answer: chat." in user else "brief"
+    for k in ("chat", "report"):
+        if f"Kind of final answer: {k}." in user:
+            return k
+    return "brief"
+
+
+def results(user, tool):
+    """The data part of each result of one tool in the transcript, in order (JSON as the prompt holds it)."""
+    lines = user.split("TRANSCRIPT", 1)[-1].splitlines()
+    out = []
+    for i, line in enumerate(lines[:-1]):
+        if re.fullmatch(r"\[step [0-9]+\] result of " + re.escape(tool) + r" \(data\):", line):
+            try:
+                out.append(json.loads(lines[i + 1]))
+            except ValueError:
+                out.append(None)
+    return out
+
+
+REPORT_STEPS = (("search_findings", {"state": "open", "limit": 20}), ("stack_summary", {}), ("end_of_life", {}))
+
+
+def report_agent(user):
+    from ..analyst.prompts import REPORT_CAPS as C
+    tx = user.split("TRANSCRIPT", 1)[-1]
+    for tool, args in REPORT_STEPS:
+        if f"you called {tool} with" not in tx:
+            return tool_answer("report", tool, args)
+    stack = (results(user, "stack_summary") or [None])[-1] or {}
+    pick = next((x for x in stack.get("components") or [] if x.get("product") and x.get("version") and x.get("candidates")),
+                None) or next((x for x in stack.get("components") or [] if x.get("product") and x.get("version")), None)
+    if pick and "you called software_hosts with" not in tx:
+        return tool_answer("report", "software_hosts", {"product": pick["product"], "version": pick["version"]})
+    if pick and "you called software_cves with" not in tx:
+        return tool_answer("report", "software_cves", {"product": pick["product"], "version": pick["version"]})
+    sw = (results(user, "software_hosts") or [None])[-1] or {}
+    found = ((results(user, "search_findings") or [None])[0] or {}).get("findings") or []
+    hosts = []
+    for h in [x.get("hostname") for x in sw.get("hosts") or []] + [f.get("hostname") for f in found]:
+        if isinstance(h, str) and h not in hosts:
+            hosts.append(h)
+    if hosts and "you called host_profiles with" not in tx:
+        return tool_answer("report", "host_profiles", {"hostnames": hosts[:4]})
+    for tool, args in (("expiring_certificates", {"days": 30}), ("domain_posture", {})):
+        if f"you called {tool} with" not in tx:
+            return tool_answer("report", tool, args)
+    cves = [c["cve"] for c in ((results(user, "software_cves") or [None])[-1] or {}).get("candidates") or [] if c.get("cve")]
+    items, fix = [], []
+    sw_hosts = [x["hostname"] for x in sw.get("hosts") or [] if isinstance(x.get("hostname"), str)]
+    if pick and sw_hosts:
+        name = pick.get("product_name") or pick["product"]
+        items.append({"title": f"{name} {pick['version']} on {len(sw_hosts[:C['item_hosts']])} host(s) has candidate CVEs",
+                      "hosts": sw_hosts[:C["item_hosts"]], "evidence": "candidate_version", "findings": [], "product": pick["product"],
+                      "version": pick["version"], "cves": cves[:5],
+                      "why": f"Mock analyst: the scan read {name} {pick['version']}, a version that published CVE records list. "
+                             "These are possible, not confirmed.",
+                      "steps": [{"when": "this_week", "text": "Limit who can reach the service until it is upgraded."},
+                                {"when": "confirm", "text": f"Check the installed {name} version on each host."},
+                                {"when": "lasting_fix", "text": f"Upgrade {name} to a supported release."}]})
+        fix.append({"when": "this_week", "what": f"Confirm and upgrade {name} {pick['version']}.", "hosts": sw_hosts[:C["row_hosts"]]})
+    by_host = {}
+    for f in found:
+        if isinstance(f.get("hostname"), str) and f.get("finding_key"):
+            by_host.setdefault(f["hostname"], []).append(f["finding_key"])
+    for h, keys in list(by_host.items())[:3]:
+        items.append({"title": f"Open findings on {h}", "hosts": [h], "evidence": "confirmed_finding", "findings": keys[:C["findings"]],
+                      "product": "", "version": "", "cves": [],
+                      "why": "Mock analyst: the scan has open findings on this host.",
+                      "steps": [{"when": "this_week", "text": "Review each finding's stored evidence."},
+                                {"when": "lasting_fix", "text": "Fix the cause in the deploy."}]})
+        fix.append({"when": "30_days", "what": f"Fix the open findings on {h}.", "hosts": [h]})
+    noted = []
+    certs = ((results(user, "expiring_certificates") or [None])[-1] or {}).get("certificates") or []
+    if certs:
+        noted.append({"topic": "certificate", "text": "Mock analyst: a certificate expires soon; renew it before it does.",
+                      "hosts": [c["hostname"] for c in certs[:C["row_hosts"]] if isinstance(c.get("hostname"), str)]})
+    if ((results(user, "domain_posture") or [None])[-1] or {}).get("domains"):
+        noted.append({"topic": "mail_dns", "text": "Mock analyst: review the SPF, DMARC and CAA settings of each domain.", "hosts": []})
+    return final_answer("report", {"priority_items": items, "fix_order": fix, "also_noted": noted, "limits": []})
 
 
 def default_agent(system, user):
     kind = kind_of(user)
+    if kind == "report":
+        return report_agent(user)
     if "[step" not in user.split("TRANSCRIPT", 1)[-1]:
         return tool_answer(kind, "search_findings", {"state": "open", "limit": 10})
     tx = user.split("TRANSCRIPT", 1)[-1]
