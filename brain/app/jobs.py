@@ -709,17 +709,18 @@ def register_pages(app, render, back, flash_url):
         """"Check this" on a candidate row: the form names the CVE, the product and the version (and, on an asset page,
         that host); the hosts are the candidate's own, looked up again here."""
         from . import checks
-        where = {"asset": f"/assets/{host}#candidates" if published.is_hostname(host) else "/candidates",
-                 "overview": "/", "candidates": "/candidates"}.get(origin, "/candidates")
+        # the page the form was sent from; the status line goes in its query, before the asset page's fragment
+        where, frag = {"asset": (f"/assets/{host}", "#candidates") if published.is_hostname(host) else ("/candidates", ""),
+                       "overview": ("/", ""), "candidates": ("/candidates", "")}.get(origin, ("/candidates", ""))
         try:
             hosts, _ = checks.candidate_hosts(c, cve, product, version, host or None)
             opts = checks.prepare(c, [cve], hosts)
             job = queue(c.db, c.settings, c.scanner, "cve-check", c.user, "user", c.address, options=opts)
         except checks.CheckError as e:
             audit.write(c.db, c.user, "job-refused", target="cve-check", detail=str(e), address=c.address)
-            return back(flash_url(where, err=str(e)))
+            return back(flash_url(where, err=str(e)) + frag)
         except QueueError as e:
-            return back(flash_url(where, err=str(e)))
+            return back(flash_url(where, err=str(e)) + frag)
         return back(flash_url("/runs", msg=f"Queued {job['type']} job {job['id']}.") + f"&job={job['id']}")
 
     @app.post("/runs/abandon", include_in_schema=False)

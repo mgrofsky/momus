@@ -5,6 +5,7 @@
 {% block body %}
 <p class="back"><a href="/assets">Assets</a></p>
 <h1><code>{{ host }}</code></h1>
+{% include "_flash.html" %}
 {% set a = d.asset %}
 {% set pr = d.profile or {} %}
 <dl class="facts">

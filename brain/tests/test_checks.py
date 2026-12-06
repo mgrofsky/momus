@@ -218,6 +218,18 @@ def test_check_this_queues_a_job_on_the_candidates_own_hosts(settings, admin):
     assert "err=check-no-candidate" in r.headers["location"]
 
 
+def test_a_refused_check_shows_its_reason_on_the_page_it_was_sent_from(settings, admin):
+    ready(settings, admin)
+    loc = admin.post("/checks", data=check_form(cve=ACTIVE, origin="asset", host=HOSTS[0])).headers["location"]
+    assert loc.startswith(f"/assets/{HOSTS[0]}?err=check-active") and loc.endswith("#candidates")
+    page = admin.get(loc.split("#")[0]).text
+    assert f'<p class="flash err" role="alert">{K.needs_active(ACTIVE)}</p>' in page
+    for origin, path in (("candidates", "/candidates?"), ("overview", "/?")):
+        loc = admin.post("/checks", data=check_form(cve=ACTIVE, origin=origin)).headers["location"]
+        assert loc.startswith(path + "err=check-active"), loc
+        assert f'<p class="flash err" role="alert">{K.needs_active(ACTIVE)}</p>' in admin.get(loc).text, origin
+
+
 def test_check_this_refusals(settings, admin, monkeypatch):
     ready(settings, admin)
     assert "err=check-none" in admin.post("/checks", data=check_form(cve="CVE-2022-31629")).headers["location"] \

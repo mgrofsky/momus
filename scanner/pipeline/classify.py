@@ -32,8 +32,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scope as SC  # noqa: E402
 CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config")
 
-LIVE = ("owned", "cdn_fronted", "third_party", "unverified")
-
 
 def read_list(path):
     out = []

@@ -402,7 +402,7 @@ def authorized_hosts(c, hosts):
             and (h in approved or (snap_hosts.get(h) or {}).get("class") in AUTHORIZED_CLASSES)]
 
 
-# The classes a cve-check job's hosts may have (scanner/pipeline/cve_check.py CHECK_CLASSES; test_scanner_contract keeps
+# The classes a cve-check job's hosts may have (scanner/pipeline/cve_check.py CHECK_CLASSES; test_one_approval keeps
 # them equal). The scanner classes each host again from the job's own DNS answers (addresses and CNAMEs; it sends no
 # HTTP probe): an address in an owned range is owned, a CNAME under a CDN suffix is cdn_fronted, a third-party CNAME or
 # range is third_party (refused), and otherwise only an approved host passes (owned, or cdn_fronted by an edge the job
