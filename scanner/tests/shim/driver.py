@@ -222,6 +222,17 @@ def text_of(call):
     return "\n".join(argv) + "\n" + call["stdin"] + "\n" + "\n".join(call["files"].values())
 
 
+def url_targets(call):
+    """The (scheme, host) of every URL a tool received (text_of), parsed, not matched as text."""
+    from urllib.parse import urlsplit
+    out = set()
+    for tok in text_of(call).split():
+        u = urlsplit(tok)
+        if u.scheme in ("http", "https") and u.hostname:
+            out.add((u.scheme, u.hostname))
+    return out
+
+
 def reached(run, token, tools=None):
     """Tools whose input contained token as a whole name or address."""
     import re
@@ -961,11 +972,11 @@ Ka = kcase("approved-later", ["www.example.test", "moved.example.test"], classes
            approved=("www.example.test", "moved.example.test"))
 kan = Ka.of("nuclei")
 check("K approved-later: the host approved since the snapshot is checked (rc 0; its snapshot URL is a nuclei target)",
-      Ka.rc == 0 and len(kan) == 1 and "https://moved.example.test" in text_of(kan[0]), f"rc {Ka.rc} {Ka.result} " + Ka.recon_log("r-cve-approved-later")[-1200:])
+      Ka.rc == 0 and len(kan) == 1 and ("https", "moved.example.test") in url_targets(kan[0]), f"rc {Ka.rc} {Ka.result} " + Ka.recon_log("r-cve-approved-later")[-1200:])
 Kn = kcase("no-approval", ["range.example.test"], approved=(), urls=("range.example.test",))
 knn = Kn.of("nuclei")
 check("K no-approval: an owned-range host is checked with no approved host at all (rc 0, one nuclei call on its URL)",
-      Kn.rc == 0 and len(knn) == 1 and "https://range.example.test" in text_of(knn[0]), f"rc {Kn.rc} {Kn.result} " + Kn.recon_log("r-cve-no-approval")[-1200:])
+      Kn.rc == 0 and len(knn) == 1 and ("https", "range.example.test") in url_targets(knn[0]), f"rc {Kn.rc} {Kn.result} " + Kn.recon_log("r-cve-no-approval")[-1200:])
 
 # ================================================================ ST: the stack pass of a full run
 print("== ST: the stack pass: templates chosen per host from the components detected on it")
