@@ -129,10 +129,10 @@ def build_published(pub, hostile=True, **kw):
     build_snapshot(snap, hostile=hostile, **kw)
     write_latest(pub, run)
     h = HOSTILE if hostile else "ok"
-    for jid, typ, state in (("inv-1", "inventory", "done"), ("full-1", "full", "done"), ("full-2", "full", "done"), ("bad-1", "full", "rejected")):
+    for jid, typ, state in (("inv-1", "inventory", "done"), ("full-1", "full", "done"), ("full-2", "full", "done"), ("bad-1", "full", "failed")):
         doc = {"schema": "momus-status-v1", "job_id": jid, "type": typ, "state": state, "run_id": jid if state == "done" else None,
                "queued_at": "2030-01-01T00:00:00Z", "updated_at": "2030-01-01T00:00:00Z", "phase": None,
-               "reason": f"rejected: {h}" if state == "rejected" else None, "counts": {"assets": 2, h[:30]: 1}, "exit_codes": {}}
+               "reason": f"failed: {h}" if state == "failed" else None, "counts": {"assets": 2, h[:30]: 1}, "exit_codes": {}}
         with open(os.path.join(pub, "status", f"{jid}.json"), "w") as fh:
             json.dump(doc, fh)
     with open(os.path.join(pub, "status", "live-1.json"), "w") as fh:     # a running job with live progress

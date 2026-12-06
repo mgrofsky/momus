@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from app import services
+from app import published as P, services
 from helpers import live_problems
 from test_jobs import _lost_job, add_domain, job_files
 
@@ -37,7 +37,10 @@ def test_the_job_page_shows_each_state(admin, published, state):
     if state == "running":
         assert "<dt>Phase</dt><dd>templates</dd>" in page
     if state in ("failed", "rejected", "interrupted"):
-        assert "<dt>Reason</dt><dd>the scanner stopped</dd>" in page
+        if state == "rejected":         # a rejected job shows the brain's sentence for its code, never the status text
+            assert f"<dt>Reason</dt><dd>{P.REFUSAL_UNKNOWN}</dd>".replace("'", "&#39;") in page and "the scanner stopped" not in page
+        else:
+            assert "<dt>Reason</dt><dd>the scanner stopped</dd>" in page
 
 
 def test_the_job_page_lists_the_report_downloads(admin, published):

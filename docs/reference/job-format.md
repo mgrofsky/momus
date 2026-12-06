@@ -218,7 +218,7 @@ reasons:
 | 1 | the DNS proof of every host's domain, checked again in this job (as recon's phase 0 does; lab targets need none) | `cve-check: the domain of a host did not pass the DNS proof in this job; the job was refused whole and nothing was sent to any host.` |
 | 2 | every host passes the name gate | `cve-check: a host is outside the approved scope (name gate); the job was refused whole and nothing was sent to any host.` |
 | 2 | every host passes the CNAME gate and the address gate (after a lookup through the resolver) | `cve-check: a host failed the CNAME or address gate; the job was refused whole and nothing was sent to any host.` |
-| 2 | every host is in the newest snapshot, and the class a full run would give it now is one that gets CVE templates, `owned` or `cdn_fronted` (below) | `cve-check: a host is not in the newest snapshot, or a full run would class it now, from this job's DNS answers, in a class that gets no CVE templates (only owned and cdn_fronted hosts do); the job was refused whole and nothing was sent to any host.` |
+| 2 | every host is in the newest snapshot run (the newest `full`, `recheck`, or `cve-check` run that still holds a complete snapshot; never an `inventory` run), and the class a full run would give it now is one that gets CVE templates, `owned` or `cdn_fronted` (below) | `cve-check: a host is not in the newest snapshot, or a full run would class it now, from this job's DNS answers, in a class that gets no CVE templates (only owned and cdn_fronted hosts do); the job was refused whole and nothing was sent to any host.` |
 | 2 | no host waits for approval: a host the class rules leave `unverified` (below) waits | `cve-check: a host is held back from active checks (not approved: no owned range covers it, no CDN CNAME fronts it, and it is not in the approved hosts); the job was refused whole and nothing was sent to any host.` |
 | 3 | every CVE id is declared by a check of the current template set's index | `cve-check: a CVE id has no check in the current template set's index; the job was refused whole and nothing was sent to any host.` |
 
@@ -275,6 +275,7 @@ ids in `cve_check`; a `cve-check` job's hosts appear only as their positions in 
 | `type` | string | once queued or started | the job type |
 | `phase` | string or `null` | rejected, running, and finished jobs | the step in progress (below); `null` after `done`, after a rejection, and after a failure from an unexpected runner error; a job that failed in a step, or was interrupted, keeps the phase it stopped in |
 | `reason` | string | `rejected`, `interrupted`, `cancelled`, and some `failed` | a fixed text (below) |
+| `refusal` | string | `rejected` | why, as a fixed code: `file` (the file name, a link, not a regular file, too large, or not valid UTF-8 JSON), `invalid` (the content failed a check), `too-old`, `too-new` (`created_at`), or a targeted check's refusal: `dns-proof`, `host-scope`, `host-gate`, `host-class`, `held-back`, `cve-not-in-index`. The brain shows its own sentence for the code, never `reason` |
 | `run_id` | string or `null` | once started | the job id for `inventory`, `full`, `recheck`, and `cve-check`; otherwise `null` |
 | `lab` | boolean | once started | whether the job had `lab` |
 | `started_at` | string | once started | |
@@ -297,8 +298,8 @@ stopped while the job ran. `cancelled`: an admin cancelled the job ([the cancel 
 stored and published nothing from its run. The last five are final.
 
 **Rejected statuses.** A job rejected while its file was read or validated has only `schema`, `job_id`, `queued_at`,
-`state`, `reason`, `ended_at`, `phase` (`null`), and `updated_at`, plus `type` and `progress` if it had been queued
-before.
+`state`, `reason`, `refusal`, `ended_at`, `phase` (`null`), and `updated_at`, plus `type` and `progress` if it had been
+queued before.
 
 **`phase` values.** `scope`, `dns-proof` (`scope-sync`, and the first step of a `version-watch` job outside lab mode),
 `recheck-targets`, `recon`, `recon:<n>-<name>` (`n` from 1 to 8: `enumerate`, `resolve`, `probe`, `classify`,
@@ -603,5 +604,5 @@ The status of a job rejected for its age:
 {"ended_at": "YYYY-MM-05T10:00:03Z", "job_id": "ret-20300101-100000-5e6f7a", "phase": null,
  "queued_at": "YYYY-MM-05T10:00:03Z",
  "reason": "job: created longer ago than the scanner's job age limit (SCAN_JOB_MAX_AGE_HOURS); it was not run. Queue it again if it is still wanted.",
- "schema": "momus-status-v1", "state": "rejected", "updated_at": "YYYY-MM-05T10:00:03Z"}
+ "refusal": "too-old", "schema": "momus-status-v1", "state": "rejected", "updated_at": "YYYY-MM-05T10:00:03Z"}
 ```

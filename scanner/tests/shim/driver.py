@@ -288,10 +288,27 @@ check("A subfinder and dnsrecon start under a read-only home: each ran with the 
       and not re.search(r"dnsrecon \S+ rc=", _alog) and pg["counts"].get("sources_failed") == 0,
       f"{[c['home'] for c in _sf + _dr]} {pg['counts']}")
 check("A the discovery tools' home is removed when discovery ends", not os.path.exists(_tool_home))
-check("A the other tools keep the home they were given", all(c["home"] == os.environ["HOME"] for c in A.calls if c["tool"] not in ("subfinder", "dnsrecon")))
+def _is_version(c):
+    return bool(set(c["argv"]) & {"-version", "--version", "-V"})
+check("A the other tools keep the home they were given",
+      all(c["home"] == os.environ["HOME"] for c in A.calls if c["tool"] not in ("subfinder", "dnsrecon") and not _is_version(c)))
+# the version probes (phase 9) run under the run's own writable home too: subfinder needs it even for -version
+_vhome = os.path.join(A.root, "runs", "r-full", ".version-home")
+_vcalls = [c for c in (json.loads(l) for l in open(os.path.join(A.log, "calls.jsonl")) if l.strip()) if _is_version(c)]   # A.calls leaves them out
+_mt = A.manifest("r-full").get("tools") or {}
+_want_v = {"subfinder": "v2.17.0", "dnsx": "1.3.1", "httpx": "v1.9.0", "nuclei": "v3.11.1", "nmap": "7.991", "sslscan": "2.1.5",
+           "whatweb": "0.6.4"}
+check("A every tool's version is probed under the run's own home on the read-only root and recorded",
+      {k: _mt.get(k) for k in _want_v} == _want_v and len(_vcalls) == len(_want_v) and all(c["home"] == _vhome for c in _vcalls),
+      f"{_mt} {[(c['tool'], c['home']) for c in _vcalls]}")
+check("A the version probes' home is removed when the manifest is written", not os.path.exists(_vhome))
 # a discovery source that fails is counted in progress.json, and recon.log names it; discovery goes on
-E = Run("full", fail_tools=("subfinder", "assetfinder", "crtsh")).run("--run-id", "r-srcfail", "--phases", "1,2")
+E = Run("full", fail_tools=("subfinder", "assetfinder", "crtsh", "nmap-version", "subfinder-version")).run("--run-id", "r-srcfail", "--phases", "1,2")
 epg = json.load(open(os.path.join(E.root, "runs", "r-srcfail", "progress.json")))
+_et = E.manifest("r-srcfail").get("tools") or {}
+check("E a version probe that fails records null, never its error text (nmap, subfinder); the others are recorded",
+      "nmap" in _et and "subfinder" in _et and _et["nmap"] is None and _et["subfinder"] is None and _et.get("nuclei") == "v3.11.1"
+      and "read-only" not in json.dumps(_et), json.dumps(_et))
 _elog = E.recon_log("r-srcfail")
 _n_af, _n_crt = len(E.of("assetfinder")), len([c for c in E.of("curl") if "crt.sh" in c["argv"][-1]])
 check("E failed discovery sources: progress.json counts each failed call, recon.log names each, phase 1 still ends 0",
