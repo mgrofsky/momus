@@ -113,9 +113,11 @@ NOTED_TOPICS = ("certificate", "mail_dns", "end_of_life", "other")
 def _report_schema():
     c = REPORT_CAPS
 
-    def strs(n, length, lo=0):
-        return {"type": "array", "items": _str(length), "maxItems": n, **({"minItems": lo} if lo else {})}
-    item = _obj({"title": _str(c["title"]), "hosts": strs(c["item_hosts"], c["host"], 1),
+    def strs(n, length):
+        return {"type": "array", "items": _str(length), "maxItems": n}
+    # hosts may be empty in the schema: the validator drops a hostless item with a fixed reason (analyst/report.py), so
+    # one such item does not cost an invalid answer and the rest of the report.
+    item = _obj({"title": _str(c["title"]), "hosts": strs(c["item_hosts"], c["host"]),
                  "evidence": {"type": "string", "enum": list(EVIDENCE)}, "findings": strs(c["findings"], c["key"]),
                  "product": {"type": "string", "enum": [""] + sorted(products.PAIRS)}, "version": _str(c["version"]),
                  "cves": strs(c["cves"], c["cve"]), "why": _str(c["why"]),

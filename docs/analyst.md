@@ -162,7 +162,7 @@ A report is a second kind of analyst output beside the brief: the issues that mo
 
 **What a report holds.** Four parts, each written by the model and checked by the brain:
 
-- **Priority items** (at most 8, most urgent first). Each names its hosts (1 to 8), its evidence (`confirmed_finding`: open findings of the snapshot, listed by key; or `candidate_version`: a product and version the scan detected, from the product map), the CVE ids that drive it (at most 8), why it matters (at most 600 characters), and numbered steps (1 to 6, at most 300 characters each), shown grouped as This week (cut exposure), Confirm on the host (for example a package or version command), and Lasting fix (upgrade or rebuild).
+- **Priority items** (at most 8, most urgent first). Each names its hosts (up to 8; the brain drops an item that names none), its evidence (`confirmed_finding`: open findings of the snapshot, listed by key; or `candidate_version`: a product and version the scan detected, from the product map), the CVE ids that drive it (at most 8), why it matters (at most 600 characters), and numbered steps (1 to 6, at most 300 characters each), shown grouped as This week (cut exposure), Confirm on the host (for example a package or version command), and Lasting fix (upgrade or rebuild).
 - **Fix order** (at most 8 rows): this week, within 30 days, or within 90 days, what to do (200 characters), and up to 5 hosts.
 - **Also noted** (at most 6 rows): certificates, mail and DNS settings, end-of-life software, or other, with text (400 characters) and up to 5 hosts.
 - **Limits** (at most 4, 200 characters each): what the model could not check, shown after the brain's own sentences.

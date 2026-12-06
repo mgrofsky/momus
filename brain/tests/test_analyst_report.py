@@ -212,7 +212,13 @@ def test_an_item_with_no_host_is_dropped_so_no_item_can_be_only_about_coverage(s
     out, drops = reportm.validate({"priority_items": [item(hosts=[])], "fix_order": [], "also_noted": [], "limits": []},
                                   known, c, scoping.ALL, {"rows": []})
     assert out["priority_items"] == [] and drops == [{"what": "priority item", "index": 0, "why": "names no host"}]
-    assert validate(item(hosts=[]), prompts.FINAL["report"]["properties"]["priority_items"]["items"])   # the schema refuses it too
+    assert validate(item(hosts=[]), prompts.FINAL["report"]["properties"]["priority_items"]["items"]) == []   # the schema accepts it
+
+
+def test_a_hostless_item_costs_no_invalid_answer_and_the_rest_of_the_report_is_kept(stack):
+    r = run(stack, mock([report_final(priority_items=[item(hosts=[]), item()])]), kind="report")
+    assert r["outcome"] == "ok" and r["invalid_answers"] == 0
+    assert reasons(r) == [("priority item", 0, "names no host")] and len(r["result_json"]["priority_items"]) == 1
 
 
 def test_a_scoped_report_drops_other_domains_and_leaves_out_text_naming_them(tmp_path, capsys):
