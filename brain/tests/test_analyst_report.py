@@ -88,14 +88,14 @@ def test_a_report_request_has_its_own_timeout_and_a_brief_keeps_the_analysts(sta
     s = dataclasses.replace(stack, analyst_timeout_seconds=1)        # a brief's request ends at 1 s plus the 2 s grace
     seen = []
     p = mock()
-    p.script = [slow(3.5, report_final(priority_items=[item()]), seen, p)]
+    p.script = [slow(5, report_final(priority_items=[item()]), seen, p)]
     r = run(s, p, kind="report")
     assert r["outcome"] == "ok" and r["result_json"]["priority_items"] and seen == [300]
     assert r["limits_json"]["timeout_seconds"] == 300
-    b = run(s, mock([slow(3.5, final("brief"))]))
+    b = run(s, mock([slow(5, final("brief"))]))
     assert b["outcome"] == "provider-error" and b["error"] == base.E_TIMEOUT
     s = dataclasses.replace(stack, analyst_report_timeout_seconds=1)
-    r = run(s, mock([slow(3.5, report_final())]), kind="report")
+    r = run(s, mock([slow(5, report_final())]), kind="report")
     assert r["outcome"] == "provider-error" and r["error"] == base.E_TIMEOUT
 
 
