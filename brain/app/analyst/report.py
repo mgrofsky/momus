@@ -7,9 +7,10 @@ was not tested. It is stored in facts_json and shown as the application's, never
 
 The validator keeps only what the brain can verify. Every host and finding an item names must be in the run's snapshot
 (and in the run's domain when the run is limited to one); an item with a bad reference is dropped, and so is a priority
-item with no host, an empty title, reason or step, evidence confirmed_finding without an open finding on its hosts, or
-evidence candidate_version without that product version detected on one of its hosts. A CVE id the brain does not know
-for the item (from its findings, or from the candidates of its product version on its hosts) is removed. Each drop is
+item with no host, or an empty title, reason or step. Every host of an item must carry its evidence: one of its open
+findings (confirmed_finding) or its product version detected (candidate_version); a host without it is removed, and an
+item left with no host is dropped. A CVE id the brain does not know for the item's remaining hosts (from their
+findings, or from the candidates of its product version on them) is removed. Each drop is
 recorded with a fixed reason, never the model's text. The report's schema has no field for KEV, EPSS, CVSS or a date:
 those come from the brain's own records when the page is drawn (cve_facts)."""
 import json
@@ -181,18 +182,32 @@ def validate(final, known, c, scope, got):
             drops.append({"what": what, "index": i, "why": "names a finding on a host the item does not name"})
             continue
         product, version = it.get("product") or "", it.get("version") or ""
-        pair_seen = bool(product and version and VERSION_RE.fullmatch(version)
-                         and any((product, version) in detected.get(h, ()) for h in hosts))
+        pair_ok = bool(product and version and VERSION_RE.fullmatch(version))
+
+        def runs_pair(h):
+            return pair_ok and (product, version) in detected.get(h, ())
+        # every host must carry the item's evidence: one of its open findings, or its product version detected
         if it["evidence"] == "confirmed_finding":
-            if not any(found[k]["open"] and found[k]["verdict"] != "not_vulnerable" for k in keys):
+            live = {found[k]["host"] for k in keys if found[k]["open"] and found[k]["verdict"] != "not_vulnerable"}
+            covered = [h for h in hosts if h in live]
+            if not covered:
                 drops.append({"what": what, "index": i, "why": "evidence confirmed_finding without an open finding on its hosts"})
                 continue
-            if (product or version) and not pair_seen:
-                drops.append({"what": what, "index": i, "why": "a product version not detected on its hosts was removed"})
-                product = version = ""
-        elif not pair_seen:
-            drops.append({"what": what, "index": i, "why": "evidence candidate_version without that product version detected on its hosts"})
-            continue
+            if len(covered) < len(hosts):
+                drops.append({"what": what, "index": i, "why": f"{len(hosts) - len(covered)} host(s) without one of the item's open findings removed"})
+        else:
+            covered = [h for h in hosts if runs_pair(h)]
+            if not covered:
+                drops.append({"what": what, "index": i, "why": "evidence candidate_version without that product version detected on its hosts"})
+                continue
+            if len(covered) < len(hosts):
+                drops.append({"what": what, "index": i, "why": f"{len(hosts) - len(covered)} host(s) without the item's product version detected removed"})
+        hosts = covered
+        keys = [k for k in keys if found[k]["host"] in hosts]
+        if it["evidence"] == "confirmed_finding" and (product or version) and not all(runs_pair(h) for h in hosts):
+            drops.append({"what": what, "index": i, "why": "a product version not detected on its hosts was removed"})
+            product = version = ""
+        # a CVE id must be known for the remaining hosts: in one of their findings, or a candidate of the product version on one
         allowed = set().union(*(found[k]["cves"] for k in keys)) if keys else set()
         if product and version:
             allowed |= {cid for cid, hs in cand.get((product, version), {}).items() if hs & set(hosts)}

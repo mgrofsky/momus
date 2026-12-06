@@ -172,7 +172,7 @@ def test_each_drop_reason(stack):
         item(product="nginx", version="1.18.0", hosts=["b.demo.test"]),                          # 6 detected only on a
         item(cves=["CVE-2024-4577", FAKE_CVE, "CVE-2099-0002", "not-a-cve"] + php[:1]),         # 7 kept, three ids removed
         item(evidence="confirmed_finding", hosts=["target.demo.test", "a.demo.test"], findings=[KEYS["env"]], product="php",
-             version="8.1.10", cves=[]),                                                         # 8 kept; a product on a host
+             version="8.1.10", cves=["CVE-2024-4577"]),                                          # 8 kept on target only, no product
         item(evidence="confirmed_finding", hosts=["target.demo.test"], findings=[KEYS["env"]], product="php",
              version="8.1.10", cves=[]),                                                         # 9 kept without the product
         item(findings=[FAKE_KEY]),                                                               # 10 unknown finding
@@ -193,6 +193,9 @@ def test_each_drop_reason(stack):
     assert ("priority item", 5, "evidence candidate_version without that product version detected on its hosts") in got
     assert ("priority item", 6, "evidence candidate_version without that product version detected on its hosts") in got
     assert ("priority item", 7, "3 CVE id(s) not known for this item removed") in got
+    assert ("priority item", 8, "1 host(s) without one of the item's open findings removed") in got
+    assert ("priority item", 8, "a product version not detected on its hosts was removed") in got
+    assert ("priority item", 8, "1 CVE id(s) not known for this item removed") in got
     assert ("priority item", 9, "a product version not detected on its hosts was removed") in got
     assert ("fix-order row", 1, one) in got and ("fix-order row", 2, "its text is empty") in got
     assert ("also-noted row", 1, one) in got and ("limit", 1, "its text is empty") in got
@@ -200,10 +203,28 @@ def test_each_drop_reason(stack):
     assert len(kept) == 3
     assert kept[0]["cves"] == ["CVE-2024-4577"] + [x for x in php[:1] if x != "CVE-2024-4577"]
     assert [st["when"] for st in kept[0]["steps"]] == ["this_week", "confirm", "lasting_fix"]        # grouped in order
-    assert (kept[1]["product"], kept[1]["version"]) == ("php", "8.1.10") and (kept[2]["product"], kept[2]["version"]) == ("", "")
+    assert kept[1]["hosts"] == ["target.demo.test"] and kept[1]["cves"] == []
+    assert (kept[1]["product"], kept[1]["version"]) == ("", "") and (kept[2]["product"], kept[2]["version"]) == ("", "")
     assert [x["what"] for x in r["result_json"]["fix_order"]] == ["Upgrade PHP."]
     assert r["result_json"]["limits"] == ["Not tested: logins."]
     assert all(FAKE_CVE not in json.dumps(x) for x in kept)
+
+
+def test_each_host_of_an_item_needs_the_items_evidence(stack):
+    items = [item(hosts=["target.demo.test", "a.demo.test", "b.demo.test"]),                     # 0 target runs no PHP 8.1.10
+             item(hosts=["target.demo.test"]),                                                    # 1 no host left
+             item(product="nginx", version="1.18.0", hosts=["a.demo.test", "b.demo.test"], cves=[]),   # 2 nginx only on a
+             item(evidence="confirmed_finding", hosts=["a.demo.test", "target.demo.test"], findings=[KEYS["env"], KEYS["fixed"]],
+                  product="", version="", cves=[])]                                               # 3 a has no finding
+    r = run(stack, mock([report_final(priority_items=items)]), kind="report")
+    got = reasons(r)
+    assert ("priority item", 0, "1 host(s) without the item's product version detected removed") in got
+    assert ("priority item", 1, "evidence candidate_version without that product version detected on its hosts") in got
+    assert ("priority item", 2, "1 host(s) without the item's product version detected removed") in got
+    assert ("priority item", 3, "1 host(s) without one of the item's open findings removed") in got
+    kept = r["result_json"]["priority_items"]
+    assert [it["hosts"] for it in kept] == [["a.demo.test", "b.demo.test"], ["a.demo.test"], ["target.demo.test"]]
+    assert kept[0]["cves"] == ["CVE-2024-4577"]
 
 
 def test_an_item_with_no_host_is_dropped_so_no_item_can_be_only_about_coverage(stack):
