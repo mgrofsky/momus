@@ -244,3 +244,11 @@ def test_what_the_scanner_writes_the_brain_accepts():
         stored = scanner_scoring.reasons_json(r["reasons"])
         assert brain_reasons.parse_reasons(stored) == r["reasons"]
         assert brain_reasons.parse_confidence(r["confidence"]) == r["confidence"]
+
+
+# ---------------------------------------------------------------- refusal codes: every code the scanner can publish has words
+def test_every_refusal_code_has_words():
+    assert set(brain_pub.REFUSAL_WORDS) == set(runner.REFUSAL_CODES)
+    assert set(runner.CHECK_REFUSALS) <= set(brain_pub.REFUSAL_WORDS)
+    for code, words in brain_pub.REFUSAL_WORDS.items():
+        assert words and words.endswith(".") and words != runner.CHECK_REFUSALS.get(code), code

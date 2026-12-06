@@ -171,6 +171,7 @@ td.num,th.num { text-align:right; font-variant-numeric:tabular-nums; }
 .nowrap,td.nowrap { white-space:nowrap; }
 td.clip,td.clip-wide { max-width:var(--clip); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 td.clip-wide { max-width:var(--clip-wide); }
+td.clip .refusal { display:block; white-space:normal; }   /* a rejected job's sentence wraps, never clipped */
 /* detail pages hold the full value: long values wrap inside their cell instead of being clipped */
 td.wrap { min-width:12ch; overflow-wrap:anywhere; }
 .words { display:block; min-width:28ch; }   /* a sentence in a table cell: never squeezed to a few letters per line */

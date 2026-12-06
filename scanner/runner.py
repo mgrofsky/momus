@@ -197,6 +197,10 @@ CHECK_REFUSALS = {
     "cve-not-in-index": "cve-check: a CVE id has no check in the current template set's index; the job was refused whole "
                         "and nothing was sent to any host.",
 }
+# why a job was rejected before it ran: the status's "refusal" field carries one of these codes, or of CHECK_REFUSALS
+# (brain/app/published.py REFUSAL_WORDS has the sentence the brain shows for each; test_scanner_contract keeps them equal)
+REJECTIONS = ("file", "invalid", "too-old", "too-new")
+REFUSAL_CODES = REJECTIONS + tuple(CHECK_REFUSALS)
 CHECK_SKIPS = ("excluded-tags", "active-profile", "unreadable")      # why a CVE id had nothing left to run
 CHECK_OUTCOMES = ("matched", "not observed", "not completed", "no known endpoint", "not run")
 STRICT_SLA_FILE = "strict_sla_hosts.txt"
@@ -965,7 +969,7 @@ class Runner:
                 self.trace(traceback.format_exc())
                 raise Invalid("job: could not be validated")
         except Invalid as e:
-            self.set_status(key, state="rejected", reason=str(e), ended_at=iso(), phase=None)
+            self.set_status(key, state="rejected", reason=str(e), refusal=rejection_code(str(e)), ended_at=iso(), phase=None)
             self.log(f"job {key} rejected: {e}")
             return None
 
@@ -1497,7 +1501,7 @@ class Runner:
         self.close_cancel(job)         # from here the run's results are stored and published: a cancel is ignored
         result = read_check_result(os.path.join(rdir, CHECK_RESULT_FILE), job["options"])
         if result.get("refused"):
-            self.set_status(key, reason=CHECK_REFUSALS[result["refused"]], phase=None)
+            self.set_status(key, reason=CHECK_REFUSALS[result["refused"]], refusal=result["refused"], phase=None)
             self.log(f"job {jid} refused: {result['refused']}")
             return "rejected"
         if rc != 0 or "cves" not in result:
@@ -1759,7 +1763,7 @@ class Runner:
         return "done"
 
     # ---- loop
-    def guarded(self, key, what, fn, final_state, reason):
+    def guarded(self, key, what, fn, final_state, reason, refusal=None):
         """Run fn(); an unexpected exception gives this job a final status with a fixed reason (the traceback goes to
         the container log only) and returns None, so one hostile or broken job never stops the loop. A published
         folder that cannot be written is not a job problem: it stops the runner (PublishError)."""
@@ -1775,7 +1779,8 @@ class Runner:
             self.child = None
             self.current = None
             try:
-                self.set_status(key, state=final_state, reason=reason, ended_at=iso(), phase=None)
+                self.set_status(key, state=final_state, reason=reason, ended_at=iso(), phase=None,
+                                **({"refusal": refusal} if refusal else {}))
             except OSError as e2:
                 raise PublishError(f"cannot write to the published folder {self.pub} ({e2.strerror or type(e2).__name__})")
             return None
@@ -1790,7 +1795,7 @@ class Runner:
                 if job is not None and not cur:
                     self.set_status(key, state="queued", type=job["type"], progress=new_progress(job["type"], "lab" in job))
                 return job
-            job = self.guarded(key, "reading the job file", one, "rejected", "file: could not be read or validated")
+            job = self.guarded(key, "reading the job file", one, "rejected", "file: could not be read or validated", "file")
             if job is not None:
                 valid.append((key, job))
         if not valid:
@@ -1817,6 +1822,19 @@ def _under(path, folder):
         return False
     p, f = os.path.abspath(str(path)), os.path.abspath(folder)
     return p == f or p.startswith(f + os.sep)
+
+
+def rejection_code(reason):
+    """The refusal code of a job rejected while it was read and validated (Runner.load): too-old, too-new, file (the
+    file itself: its name, a link, not a regular file, too large, unreadable) or invalid (anything validate_job or the
+    parser refused)."""
+    if reason == TOO_OLD:
+        return "too-old"
+    if reason == TOO_NEW:
+        return "too-new"
+    if reason.startswith(("file:", "file name:")):
+        return "file"
+    return "invalid"
 
 
 def tool_versions():
