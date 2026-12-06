@@ -8,7 +8,7 @@ Inputs (in --config):   the shipped generic provider lists (cdn_cnames.txt, thir
                         third_party_ranges.txt); the scope directory's own lists are merged with them
 Outputs (in --run-dir): assets.jsonl plus target lists:
    owned_hosts / owned_ips / cdn_hosts / tp_hosts / unverified_hosts / dead_hosts      (.txt)
-   owned_urls / cdn_urls / tp_urls / unverified_urls / all_urls                         (.txt)
+   owned_urls / cdn_urls / tp_urls / all_urls (every live host's URLs: the web inventory)   (.txt)
    https_hosts (.txt): host:port of the https endpoints of owned, cdn_fronted and third_party hosts (the TLS scan's list)
 
 Classes:
@@ -250,7 +250,7 @@ def main():
     write("cdn_hosts.txt", out["cdn_fronted"]); write("tp_hosts.txt", out["third_party"]); write("unverified_hosts.txt", out["unverified"])
     write("dead_hosts.txt", out["dead"]); write("excluded_hosts.txt", out["excluded"]); write("internal_hosts.txt", out["internal"])
     ou, cu, tu, uu = urls_for("owned"), urls_for("cdn_fronted"), urls_for("third_party"), urls_for("unverified")
-    write("owned_urls.txt", ou); write("cdn_urls.txt", cu); write("tp_urls.txt", tu); write("unverified_urls.txt", uu)
+    write("owned_urls.txt", ou); write("cdn_urls.txt", cu); write("tp_urls.txt", tu)
     write("all_urls.txt", sorted(set(ou + cu + tu + uu))); write("https_hosts.txt", https_hosts)
 
     # human-readable inventory for the review gate

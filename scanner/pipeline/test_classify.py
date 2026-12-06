@@ -87,7 +87,7 @@ class ClassifyTest(unittest.TestCase):
         self.classes()
         self.assertEqual((self.run / "https_hosts.txt").read_text().split(),
                          ["edge.example.test:443", "mail.example.test:443", "ok.example.test:8443", "range.example.test:443"])
-        self.assertEqual((self.run / "unverified_urls.txt").read_text().split(), ["https://plain.example.test"])   # inventory keeps it
+        self.assertIn("https://plain.example.test", (self.run / "all_urls.txt").read_text().split())   # the web inventory keeps it
 
     def test_approved_hosts_never_override_a_provider_class(self):
         """approved_hosts.txt is checked after the CDN and third-party checks: a CDN or third-party host on the list keeps

@@ -127,7 +127,6 @@ GENERIC_TAGS=misconfig,exposure,takeover,config,backup,panel,ssl,dns,headers,tok
 RUN_ID=""
 DOMAINS=$SCOPE/domains.txt
 INVENTORY_ONLY=0
-INVENTORY_REASON=""
 FROM_PHASE=1
 PHASES=""           # comma-separated subset to run; empty = all from FROM_PHASE
 NUCLEI_PASSES="generic,tech,tp,dns,fp,stack"   # --nuclei-passes: which nuclei passes phase 8 runs
@@ -141,7 +140,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --run-id) RUN_ID=$2; shift 2;;
     --domains) DOMAINS=$2; shift 2;;
-    --inventory-only) INVENTORY_ONLY=1; INVENTORY_REASON="--inventory-only"; shift;;
+    --inventory-only) INVENTORY_ONLY=1; shift;;
     --from-phase) FROM_PHASE=$2; shift 2;;
     --phases) PHASES=$2; shift 2;;
     --nuclei-passes) NUCLEI_PASSES=$2; shift 2;;
@@ -589,7 +588,7 @@ PY
 phase_classify(){
   pg_tool classify
   python3 -I -B "$PIPE/classify.py" --run-dir "$RUN_DIR" --scope "$SCOPE" --config "$CONF" || return 1
-  for f in owned_hosts owned_ips cdn_hosts tp_hosts unverified_hosts internal_hosts dead_hosts owned_urls cdn_urls tp_urls unverified_urls https_hosts all_urls; do
+  for f in owned_hosts owned_ips cdn_hosts tp_hosts unverified_hosts internal_hosts dead_hosts owned_urls cdn_urls tp_urls https_hosts all_urls; do
     [ -f "$f.txt" ] || : > "$f.txt"
     echo "$f: $(count "$f.txt")"
   done
@@ -902,10 +901,10 @@ PY
 phase_manifest(){
   local rc=${1:-0}
   python3 -I -B - "$RUN_DIR" "$RUN_ID" "$rc" "$INVENTORY_ONLY" "${SCAN_NUCLEI_TEMPLATES:-$NUCLEI_TEMPLATES}" "$NUCLEI_PASSES" "$RECHECK_BASE" \
-    "$CHECK_PROFILE" "$RATE_PROFILE" "$PROFILE_SOURCE" "$INVENTORY_REASON" "$LAB" "${LAB_NET:-}" "$BASE" "$EVIDENCE_LEVEL" \
+    "$CHECK_PROFILE" "$RATE_PROFILE" "$PROFILE_SOURCE" "$LAB" "${LAB_NET:-}" "$BASE" "$EVIDENCE_LEVEL" \
     "$([ -n "$CVE_JOB" ] && echo 1 || echo 0)" <<'PY'
 import sys,os,json,subprocess,glob,re
-run,run_id,rc,inv,tdir,passes,recheck_base,check_p,rate_p,prof_src,inv_reason,lab,lab_net,root,evidence,cve=sys.argv[1:17]
+run,run_id,rc,inv,tdir,passes,recheck_base,check_p,rate_p,prof_src,lab,lab_net,root,evidence,cve=sys.argv[1:16]
 ANSI=re.compile(r"\x1b\[[0-9;]*[A-Za-z]"); VER=re.compile(r"\bv?\d+\.\d+(?:\.\d+)?\b")
 def ver(cmd):
     # the ProjectDiscovery tools print banners with colour codes on stderr and the version on a middle line
@@ -969,7 +968,7 @@ seed={"status":sr.get("status","not-read") if isinstance(sr.get("status"),str) e
       "lines":int(sr.get("lines") or 0),"read":int(sr.get("kept") or 0),
       "passed_gate":sum(1 for v in src.values() if isinstance(v,list) and "seed" in v) if sr.get("status")=="read" else 0}
 m={
- "run_id":run_id,"rc":int(rc),"inventory_only":inv=="1","inventory_only_reason":inv_reason or None,
+ "run_id":run_id,"rc":int(rc),"inventory_only":inv=="1",
  "nuclei_passes":passes,
  "check_profile":check_p,"rate_profile":rate_p,"profile_source":prof_src,
  "evidence":evidence,
@@ -1001,7 +1000,7 @@ PY
 }
 
 # ---------------------------------------------------------------- main
-log "run $RUN_ID start inventory_only=$INVENTORY_ONLY${INVENTORY_REASON:+ ($INVENTORY_REASON)} recheck=${RECHECK_BASE:-no} lab=$LAB from_phase=$FROM_PHASE phases=${PHASES:-all} templates=${SCAN_NUCLEI_TEMPLATES:-$NUCLEI_TEMPLATES} (baked into the image; update with update-templates.sh)"
+log "run $RUN_ID start inventory_only=$INVENTORY_ONLY recheck=${RECHECK_BASE:-no} lab=$LAB from_phase=$FROM_PHASE phases=${PHASES:-all} templates=${SCAN_NUCLEI_TEMPLATES:-$NUCLEI_TEMPLATES} (baked into the image; update with update-templates.sh)"
 pg_end 0 0
 if [ -n "$CVE_JOB" ]; then run_phase 8 nuclei; finish "${PG_RC[8]:-1}"; fi
 run_phase 1 enumerate
