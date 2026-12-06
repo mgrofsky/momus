@@ -41,6 +41,30 @@ class TestNormNuclei(unittest.TestCase):
         out = list(I.norm_nuclei(d, {}))
         self.assertEqual([(k, h, p.get("template")) for k, h, p in out], [("tech", "www.example.test", "tech-detect")])
 
+    def test_a_waiting_host_is_never_a_sibling_a_finding_or_an_error_is_carried_to(self):
+        d = self.run_dir([rec("exposed-panel", "www.example.test", "high", tags=("panel",), matched="https://www.example.test/")],
+                         "nuclei_owned.jsonl")
+        with open(os.path.join(d, "nuclei_groups.json"), "w") as f:
+            json.dump({"https://www.example.test": ["https://www.example.test", "https://a.example.test", "https://b.example.test"]}, f)
+        with open(os.path.join(d, "nuclei_errors_generic.jsonl"), "w") as f:
+            f.write(json.dumps({"template": "/t/x.yaml", "input": "https://www.example.test/", "address": "www.example.test:443",
+                                "kind": "network-temporary-error"}) + "\n")
+        held = {"run_id": os.path.basename(d), "hosts": {"a.example.test": "not-approved"}, "addresses": {}, "scanned": 2,
+                "domains": {"scanned": ["example.test"], "pending": []}}
+        with open(os.path.join(d, "held_back.json"), "w") as f:
+            json.dump(held, f)
+        (f1,) = [p for k, _, p in I.norm_nuclei(d, {}) if k == "finding"]
+        self.assertEqual(f1["raw"]["siblings"], ["b.example.test"])
+        self.assertNotIn("a.example.test", f1["description"])
+        errs = I.load_nuclei_errors(d)["http"]
+        self.assertIn("b.example.test", errs)
+        self.assertNotIn("a.example.test", errs)
+        with open(os.path.join(d, "held_back.json"), "w") as f:              # a file of another shape: nothing is carried
+            json.dump({**held, "hosts": None}, f)
+        (f1,) = [p for k, _, p in I.norm_nuclei(d, {}) if k == "finding"]
+        self.assertEqual(f1["raw"]["siblings"], [])
+        self.assertEqual(set(I.load_nuclei_errors(d)["http"]), {"www.example.test"})
+
     def test_real_finding_still_a_finding(self):
         out = list(I.norm_nuclei(self.run_dir([
             rec("elasticbeanstalk-takeover", "shop.example.test", "high", tags=("dns", "takeover"),

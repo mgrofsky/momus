@@ -780,28 +780,19 @@ phase_nuclei(){
   [ -d "$templates" ] || { echo "nuclei templates directory $templates not found (templates are baked into the image)"; return 1; }
   local common=()
   nuclei_common || return 1
-  # One representative URL per distinct application (see dedupe.py); findings are expanded to siblings at ingest.
+  # One representative URL per distinct application (see dedupe.py); findings are expanded to siblings at ingest. Only
+  # the URLs of hosts the generic and technology passes reach (owned, cdn_fronted) that pass the gate now are grouped,
+  # so a host waiting for approval is never a representative and never takes an authorized sibling's coverage with it.
+  rm -f nuclei_groups.json nuclei_targets.txt
+  cat owned_urls.txt cdn_urls.txt 2>/dev/null | sort -u > nuclei_candidates_raw.txt
+  gate nuclei urls nuclei_candidates_raw.txt nuclei_candidates.txt || return 1
   if [ -n "$RECHECK_BASE" ]; then
-    python3 -I -B - "$RUN_DIR" "$BASE/runs/$RECHECK_BASE" <<'PY'
-import sys,os,json
-run,base=sys.argv[1:3]
-def hostof(u): return u.split("://")[1].split("/")[0].split(":")[0]
-hosts={l.strip() for l in open(os.path.join(run,"recheck_hosts.txt")) if l.strip()}
-live=set()
-for f in ("owned_urls.txt","cdn_urls.txt","unverified_urls.txt"):
-    p=os.path.join(run,f)
-    if os.path.exists(p): live|={l.strip() for l in open(p) if l.strip()}
-try: groups=json.load(open(os.path.join(base,"nuclei_groups.json")))
-except Exception: groups={}
-keep={rep:urls for rep,urls in groups.items() if hostof(rep) in hosts and rep in live}
-open(os.path.join(run,"nuclei_targets_raw.txt"),"w").write("".join(r+"\n" for r in sorted(keep)))
-json.dump(keep,open(os.path.join(run,"nuclei_groups.json"),"w"),indent=1)
-print(f"recheck nuclei targets: {len(keep)} representatives of {len(groups)} in {os.path.basename(base)}")
-PY
-  else
-    if python3 -I -B "$PIPE/dedupe.py" "$RUN_DIR"; then mv nuclei_targets.txt nuclei_targets_raw.txt
-    else cat owned_urls.txt cdn_urls.txt unverified_urls.txt | sort -u > nuclei_targets_raw.txt; fi
-  fi
+    # recheck: the base run's groups, kept to this run's authorized URLs, each with its representative picked again
+    python3 -I -B "$PIPE/dedupe.py" "$RUN_DIR" --allowed nuclei_candidates.txt --base-groups "$BASE/runs/$RECHECK_BASE/nuclei_groups.json" \
+      || { echo "dedupe failed: nuclei refused"; return 1; }
+    mv nuclei_targets.txt nuclei_targets_raw.txt
+  elif python3 -I -B "$PIPE/dedupe.py" "$RUN_DIR" --allowed nuclei_candidates.txt; then mv nuclei_targets.txt nuclei_targets_raw.txt
+  else rm -f nuclei_groups.json; cp nuclei_candidates.txt nuclei_targets_raw.txt; fi
   gate nuclei urls nuclei_targets_raw.txt nuclei_targets.txt nuclei || return 1
   # findings on a representative are expanded to its siblings at ingest: those siblings were covered too
   python3 -I -B - "$RUN_DIR" "$PIPE" "$SCOPE" <<'PY' || return 1

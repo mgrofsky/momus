@@ -459,7 +459,15 @@ What each class receives after classification:
 | `excluded` | no | no | no | no |
 
 Port scans happen only for `owned` hosts, and each address must still pass the port-scan rule in section 4. The
-generic and technology passes target one representative URL per distinct application. The stack pass targets the
+generic and technology passes target one representative URL per distinct application. The applications are grouped
+from the URLs of `owned` and `cdn_fronted` hosts that pass the gate at that moment and that the hold-back did not keep,
+so a host waiting for approval is never a representative and never in a group: an approved host that shares an
+address and an application with a waiting host is still tested, and a finding is never carried to the waiting host. A
+recheck keeps each group of its base run to the hosts authorized now and picks the representative again among them
+(`scanner/pipeline/test_dedupe.py::Dedupe::test_a_waiting_sibling_is_never_the_representative`,
+`scanner/pipeline/test_dedupe.py::Dedupe::test_recheck_picks_the_representative_again_among_authorized_members`,
+`scanner/tests/shim/driver.py` check "S the approved host is its application's representative",
+`scanner/tests/shim/driver.py` check "S recheck: the approved host becomes the representative"). The stack pass targets the
 technology pass's URLs again, through the URL gate once more, and runs on a host only the templates its detected
 components select (below). The DNS-template pass runs
 nuclei's DNS templates against the name. The fingerprint pass reaches only `owned` and `cdn_fronted` hosts with a live URL;

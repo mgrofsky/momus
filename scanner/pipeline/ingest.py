@@ -349,14 +349,25 @@ def load_nuclei_errors(run_dir, templates_dir=None):
         groups = json.load(open(os.path.join(run_dir, "nuclei_groups.json")))
     except (OSError, ValueError):
         groups = {}
+    waiting = sibling_block(run_dir)
     for rep, urls in (groups.items() if isinstance(groups, dict) else []):
         tids = out["http"].get(hostname_of(rep))
         if tids:
             for u in urls if isinstance(urls, list) else []:
                 sib = hostname_of(u)
-                if sib:
+                if sib and not waiting(sib):
                     out["http"].setdefault(sib, set()).update(tids)
     return out
+
+def sibling_block(run_dir):
+    """A test for sibling host names a representative's result must never be carried to: the hosts this run's
+    hold-back kept from active phases. When held_back.json is there but not exactly the hold-back's shape, every
+    sibling is blocked (nothing is carried)."""
+    try:
+        held = held_hosts(run_dir)
+    except SC.ScopeError:
+        return lambda h: True
+    return lambda h: h in held
 
 def nuclei_kind(raw_json, asset_class):
     """Which nuclei pass observes a finding: "dns" for a DNS template, "tp" for a third-party host, else "http"."""
@@ -709,9 +720,11 @@ def norm_nuclei(run_dir, asset_class, templates_dir=None):
     # representative URL -> every sibling URL that is the same app (see dedupe.py)
     gp = os.path.join(run_dir, "nuclei_groups.json")
     groups = json.load(open(gp)) if os.path.exists(gp) else {}
+    waiting = sibling_block(run_dir)     # a host waiting for approval is never named as a sibling a finding applies to
     sib_by_host = {}
     for rep, urls in groups.items():
-        sib_by_host[hostname_of(rep)] = sorted({hostname_of(u) for u in urls} - {hostname_of(rep)})
+        sib_by_host[hostname_of(rep)] = sorted({hostname_of(u) for u in urls} - {hostname_of(rep)} - {None}
+                                               - {h for h in (hostname_of(u) for u in urls) if h and waiting(h)})
     template_cache = {}
     for fn in NUCLEI_FINDING_FILES:
         for d in jsonl(os.path.join(run_dir, fn)):

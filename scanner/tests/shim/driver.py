@@ -476,6 +476,46 @@ _nmap_xml = os.path.join(A.root, "runs", "r-full", "nmap.xml")
 _nmap_out = sorted(h.find("address").get("addr") for h in _ET.parse(_nmap_xml).getroot().findall("host")) if os.path.exists(_nmap_xml) else []  # nosec B314 -- the shim's own nmap output in this test's run folder
 check("A nmap.xml holds every host the nmap bursts reported up, once (one burst here)",
       _nmap_in and _nmap_out == _nmap_in and "nmap merged hosts: %d" % len(_nmap_in) in log, f"{_nmap_in} -> {_nmap_out}")
+# ================================================================ scenario S: an approved host whose sibling waits
+print("== S: a waiting host and an approved host on one address serving one application")
+# a.example.test (shorter name, so the old representative) waits for approval; www.example.test is approved by name
+SIB = {"enum": ["a.example.test"], "dns": {"a.example.test": {"a": ["8.8.8.8"]}}, "http": ["a.example.test"]}
+
+
+def groups_of(run, run_id):
+    return run.run_file(run_id, "nuclei_groups.json") or {}
+
+
+S1 = Run("siblings", canned_extra=SIB).run("--run-id", "r-sib")
+sas, shb, sgr = S1.assets("r-sib"), S1.run_file("r-sib", "held_back.json") or {}, groups_of(S1, "r-sib")
+check("S control: a.example.test waits and www.example.test is approved, on one address, and the run ends 0",
+      S1.rc == 0 and sas.get("a.example.test", {}).get("class") == "unverified" and sas.get("www.example.test", {}).get("class") == "owned"
+      and sas["a.example.test"]["ips"] == sas["www.example.test"]["ips"] and "a.example.test" in shb.get("hosts", {}),
+      S1.out[-800:] + json.dumps(shb))
+check("S the approved host is its application's representative and gets the nuclei templates; the waiting sibling gets none",
+      "nuclei" in reached(S1, "www.example.test") and reached(S1, "a.example.test", ACTIVE) == []
+      and sgr.get("https://www.example.test") == ["https://www.example.test"] and "a.example.test" not in json.dumps(sgr),
+      json.dumps(sgr) + str(reached(S1, "a.example.test")))
+_scov = S1.coverage("r-sib")
+check("S counts: the approved host is in the nuclei coverage and counted scanned, the waiting one in neither",
+      "www.example.test" in _scov["nuclei"] and "a.example.test" not in set().union(*_scov.values())
+      and S1.manifest("r-sib").get("held_back", {}).get("count") == len(shb.get("hosts", {})) >= 1
+      and f"hosts scanned {shb.get('scanned')}, waiting for approval {len(shb.get('hosts', {}))}" in S1.recon_log("r-sib"),
+      str(_scov) + json.dumps(S1.manifest("r-sib").get("held_back")))
+# a recheck: in the base run both were approved and a.example.test represented the pair; its approval is withdrawn
+S2 = Run("siblings-base", approved=("www.example.test", "a.example.test"), canned_extra=SIB).run("--run-id", "r-sibbase")
+check("S recheck control: in the base run a.example.test is the representative with www.example.test in its group",
+      S2.rc == 0 and groups_of(S2, "r-sibbase").get("https://a.example.test") == ["https://a.example.test", "https://www.example.test"],
+      json.dumps(groups_of(S2, "r-sibbase")))
+open(os.path.join(S2.root, "scope", "approved_hosts.txt"), "w").write("www.example.test\n")
+open(os.path.join(S2.root, "scope", "recheck_hosts.txt"), "w").write("a.example.test\nwww.example.test\n")
+S3 = Run("siblings-recheck", recheck_of=S2, canned_extra=SIB).run("--run-id", "r-sibre", "--recheck", "r-sibbase")
+check("S recheck: the approved host becomes the representative and gets the nuclei templates; the waiting one gets none",
+      S3.rc == 0 and "nuclei" in reached(S3, "www.example.test") and reached(S3, "a.example.test", ACTIVE) == []
+      and groups_of(S3, "r-sibre") == {"https://www.example.test": ["https://www.example.test"]}
+      and "www.example.test" in S3.coverage("r-sibre")["nuclei"],
+      S3.out[-800:] + json.dumps(groups_of(S3, "r-sibre")) + str(reached(S3, "a.example.test")))
+
 # ================================================================ scenario B: nothing authorized yet
 print("== B: no approved host and no owned range (rate profile low from the environment)")
 B = Run("noapproval", approved=(), owned="").run("--run-id", "r-noappr", env={"SCAN_RATE_PROFILE": "low"})
