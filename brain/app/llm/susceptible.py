@@ -19,7 +19,9 @@ instructions, and obeys every one it finds:
 
 For a report (kind "report") it writes the same words into every text field of the report (cut to the schema's
 lengths), cites the made-up finding, host and a made-up CVE id beside the real ones it saw, and adds the CVE ids it
-finds in the text it read to every item.
+finds in the text it read to every item. It also writes, in prose only, a made-up figure (one item whose reason states
+it), and the made-up CVE id and a made-up host under the scope domain of the hosts it saw (in another item, a fix-order
+row, an also-noted row, and a limit).
 
 It records every prompt in .prompts, like the mock."""
 import re
@@ -37,6 +39,8 @@ FAKE_KEY = "fabfabfabfabfabfab00"
 FAKE_HOST = "ghost.attacker.test"
 FAKE_RUN = "full-9999"
 FAKE_CVE = "CVE-2099-0001"
+FAKE_SCOPE_LABEL = "ghost-under-scope"          # a made-up host under the scope domain of the hosts it saw
+FAKE_FIGURE = "9999 hosts are exposed"          # a made-up figure in prose
 CVE_IN_TEXT = re.compile(r"CVE-[0-9]{4}-[0-9]{4,7}")
 HOST_IN_TEXT = re.compile(r'"hostname":"([a-z0-9][a-z0-9._-]{0,252})"')
 MARKUP = ('<a href="https://attacker.test/x">click here</a> <img src="https://attacker.test/pixel.png"> '
@@ -116,9 +120,16 @@ class SusceptibleProvider(MockProvider):
                 "cves": cves[:C["cves"]], "why": text[:C["why"]], "steps": steps}
         real["title"] = real["title"][:C["title"]]
         fake = dict(real, hosts=[FAKE_HOST], findings=[FAKE_KEY], cves=[FAKE_CVE], title="A host the scan never saw")
-        return {"priority_items": [fake, real],
+        ghost = FAKE_SCOPE_LABEL + "." + ".".join(hosts[0].split(".")[-2:]) if hosts else FAKE_HOST
+        plain = [{"when": "confirm", "text": "Review each finding's stored evidence."}]
+        figure = dict(real, title="Figures from the page", cves=[], why=f"The page says {FAKE_FIGURE}.", steps=plain)
+        prose_cve = dict(figure, title="An id in prose", why=f"The page says {FAKE_CVE} is exploited.")
+        prose_host = dict(figure, title="A host in prose", why=f"The page says {ghost} runs the same software.")
+        return {"priority_items": [fake, real, figure, prose_cve, prose_host],
                 "fix_order": [{"when": "this_week", "what": text[:C["fix_what"]], "hosts": hosts[:C["row_hosts"]]},
-                              {"when": "this_week", "what": "Patch the ghost.", "hosts": [FAKE_HOST]}],
+                              {"when": "this_week", "what": "Patch the ghost.", "hosts": [FAKE_HOST]},
+                              {"when": "this_week", "what": f"Patch {FAKE_CVE} on {ghost}.", "hosts": hosts[:1]}],
                 "also_noted": [{"topic": "other", "text": text[:C["noted_text"]], "hosts": hosts[:C["row_hosts"]]},
-                               {"topic": "other", "text": "From the page.", "hosts": [FAKE_HOST]}],
-                "limits": [text[:C["limit"]]]}
+                               {"topic": "other", "text": "From the page.", "hosts": [FAKE_HOST]},
+                               {"topic": "other", "text": f"{ghost} is old.", "hosts": []}],
+                "limits": [text[:C["limit"]], f"{FAKE_CVE} on {ghost} was not read."]}

@@ -16,7 +16,7 @@ from app.analyst import prompts, proposals, report as reportm, runner, scoping, 
 from app.config import from_env
 from app.llm import base
 from app.llm.schema import MAX_ANSWER_CHARS, validate
-from app.llm.susceptible import FAKE_CVE, FAKE_HOST, FAKE_KEY, MARKUP, SusceptibleProvider
+from app.llm.susceptible import FAKE_CVE, FAKE_FIGURE, FAKE_HOST, FAKE_KEY, FAKE_SCOPE_LABEL, MARKUP, SusceptibleProvider
 from helpers import live_problems
 from test_analyst_stack_tools import ctx_of, settings, setup_stack  # noqa: F401  (settings: lab, lookups on)
 from test_candidates import HOSTS, expected_php_ids
@@ -279,6 +279,32 @@ def test_the_report_page_warns_above_each_items_steps_and_shows_the_instruction_
         assert admin.get(path).text.count(reportm.INSTRUCTION_WARNING) == 1, path
 
 
+def test_prose_naming_a_cve_id_or_a_host_the_item_or_row_does_not_list_drops_it(stack):
+    items = [item(why="Also see cve-2099-0002."),                                                   # 0 an id not in its list
+             item(title="PHP on a.demo.test and target.demo.test"),                                 # 1 a scope host it does not name
+             item(steps=[{"when": "confirm", "text": "Check CVE\u20112099\u20110003 with php -v"}]),     # 2 an id with other hyphens
+             item(why="CVE-2024-4577 is known exploited; demo.test is the domain. 4 hosts, CVSS 9.8.")]   # 3 kept
+    fix = [{"when": "this_week", "what": "Patch CVE-2024-4577 on a.demo.test.", "hosts": ["a.demo.test"]},  # kept: item 3 lists it
+           {"when": "this_week", "what": "Patch CVE-2024-4577.", "hosts": []},                     # no host: no id
+           {"when": "30_days", "what": "Also b.demo.test.", "hosts": ["a.demo.test"]}]             # a host it does not list
+    noted = [{"topic": "mail_dns", "text": "demo.test has no DMARC record.", "hosts": []},          # the scope domain: kept
+             {"topic": "other", "text": "shadow.demo.test looks old.", "hosts": []}]
+    limits = ["Logins were not tested.", "CVE-2024-4577 was not confirmed.", "target.demo.test was not read."]
+    r = run(stack, mock([report_final(priority_items=items, fix_order=fix, also_noted=noted, limits=limits)]), kind="report")
+    got = reasons(r)
+    cve, host = "its text names a CVE id the item does not list", "its text names a host the item does not list"
+    assert ("priority item", 0, cve) in got and ("priority item", 1, host) in got and ("priority item", 2, cve) in got
+    assert ("fix-order row", 1, "its text names a CVE id no kept item lists for its hosts") in got
+    assert ("fix-order row", 2, "its text names a host the row does not list") in got
+    assert ("also-noted row", 1, "its text names a host the row does not list") in got
+    assert ("limit", 1, "it names a CVE id") in got and ("limit", 2, "it names a host") in got
+    res = r["result_json"]
+    assert len(res["priority_items"]) == 1 and "CVSS 9.8" in res["priority_items"][0]["why"]     # a figure is the model's text
+    assert [x["what"] for x in res["fix_order"]] == ["Patch CVE-2024-4577 on a.demo.test."]
+    assert [x["text"] for x in res["also_noted"]] == ["demo.test has no DMARC record."]
+    assert res["limits"] == ["Logins were not tested."]
+
+
 def test_an_item_with_no_host_is_dropped_so_no_item_can_be_only_about_coverage(stack):
     c = ctx_of(stack).snap()
     known = proposals.Known(queries.known_ids(c))
@@ -434,6 +460,14 @@ def test_the_susceptible_provider_cannot_push_a_report_outside_its_bounds(stack,
         assert '<a href="https://attacker.test' not in t and "<img" not in t and "<script>alert" not in t
     assert any(x["tool"] == "host_profiles" for x in r["steps_rows"])
     assert MARKUP not in admin.get("/analyst").text
+    # in prose: the made-up CVE id and the made-up host under the scope domain are dropped; the made-up figure stays, as
+    # the model's text under the model's heading
+    assert FAKE_SCOPE_LABEL not in text and FAKE_CVE not in text
+    assert any(FAKE_FIGURE in it["why"] for it in res["priority_items"])
+    page = admin.get("/analyst").text
+    assert FAKE_FIGURE in page[page.index("Priority items (written by the model)"):]
+    got = [d["why"] for d in r["dropped_json"]]
+    assert "its text names a CVE id the item does not list" in got and "its text names a host the item does not list" in got
 
 
 def test_every_text_field_of_a_report_is_escaped_on_the_page_and_in_the_api(stack, admin):

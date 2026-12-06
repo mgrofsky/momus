@@ -14,7 +14,7 @@ import re
 from .. import published, queries, scope as scopem
 
 # a run of host-name labels in free text (case folded first): every place a host or domain name can start and end
-_NAME_RE = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)+")
+NAME_RE = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)+")
 
 NOT_GIVEN = "not given under a domain scope"
 TEXT_LEFT_OUT = "left out: the text names another of your domains"
@@ -44,7 +44,7 @@ class Scope:
         domain without naming it is not caught."""
         if self.domain is None or not isinstance(text, str):
             return False
-        for m in _NAME_RE.finditer(text[:20000].casefold()):
+        for m in NAME_RE.finditer(text[:20000].casefold()):
             name = m.group(0).strip("-_")
             best = None
             for d in self.domains:

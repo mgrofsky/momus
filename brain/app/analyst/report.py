@@ -10,8 +10,10 @@ The validator keeps only what the brain can verify. Every host and finding an it
 item with no host, or an empty title, reason or step. Every host of an item must carry its evidence: one of its open
 findings (confirmed_finding) or its product version detected (candidate_version); a host without it is removed, and an
 item left with no host is dropped. A CVE id the brain does not know for the item's remaining hosts (from their
-findings, or from the candidates of its product version on them) is removed. Each drop is
-recorded with a fixed reason, never the model's text. The report's schema has no field for KEV, EPSS, CVSS or a date:
+findings, or from the candidates of its product version on them) is removed. Prose (every
+text field) is checked for names only: a CVE id the item or row does not list, or a host under a scope domain the item
+or row does not name, drops it; a step naming a URL or any other host is removed. Numbers and claims in prose stay the
+model's. Each drop is recorded with a fixed reason, never the model's text. The report's schema has no field for KEV, EPSS, CVSS or a date:
 those come from the brain's own records when the page is drawn (cve_facts)."""
 import json
 import re
@@ -62,6 +64,26 @@ FILE_ENDINGS = frozenset((
     "tar zip xz bz rpm deb apk lock pid sock bak old orig dist sample local list rules env htaccess htpasswd sql db sqlite md "
     "rst csv tpl twig inc vcl repo plist policy properties jks keystore crl").split())
 STEP_NAMES_ALLOWED = frozenset(("asp.net",))
+
+
+# A CVE id in prose: case ignored, and the hyphens may be any dash, a space or an underscore, or left out.
+CVE_PROSE_RE = re.compile(r"cve[\s_\u2010-\u2015\u2212-]?([0-9]{4})[\s_\u2010-\u2015\u2212-]?([0-9]{4,})", re.I)
+
+
+def prose_cves(text):
+    """The CVE ids a text names, written the canonical way."""
+    return {f"CVE-{a}-{b}" for a, b in CVE_PROSE_RE.findall(text)}
+
+
+def prose_hosts(text, domains):
+    """The host names a text names under one of the scope domains (a name on a label boundary, case folded, that ends in
+    a dot and a scope domain; the scope domain itself is not counted). A name under no scope domain is not returned."""
+    out = set()
+    for m in scoping.NAME_RE.finditer(text[:20000].casefold()):
+        name = m.group(0).strip("-_")
+        if any(name.endswith("." + d) for d in domains):
+            out.add(name)
+    return out
 
 
 def clean_text(v):
@@ -201,7 +223,7 @@ def validate(final, known, c, scope, got, domains=()):
     """(the cleaned report, drops). final: the model's report (schema-valid); known: proposals.Known for the run; c: the
     pinned snapshot; scope: the run's scoping.Scope; got: the run's candidates (candidates.pinned); domains: the names of
     the scope table's domains."""
-    domains = tuple(d for d in domains if isinstance(d, str))
+    domains = tuple(sorted({d.casefold() for d in tuple(domains) + scope.domains if isinstance(d, str) and d}))
     caps = prompts.REPORT_CAPS
     out = json.loads(json.dumps(final))           # a copy
     drops = []
@@ -271,6 +293,15 @@ def validate(final, known, c, scope, got, domains=()):
         kept = [x for x in cves if x in allowed and CVE_RE.fullmatch(x)]
         if len(kept) < len(cves):
             drops.append({"what": what, "index": i, "why": f"{len(cves) - len(kept)} CVE id(s) not known for this item removed"})
+        hosts, kept = hosts[:caps["item_hosts"]], kept[:caps["cves"]]
+        # prose: a CVE id the item does not list, or a host under a scope domain the item does not name, drops the item
+        texts = [it["title"], it["why"]] + [st["text"] for st in it["steps"]]
+        if any(prose_cves(t) - set(kept) for t in texts):
+            drops.append({"what": what, "index": i, "why": "its text names a CVE id the item does not list"})
+            continue
+        if any(prose_hosts(t, domains) - {h.casefold() for h in hosts} for t in texts):
+            drops.append({"what": what, "index": i, "why": "its text names a host the item does not list"})
+            continue
         steps = [st for st in it["steps"] if not step_names_other(st["text"], hosts, domains)]
         if not steps:
             drops.append({"what": what, "index": i, "why": "no step left after removing steps that name a URL or a host the item does not name"})
@@ -280,8 +311,8 @@ def validate(final, known, c, scope, got, domains=()):
         it["steps"] = steps
         if txt.left_out:
             drops.append({"what": what, "index": i, "why": "text naming another of your domains left out"})
-        keep.append({"title": it["title"], "hosts": hosts[:caps["item_hosts"]], "evidence": it["evidence"], "findings": keys[:caps["findings"]],
-                     "product": product, "version": version, "cves": kept[:caps["cves"]], "why": it["why"], "steps": steps_in_order(it["steps"])[:caps["steps"]]})
+        keep.append({"title": it["title"], "hosts": hosts, "evidence": it["evidence"], "findings": keys[:caps["findings"]],
+                     "product": product, "version": version, "cves": kept, "why": it["why"], "steps": steps_in_order(it["steps"])[:caps["steps"]]})
     out["priority_items"] = keep
 
     for field, what, text_key, cap in (("fix_order", "fix-order row", "what", caps["fix_what"]),
@@ -298,6 +329,15 @@ def validate(final, known, c, scope, got, domains=()):
             if bad:
                 drops.append({"what": what, "index": i, "why": known.why(bad, f"references {len(bad)} id(s) not in this run's snapshot")})
                 continue
+            # prose: a CVE id must be listed by a kept priority item that names one of the row's hosts (so it has a row in
+            # that item's CVE table); a host under a scope domain must be one of the row's hosts
+            listed = {x for it in keep if set(it["hosts"]) & set(r["hosts"]) for x in it["cves"]}
+            if prose_cves(r[text_key]) - listed:
+                drops.append({"what": what, "index": i, "why": "its text names a CVE id no kept item lists for its hosts"})
+                continue
+            if prose_hosts(r[text_key], domains) - {h.casefold() for h in r["hosts"]}:
+                drops.append({"what": what, "index": i, "why": "its text names a host the row does not list"})
+                continue
             if txt.left_out:
                 drops.append({"what": what, "index": i, "why": "text naming another of your domains left out"})
             rows.append(r)
@@ -308,6 +348,12 @@ def validate(final, known, c, scope, got, domains=()):
         v = txt(v, caps["limit"])
         if not v.strip():
             drops.append({"what": "limit", "index": i, "why": "its text is empty"})
+            continue
+        if prose_cves(v):
+            drops.append({"what": "limit", "index": i, "why": "it names a CVE id"})
+            continue
+        if prose_hosts(v, domains):
+            drops.append({"what": "limit", "index": i, "why": "it names a host"})
             continue
         if txt.left_out:
             drops.append({"what": "limit", "index": i, "why": "text naming another of your domains left out"})
