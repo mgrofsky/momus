@@ -45,6 +45,8 @@ pullable from the registry.
 ## The brain and seeder base
 
 `brain/Dockerfile` and `seeder/Dockerfile` start from `python:3.13-slim`, pinned by digest the same way, and move
-with the same steps (Dependabot proposes the new digest). Each build also runs `apt-get upgrade` on the base, so
-Debian security fixes published after the pinned image was built (from `trixie-security`) are in every image,
-whatever the digest. The image scan (`tests/security/run_image_scan.sh`) then sees the fixed packages.
+with the same steps (Dependabot proposes the new digest). When a Debian security fix is published before a new base
+image carries it, both Dockerfiles install the fixed packages at exact versions from `trixie-security`
+(`apt-get install --only-upgrade package=version`), so two builds of the same commit get the same packages. A build
+fails when that version is no longer in the repository. Remove the line once the pinned base ships that version or
+a newer one; the image scan (`tests/security/run_image_scan.sh`) shows whether it does.

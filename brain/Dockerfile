@@ -4,9 +4,10 @@
 # creates it first), with a read-only root filesystem; /data (app database) and /tmp are the only writable places.
 FROM python:3.13-slim@sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50 AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore
-# Debian security fixes published since the pinned base was built (docs/base-image.md)
+# Debian security fixes newer than the pinned base, at exact versions (docs/base-image.md); remove once the base has them
 RUN apt-get update \
- && apt-get -y upgrade --no-install-recommends \
+ && apt-get install -y --no-install-recommends --only-upgrade \
+      openssl=3.5.10-1~deb13u1 libssl3t64=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 \
  && rm -rf /var/lib/apt/lists/*
 RUN groupadd --gid 10001 brain \
  && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin brain \
