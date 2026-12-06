@@ -18,6 +18,7 @@ call: each step the model returns one tool call or its final answer, both checke
   - A report (kind "report", analyst/report.py) has its own limits (steps, output tokens per call, tokens per run, wall
     clock), its own system text and four more tools, writes no proposals, and is never started by the scheduler.
 """
+import dataclasses
 import datetime as dt
 import json
 import sqlite3
@@ -38,12 +39,18 @@ OUTCOMES = {
     "invalid-answers": "Stopped: the model gave too many invalid answers in a row.",
     "refused": "Stopped: the model declined to answer.",
     "provider-error": "Stopped: the model provider failed (see the step).",
+    "output-limit": ("Stopped: the model's answer reached the output token limit of one call "
+                     "(MOMUS_ANALYST_REPORT_MAX_TOKENS_PER_CALL) before it was complete."),
     "snapshot-changed": "Stopped: the snapshot this run started with can no longer be read.",
     "interrupted": "Stopped: the brain was restarted during the run.",
     "abandoned": ("Stopped: the run was still marked running after its time limit plus one request timeout, so it was "
                   "treated as abandoned and the slot was freed."),
     "error": "Stopped: an unexpected error in the brain (logged by type only).",
 }
+# added to the provider's fixed sentence when it rejects a report's request: a model that accepts fewer output tokens per
+# call than the report asks for rejects the request
+REPORT_REJECTED = (" If the model accepts fewer output tokens per call than MOMUS_ANALYST_REPORT_MAX_TOKENS_PER_CALL, "
+                   "lower that setting.")
 _threads = []
 
 
@@ -62,7 +69,8 @@ def tokens_today(db):
 
 def limits(settings, kind="brief"):
     """The limits a run of this kind keeps (stored with the run, and the values its loop enforces). A report has its own
-    steps, output tokens per call, tokens per run and wall clock, and keeps no proposals."""
+    steps, output tokens per call, tokens per run, wall clock and request timeout (never above its wall clock), and
+    keeps no proposals."""
     s = settings
     out = {"max_steps": s.analyst_max_steps, "max_tokens_per_call": s.analyst_max_tokens_per_call,
            "run_token_budget": s.analyst_run_token_budget, "daily_token_budget": s.analyst_daily_token_budget,
@@ -70,7 +78,8 @@ def limits(settings, kind="brief"):
            "timeout_seconds": s.analyst_timeout_seconds, "metadata_only": s.analyst_metadata_only}
     if kind == "report":
         out.update(max_steps=s.analyst_report_max_steps, max_tokens_per_call=s.analyst_report_max_tokens_per_call,
-                   run_token_budget=s.analyst_report_run_token_budget, run_seconds=s.analyst_report_run_seconds, max_proposals=0)
+                   run_token_budget=s.analyst_report_run_token_budget, run_seconds=s.analyst_report_run_seconds, max_proposals=0,
+                   timeout_seconds=min(s.analyst_report_timeout_seconds, s.analyst_report_run_seconds))
     return out
 
 
@@ -121,7 +130,10 @@ def start(settings, db, kind, requested_by, trigger, question=None, address=None
     if tokens_today(db) >= settings.analyst_daily_token_budget:
         raise RunRefused("Today's token budget for the analyst is used up (MOMUS_ANALYST_DAILY_TOKEN_BUDGET).")
     try:
-        prov = provider or factory.build(settings)
+        # a report's provider is built with the report's request timeout (the HTTP client's and Bedrock's read timeouts
+        # are fixed when the client is built)
+        prov = provider or factory.build(settings if kind != "report" else
+                                         dataclasses.replace(settings, analyst_timeout_seconds=limits(settings, kind)["timeout_seconds"]))
     except llm.LLMError as e:
         raise RunRefused(str(e)) from None
     from .. import audit
@@ -129,9 +141,10 @@ def start(settings, db, kind, requested_by, trigger, question=None, address=None
     try:
         # a run still marked running after its time limit plus one request timeout never returned (a provider that
         # kept the answer open, a failure handler that could not write): it is abandoned and the slot freed. A report
-        # keeps its own, longer time limit.
+        # keeps its own, longer time limit and request timeout.
         stale = dbm.iso(dbm.now() - dt.timedelta(seconds=settings.analyst_run_seconds + settings.analyst_timeout_seconds))
-        stale_report = dbm.iso(dbm.now() - dt.timedelta(seconds=settings.analyst_report_run_seconds + settings.analyst_timeout_seconds))
+        stale_report = dbm.iso(dbm.now() - dt.timedelta(seconds=settings.analyst_report_run_seconds
+                                                        + limits(settings, "report")["timeout_seconds"]))
         db.execute("UPDATE agent_runs SET status='failed', outcome='abandoned', finished_at=?, error=? "
                    "WHERE status='running' AND ((kind='report' AND started_at < ?) OR (kind IS NOT 'report' AND started_at < ?))",
                    (dbm.iso(), OUTCOMES["abandoned"], stale_report, stale))
@@ -250,7 +263,7 @@ class _Run:
             if tokens_today(self.db) >= s.analyst_daily_token_budget:
                 return self.finish("daily-budget", facts=facts, invalid=invalid_total)
             user = prompts.user_text(self.kind, task, notes, self.transcript, s.analyst_metadata_only)
-            self.p.timeout_seconds = max(1, int(min(s.analyst_timeout_seconds, lim["run_seconds"] - elapsed)))
+            self.p.timeout_seconds = max(1, int(min(lim["timeout_seconds"], lim["run_seconds"] - elapsed)))
             max_out = max(1, min(lim["max_tokens_per_call"], lim["run_token_budget"] - self.used()))
             self.message(step, "user", user)
             try:
@@ -259,6 +272,11 @@ class _Run:
                 tin, tout = llm.tokens_of(e)
                 self.tin += tin
                 self.tout += tout
+                if self.kind == "report" and isinstance(e, llm.OutputLimit):
+                    # a report cut at the output limit ends here: the same request would be cut again. A brief or a chat
+                    # treats it like any cut-short answer (below).
+                    self.step_row(step, "error", tin=tin, tout=tout, error=OUTCOMES["output-limit"])
+                    return self.finish("output-limit", facts=facts, invalid=invalid_total)
                 invalid_row += 1
                 invalid_total += 1
                 self.step_row(step, "invalid", tin=tin, tout=tout, error=str(e))
@@ -278,8 +296,9 @@ class _Run:
                 tin, tout = llm.tokens_of(e)
                 self.tin += tin
                 self.tout += tout
-                self.step_row(step, "error", tin=tin, tout=tout, error=str(e))
-                return self.finish("provider-error", error=str(e), facts=facts, invalid=invalid_total)
+                err = str(e) + (REPORT_REJECTED if self.kind == "report" and isinstance(e, llm.RequestRejected) else "")
+                self.step_row(step, "error", tin=tin, tout=tout, error=err)
+                return self.finish("provider-error", error=err, facts=facts, invalid=invalid_total)
             self.tin += res.tokens_in
             self.tout += res.tokens_out
             self.message(step, "assistant", res.text)

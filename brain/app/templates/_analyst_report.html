@@ -20,25 +20,25 @@
 <h3>Priority items (written by the model)</h3>
 {% if r.result.priority_items %}<ol>{% for it in r.result.priority_items %}
 <li><strong class="pre">{{ it.title[:160] }}</strong>
-<div class="note">Hosts: {% for h in it.hosts[:8] %}<code>{{ h }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.
+<div class="note">Hosts: {% for h in it.hosts[:5] %}<code>{{ h }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.
 Evidence: {{ {"confirmed_finding": "confirmed by findings in the scan", "candidate_version": "software version the scan detected, with candidate CVEs (possible, not confirmed)"}.get(it.evidence, "-") }}.
 {% if it.product %}Software: {{ (r.product_names or {}).get(it.product, it.product) }} {{ it.version }}.{% endif %}
-{% if it.findings %}Findings: {% for k in it.findings[:8] %}<code>{{ k }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.{% endif %}</div>
+{% if it.findings %}Findings: {% for k in it.findings[:5] %}<code>{{ k }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.{% endif %}</div>
 {% if it.cves %}<div class="scroll"><table><thead><tr><th>CVE</th><th>Known exploited</th><th class="num">EPSS</th><th>Severity (CVSS)</th><th>Published</th></tr></thead><tbody>
 {% for x in it.cves[:8] %}{% set f = cf.get(x) or {} %}<tr><td><code>{{ x }}</code></td><td>{% if f.known_exploited %}yes{% if f.kev_added %}, added {{ f.kev_added }}{% endif %}{% else %}no{% endif %}</td>
 <td class="num">{{ "%.3f"|format(f.epss) if f.epss is number else "-" }}</td><td>{{ f.severity or "-" }}{% if f.cvss is number %} ({{ f.cvss }}){% endif %}</td><td>{{ f.published or "-" }}</td></tr>{% endfor %}
 </tbody></table></div>{% endif %}
-<div class="pre">{{ it.why[:600] }}</div>
+<div class="pre">{{ it.why[:500] }}</div>
 <p class="note">{{ r.step_warning }}</p>
-<ol>{% for st in it.steps[:6] %}<li><span class="note">{{ {"this_week": "This week", "confirm": "Confirm on the host", "lasting_fix": "Lasting fix"}.get(st.when, "") }}:</span> <code class="pre">{{ st.text[:300] }}</code></li>{% endfor %}</ol>
+<ol>{% for st in it.steps[:5] %}<li><span class="note">{{ {"this_week": "This week", "confirm": "Confirm on the host", "lasting_fix": "Lasting fix"}.get(st.when, "") }}:</span> <code class="pre">{{ st.text[:250] }}</code></li>{% endfor %}</ol>
 </li>{% endfor %}</ol>{% else %}<p class="note">None.</p>{% endif %}
 <h3>Fix order (written by the model)</h3>
 {% if r.result.fix_order %}<div class="scroll"><table><thead><tr><th>When</th><th>What</th><th>Hosts</th></tr></thead><tbody>
-{% for x in r.result.fix_order[:8] %}<tr><td class="nowrap">{{ {"this_week": "This week", "30_days": "Within 30 days", "90_days": "Within 90 days"}.get(x.when, "") }}</td><td class="pre">{{ x.what[:200] }}</td>
-<td>{% for h in x.hosts[:5] %}<code>{{ h }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>{% endfor %}
+{% for x in r.result.fix_order[:6] %}<tr><td class="nowrap">{{ {"this_week": "This week", "30_days": "Within 30 days", "90_days": "Within 90 days"}.get(x.when, "") }}</td><td class="pre">{{ x.what[:200] }}</td>
+<td>{% for h in x.hosts[:3] %}<code>{{ h }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<p class="note">None.</p>{% endif %}
 <h3>Also noted (written by the model)</h3>
-{% if r.result.also_noted %}<ul>{% for x in r.result.also_noted[:6] %}<li><span class="note">{{ {"certificate": "Certificate", "mail_dns": "Mail and DNS", "end_of_life": "End of life", "other": "Other"}.get(x.topic, "") }}{% if x.hosts %} ({% for h in x.hosts[:5] %}<code>{{ h }}</code>{% if not loop.last %}, {% endif %}{% endfor %}){% endif %}:</span>
+{% if r.result.also_noted %}<ul>{% for x in r.result.also_noted[:4] %}<li><span class="note">{{ {"certificate": "Certificate", "mail_dns": "Mail and DNS", "end_of_life": "End of life", "other": "Other"}.get(x.topic, "") }}{% if x.hosts %} ({% for h in x.hosts[:3] %}<code>{{ h }}</code>{% if not loop.last %}, {% endif %}{% endfor %}){% endif %}:</span>
 <span class="pre">{{ x.text[:400] }}</span></li>{% endfor %}</ul>{% else %}<p class="note">None.</p>{% endif %}
 {% endif %}
 <h3>Limits</h3>

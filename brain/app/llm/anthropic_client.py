@@ -13,15 +13,15 @@ HTTP: the SDK gets an HTTP client built here: trust_env=False, so no proxy, CA b
 netrc variable has any effect; follow_redirects=False, so a redirect answer is an error, never followed with the key;
 the proxy is MOMUS_ANALYST_PROXY when set (passed explicitly), else none. Variables the SDK reads at import or that no
 constructor argument overrides (its log level, extra headers, tracing) are removed at start-up (envguard.py)."""
-from .base import (check_failed, AuthError, BadModel, BadResponse, LLMError, NotConfigured, Provider, RateLimited, Refused,
-                   RequestRejected, Timeout, Unavailable, by_status, log_failure, spent, status_of)
+from .base import (check_failed, AuthError, BadModel, BadResponse, LLMError, NotConfigured, OutputLimit, Provider, RateLimited,
+                   Refused, RequestRejected, Timeout, Unavailable, by_status, log_failure, spent, status_of)
 from .schema import wire
 
 NAME = "anthropic"
 BASE_URL = "https://api.anthropic.com"
 NO_KEY = "The Anthropic adapter needs MOMUS_ANALYST_API_KEY or MOMUS_ANALYST_API_KEY_FILE. It never uses ANTHROPIC_API_KEY."
 _COMPLETE = ("end_turn", "stop_sequence")
-_TRUNCATED = ("max_tokens", "model_context_window_exceeded")
+_OUTPUT_LIMIT = ("max_tokens",)
 
 
 def _sdk():
@@ -82,7 +82,9 @@ class AnthropicProvider(Provider):
         stop = getattr(msg, "stop_reason", None)
         if stop == "refusal":
             raise spent(Refused(), tin, tout)
-        if stop in _TRUNCATED or stop not in _COMPLETE:
+        if stop in _OUTPUT_LIMIT:
+            raise spent(OutputLimit(), tin, tout)
+        if stop not in _COMPLETE:                   # model_context_window_exceeded, pause_turn, tool_use, unknown
             raise spent(BadResponse(), tin, tout)
         text = "".join(b.text for b in (getattr(msg, "content", None) or [])
                        if getattr(b, "type", None) == "text" and isinstance(getattr(b, "text", None), str))

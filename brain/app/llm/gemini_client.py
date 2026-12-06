@@ -14,8 +14,8 @@ HTTP: the SDK gets an HTTP client built here: trust_env=False, so no proxy, CA b
 netrc variable has any effect; follow_redirects=False, so a redirect answer is an error, never followed with the key;
 the proxy is MOMUS_ANALYST_PROXY when set (passed explicitly), else none. Variables the SDK reads at import or that no
 constructor argument overrides (its log level, extra headers, tracing) are removed at start-up (envguard.py)."""
-from .base import (check_failed, AuthError, BadModel, BadResponse, NotConfigured, Provider, RateLimited, Refused, Timeout,
-                   Unavailable, by_status, log_failure, spent, status_of)
+from .base import (check_failed, AuthError, BadModel, BadResponse, NotConfigured, OutputLimit, Provider, RateLimited, Refused,
+                   Timeout, Unavailable, by_status, log_failure, spent, status_of)
 from .schema import wire
 
 NAME = "gemini"
@@ -23,7 +23,7 @@ BASE_URL = "https://generativelanguage.googleapis.com/"
 NO_KEY = ("The Gemini adapter needs MOMUS_ANALYST_API_KEY or MOMUS_ANALYST_API_KEY_FILE. It never uses GEMINI_API_KEY, "
           "GOOGLE_API_KEY or Google Cloud credentials.")
 _COMPLETE = ("STOP",)
-_TRUNCATED = ("MAX_TOKENS",)
+_OUTPUT_LIMIT = ("MAX_TOKENS",)
 _DECLINED = ("SAFETY", "RECITATION", "LANGUAGE", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY",
              "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION", "MODEL_ARMOR")
 
@@ -111,6 +111,8 @@ class GeminiProvider(Provider):
         finish = _name(getattr(c, "finish_reason", None))
         if finish in _DECLINED:
             raise spent(Refused(), tin, tout)
+        if finish in _OUTPUT_LIMIT:
+            raise spent(OutputLimit(), tin, tout)
         if finish not in _COMPLETE:
             raise spent(BadResponse(), tin, tout)
         text = "".join(p.text for p in (getattr(getattr(c, "content", None), "parts", None) or [])

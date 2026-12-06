@@ -81,6 +81,7 @@ REPORT_STEPS = (("search_findings", {"state": "open", "limit": 20}), ("stack_sum
 
 
 def report_agent(user):
+    from ..analyst.prompts import REPORT_CAPS as C
     tx = user.split("TRANSCRIPT", 1)[-1]
     for tool, args in REPORT_STEPS:
         if f"you called {tool} with" not in tx:
@@ -108,21 +109,21 @@ def report_agent(user):
     sw_hosts = [x["hostname"] for x in sw.get("hosts") or [] if isinstance(x.get("hostname"), str)]
     if pick and sw_hosts:
         name = pick.get("product_name") or pick["product"]
-        items.append({"title": f"{name} {pick['version']} on {len(sw_hosts[:8])} host(s) has candidate CVEs",
-                      "hosts": sw_hosts[:8], "evidence": "candidate_version", "findings": [], "product": pick["product"],
+        items.append({"title": f"{name} {pick['version']} on {len(sw_hosts[:C['item_hosts']])} host(s) has candidate CVEs",
+                      "hosts": sw_hosts[:C["item_hosts"]], "evidence": "candidate_version", "findings": [], "product": pick["product"],
                       "version": pick["version"], "cves": cves[:5],
                       "why": f"Mock analyst: the scan read {name} {pick['version']}, a version that published CVE records list. "
                              "These are possible, not confirmed.",
                       "steps": [{"when": "this_week", "text": "Limit who can reach the service until it is upgraded."},
                                 {"when": "confirm", "text": f"Check the installed {name} version on each host."},
                                 {"when": "lasting_fix", "text": f"Upgrade {name} to a supported release."}]})
-        fix.append({"when": "this_week", "what": f"Confirm and upgrade {name} {pick['version']}.", "hosts": sw_hosts[:5]})
+        fix.append({"when": "this_week", "what": f"Confirm and upgrade {name} {pick['version']}.", "hosts": sw_hosts[:C["row_hosts"]]})
     by_host = {}
     for f in found:
         if isinstance(f.get("hostname"), str) and f.get("finding_key"):
             by_host.setdefault(f["hostname"], []).append(f["finding_key"])
     for h, keys in list(by_host.items())[:3]:
-        items.append({"title": f"Open findings on {h}", "hosts": [h], "evidence": "confirmed_finding", "findings": keys[:8],
+        items.append({"title": f"Open findings on {h}", "hosts": [h], "evidence": "confirmed_finding", "findings": keys[:C["findings"]],
                       "product": "", "version": "", "cves": [],
                       "why": "Mock analyst: the scan has open findings on this host.",
                       "steps": [{"when": "this_week", "text": "Review each finding's stored evidence."},
@@ -132,7 +133,7 @@ def report_agent(user):
     certs = ((results(user, "expiring_certificates") or [None])[-1] or {}).get("certificates") or []
     if certs:
         noted.append({"topic": "certificate", "text": "Mock analyst: a certificate expires soon; renew it before it does.",
-                      "hosts": [c["hostname"] for c in certs[:5] if isinstance(c.get("hostname"), str)]})
+                      "hosts": [c["hostname"] for c in certs[:C["row_hosts"]] if isinstance(c.get("hostname"), str)]})
     if ((results(user, "domain_posture") or [None])[-1] or {}).get("domains"):
         noted.append({"topic": "mail_dns", "text": "Mock analyst: review the SPF, DMARC and CAA settings of each domain.", "hosts": []})
     return final_answer("report", {"priority_items": items, "fix_order": fix, "also_noted": noted, "limits": []})

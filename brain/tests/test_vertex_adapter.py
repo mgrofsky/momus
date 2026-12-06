@@ -521,7 +521,7 @@ def test_text_answers_and_thought_parts(wire, rsa_key):
 
 
 @pytest.mark.parametrize("resp,want", [
-    (answer(finish="MAX_TOKENS"), base.BadResponse), (answer(finish="SAFETY"), base.Refused), (answer(finish="RECITATION"), base.Refused),
+    (answer(finish="MAX_TOKENS"), base.OutputLimit), (answer(finish="SAFETY"), base.Refused), (answer(finish="RECITATION"), base.Refused),
     (answer(finish="PROHIBITED_CONTENT"), base.Refused), (answer(block="SAFETY"), base.Refused), (answer(finish="OTHER"), base.BadResponse),
     ({"candidates": [], "usageMetadata": {"promptTokenCount": 3}}, base.BadResponse), (answer(text=None), base.BadResponse),
     (answer(text="   "), base.BadResponse), (answer(text="not json at all"), base.BadResponse), ([1, 2], base.BadResponse),

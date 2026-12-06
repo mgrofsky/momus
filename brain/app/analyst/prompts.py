@@ -101,8 +101,8 @@ FINAL = {
 # The report's caps (validated here, checked again by analyst/report.py and on the page). A report at every cap is
 # measured by test_analyst_report.py: it must fit one answer (llm.schema.MAX_ANSWER_CHARS) and the report's output
 # tokens per call (MOMUS_ANALYST_REPORT_MAX_TOKENS_PER_CALL) with room to spare.
-REPORT_CAPS = {"items": 8, "item_hosts": 8, "findings": 8, "cves": 8, "title": 160, "why": 600, "steps": 6, "step": 300,
-               "fix_order": 8, "fix_what": 200, "row_hosts": 5, "also_noted": 6, "noted_text": 400, "limits": 4, "limit": 200,
+REPORT_CAPS = {"items": 6, "item_hosts": 5, "findings": 5, "cves": 8, "title": 160, "why": 500, "steps": 5, "step": 250,
+               "fix_order": 6, "fix_what": 200, "row_hosts": 3, "also_noted": 4, "noted_text": 400, "limits": 4, "limit": 200,
                "host": 253, "key": 64, "version": 32, "cve": 20}
 EVIDENCE = ("confirmed_finding", "candidate_version")
 STEP_WHEN = ("this_week", "confirm", "lasting_fix")
