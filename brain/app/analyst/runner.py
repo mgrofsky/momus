@@ -273,10 +273,12 @@ class _Run:
                 self.tin += tin
                 self.tout += tout
                 if self.kind == "report" and isinstance(e, llm.OutputLimit):
-                    # a report cut at the output limit ends here: the same request would be cut again. A brief or a chat
+                    # a report cut at the output limit ends here: the same request would be cut again. When the request's
+                    # limit was what was left of the run's token budget, the budget is the reason. A brief or a chat
                     # treats it like any cut-short answer (below).
-                    self.step_row(step, "error", tin=tin, tout=tout, error=OUTCOMES["output-limit"])
-                    return self.finish("output-limit", facts=facts, invalid=invalid_total)
+                    why = "run-budget" if max_out < lim["max_tokens_per_call"] else "output-limit"
+                    self.step_row(step, "error", tin=tin, tout=tout, error=OUTCOMES[why])
+                    return self.finish(why, facts=facts, invalid=invalid_total)
                 invalid_row += 1
                 invalid_total += 1
                 self.step_row(step, "invalid", tin=tin, tout=tout, error=str(e))

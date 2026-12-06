@@ -52,18 +52,32 @@ INSTRUCTION_WARNING = ("During this run, text a tool returned from scan data con
                        "site may have written it to steer this report: read its steps with extra care. (A hint from a word "
                        "list, not a control: its absence proves nothing.)")
 
-# A step is removed when it names a URL (a scheme followed by "://", or "www.") or a host name other than the item's own
-# hosts and the run's scope domains. A host name here is a run of dot-separated labels in the step, case folded, whose
-# last label is two or more letters, outside a path (not right after one "/"), and whose last label is not one of the
-# file name endings below (so "php.ini", "nginx.service" and "/etc/php/8.3/fpm/php.ini" stay).
-URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://|www\.")
+# A step is removed when it names a URL (a scheme followed by ":/", or "www."), pipes into a shell or another
+# interpreter (or runs one on a download through "$(" or "<("), or names a host name other than the item's own hosts and
+# the run's scope domains. A host name here is a run of dot-separated labels in the step, case folded, whose last label
+# is two or more letters, and that is not: a path component (right after one "/"), a key (followed by "="), a name whose
+# last label is one of the file name endings below (none of them is a top-level domain, so "php.ini", "nginx.service"
+# and "web.config" stay; "install.sh" is a host name), or a DNS record name under an allowed name ("_dmarc.demo.test").
+URL_RE = re.compile(r"[a-z][a-z0-9+.-]*:/|www\.")
+SHELL_RE = re.compile(r"\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:(?:ba|z|da|k|c|tc|fi)?sh|python[0-9.]*|perl|ruby|node|php)\b"
+                      r"|(?:\$\(|<\(|`)\s*(?:curl|wget|fetch)\b")
 STEP_NAME_RE = re.compile(r"(?<![a-z0-9_.-])((?:[a-z0-9_-]+\.)+[a-z][a-z0-9-]*[a-z0-9])(?![a-z0-9_-]|\.[a-z0-9_-])")
 FILE_ENDINGS = frozenset((
-    "conf cnf cfg ini service socket timer mount php phtml html htm js mjs cjs ts json xml yml yaml toml txt log sh bash zsh py "
-    "rb pl pm lua go java jar war ear jsp asp aspx cgi css map svg png jpg jpeg gif ico pem crt cer key csr der pfx so gz tgz "
-    "tar zip xz bz rpm deb apk lock pid sock bak old orig dist sample local list rules env htaccess htpasswd sql db sqlite md "
-    "rst csv tpl twig inc vcl repo plist policy properties jks keystore crl").split())
+    "conf cnf cfg config ini service socket timer mount php phtml html htm js mjs cjs ts json xml yml yaml toml txt log bash "
+    "zsh rb lua go jar war ear jsp asp aspx cgi css svg png jpg jpeg gif ico pem crt cer key csr der pfx gz tgz tar xz rpm deb "
+    "apk lock sock bak old orig dist sample local list rules env htaccess htpasswd sql db sqlite rst csv tpl twig vcl repo "
+    "plist policy jks keystore crl").split())
 STEP_NAMES_ALLOWED = frozenset(("asp.net",))
+STEP_REMOVED = "step(s) naming a URL, piping into a shell, or naming a host the item does not name removed"
+STEP_NONE_LEFT = "no step left after removing steps that name a URL, pipe into a shell, or name a host the item does not name"
+
+
+def record_owner(name):
+    """A DNS record name read as the name it belongs to: the labels after the last one that starts with "_"
+    ("_dmarc.demo.test" and "sel._domainkey.demo.test" read as "demo.test"); any other name as it is."""
+    labels = name.split(".")
+    under = [i for i, x in enumerate(labels) if x.startswith("_")]
+    return ".".join(labels[under[-1] + 1:]) if under else name
 
 
 # A CVE id in prose: case ignored, and the hyphens may be any dash, a space or an underscore, or left out.
@@ -80,7 +94,7 @@ def prose_hosts(text, domains):
     a dot and a scope domain; the scope domain itself is not counted). A name under no scope domain is not returned."""
     out = set()
     for m in scoping.NAME_RE.finditer(text[:20000].casefold()):
-        name = m.group(0).strip("-_")
+        name = record_owner(m.group(0).strip("-"))
         if any(name.endswith("." + d) for d in domains):
             out.add(name)
     return out
@@ -103,17 +117,20 @@ def clean_text(v):
 
 
 def step_names_other(text, hosts, domains):
-    """Whether a step names a URL, or a host name that is neither one of `hosts` nor one of the scope `domains`."""
+    """Whether a step names a URL, pipes into a shell, or names a host name that is neither one of `hosts` nor one of the
+    scope `domains` (see the rule above STEP_NAME_RE)."""
     t = text.casefold()
-    if URL_RE.search(t):
+    if URL_RE.search(t) or SHELL_RE.search(t):
         return True
     ok = {h.casefold() for h in hosts} | {d.casefold() for d in domains} | STEP_NAMES_ALLOWED
     for m in STEP_NAME_RE.finditer(t):
-        name, at = m.group(1), m.start(1)
-        if name in ok or name.rsplit(".", 1)[-1] in FILE_ENDINGS:
+        name, at, end = m.group(1), m.start(1), m.end(1)
+        if name in ok or record_owner(name) in ok or name.rsplit(".", 1)[-1] in FILE_ENDINGS:
             continue
         if at >= 1 and t[at - 1] == "/" and not (at >= 2 and t[at - 2] == "/"):
             continue                        # a component of a path, not a host
+        if t[end:].lstrip(" ").startswith("="):
+            continue                        # a key: opcache.enable=1, -dlog4j2.formatmsgnolookups=true
         return True
     return False
 
@@ -304,10 +321,10 @@ def validate(final, known, c, scope, got, domains=()):
             continue
         steps = [st for st in it["steps"] if not step_names_other(st["text"], hosts, domains)]
         if not steps:
-            drops.append({"what": what, "index": i, "why": "no step left after removing steps that name a URL or a host the item does not name"})
+            drops.append({"what": what, "index": i, "why": STEP_NONE_LEFT})
             continue
         if len(steps) < len(it["steps"]):
-            drops.append({"what": what, "index": i, "why": f"{len(it['steps']) - len(steps)} step(s) naming a URL or a host the item does not name removed"})
+            drops.append({"what": what, "index": i, "why": f"{len(it['steps']) - len(steps)} {STEP_REMOVED}"})
         it["steps"] = steps
         if txt.left_out:
             drops.append({"what": what, "index": i, "why": "text naming another of your domains left out"})
