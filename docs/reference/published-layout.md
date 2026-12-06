@@ -34,8 +34,8 @@ In the examples on this page, dates are written `YYYY-MM-DD` with only the day f
 | Path | Written when | Format | Brain read limits | Kept |
 |---|---|---|---|---|
 | `scanner.json` | When idle, about every 30 seconds. When a job starts and ends. While a job runs, at every phase change and at least every 30 seconds. | `momus-scanner-v1`, [below](#scannerjson) | 256 KiB | overwritten |
-| `scope_status.json` | When the job runner starts; after a job's scope is written; and when a job ends (a `full` or `recheck` job rejected for its approval writes no scope and does not rewrite it) | `momus-scope-status-v1`, [below](#scope_statusjson) | 1 MiB; first 1,000 domains | overwritten |
-| `held_back.json` | After the recon step of every `full` and `recheck` job, whether or not recon succeeded. Absent until the first one. | `momus-held-back-v1`, [below](#held_backjson) | 4 MiB; first 5,000 hosts and 1,000 domains | overwritten |
+| `scope_status.json` | When the job runner starts; after a job's scope is written; and when a job ends | `momus-scope-status-v1`, [below](#scope_statusjson) | 1 MiB; first 1,000 domains | overwritten |
+| `held_back.json` | After the recon step of every `full` and `recheck` job, whether or not recon succeeded. Absent until the first one. | `momus-held-back-v2`, [below](#held_backjson) | 4 MiB; first 5,000 hosts | overwritten |
 | `status/<key>.json` | For every job file the scanner sees (a `cve-check` job's status adds `cve_check`: per CVE id the template files run and the host positions that matched and that did not complete, per host position one outcome word; see the job format reference), at every change of its status; while recon runs, also when its live progress changes (at most every 2 seconds), and every 10 seconds when the runner reads recon's current phase from its log, whether or not that changed. `<key>` is the job id, or `invalid-<16 hex>` for a file whose name is not a valid job id. | `momus-status-v1`, see the job format reference; its `progress` object [below](#live-progress-in-status-files) | 64 KiB per file; the newest 300 files (by modification time) for lists; a single job's status is read by its id | never removed |
 | `snapshots/<run id>.sqlite` | After the ingest step of every `inventory`, `full`, `recheck`, and `cve-check` job | SQLite database: a copy of the scan database made with SQLite's backup API, checked with `PRAGMA integrity_check` before it is renamed into place (a failed check fails the job and publishes nothing); mode 644 | only the file `latest.json` names; at most `MOMUS_SNAPSHOT_MAX_MB` (default 512, allowed 16 to 4096) | the newest `SCAN_KEEP_SNAPSHOTS` files by modification time (default 10, at least 1), always including the one `latest.json` names; pruned after each snapshot and by each `retention` job |
 | `snapshots/latest.json` | After each snapshot | `momus-snapshot-v1`, [below](#snapshotslatestjson) | 64 KiB | overwritten |
@@ -72,13 +72,13 @@ brain does with it:
 |---|---|---|
 | `phases` | a list; the first 40 entries are read; an entry is kept only when `key` is one of the fixed phase keys (each once) and `state` one of `waiting`, `running`, `done`, `skipped`, `failed` | one row per lane on the job's page, in order, with a fixed label per key |
 | lane `tool` | one of the fixed tool keys, kept on a `running` lane only | the tool name |
-| lane `skip` | one of `inventory`, `no-approval`, `lab`, `not-run`, kept on a `skipped` lane only | a fixed sentence per reason |
+| lane `skip` | one of `inventory`, `lab`, `not-run`, `cancelled`, kept on a `skipped` lane only | a fixed sentence per reason |
 | `started_at`, `ended_at` | the time pattern `YYYY-MM-DDTHH:MM:SSZ` | the start, and the duration |
 | `counts`, lane `counts`, each domain's counts | allowlisted keys only, integers (not booleans, floats or strings) clamped to 0 to 10^9 | numbers |
 | `domains` | at most 200 entries (more: none are read, and the omission is shown); each key a valid lower-case domain name | only for a domain the brain's own scope lists, under the brain's own copy of the name |
 | `domains_omitted` | `true` or absent | a note that the per-domain counts were left out |
 
-Lists of jobs (the Runs page, the JSON API, the inventories offered for approval) never carry `progress`: only a
+Lists of jobs (the Runs page and the JSON API) never carry `progress`: only a
 single job's page reads it. Anything else in the object is dropped; a `progress` that is missing or of another shape gives a page without lanes,
 never an error. No host name is published in `progress`: per-domain counts are numbers under the verified scope domain
 names, which `scope_status.json` already lists.
@@ -148,39 +148,25 @@ whose last verification is at most 7 days old.
 
 ## `held_back.json`
 
-The hosts and domains the latest `full` or `recheck` run kept from active checks (port scan, TLS scan, templates),
-so an admin can review them and approve a newer inventory.
+The hosts the latest `full` or `recheck` run held back from active checks (port scan, TLS scan, templates) because no
+admin has approved them, so the Scope page can list them for approval.
 
 | Key | Type | Values |
 |---|---|---|
-| `schema` | string | `"momus-held-back-v1"` |
+| `schema` | string | `"momus-held-back-v2"` |
 | `updated_at` | string | time of this write |
 | `run_id` | string | the run this file describes |
-| `inventory_run` | string or `null` | the approved inventory the run compared against; `null` when the run had no valid approval or stopped before the active phases |
-| `hosts` | list | one object per held-back live host, sorted by host name; `[]` when `inventory_run` is `null` |
-| `domains` | list | one object per scope domain held back as a whole; `[]` when `inventory_run` is `null` |
+| `hosts` | list | one object per live host waiting for approval, sorted by host name, at most 5,000; `[]` when none, and when the run stopped before the hold-back |
 
-Each `hosts` entry: `host` (a host name), `reason` (one of the codes below), `approved_ips` (the addresses the approved
-inventory listed for the host; empty when it did not list the host), `current_ips` (the addresses this run saw). Each
-address list holds validated IP addresses, sorted, taken from at most the first 64 entries.
-
-| `reason` | Meaning |
-|---|---|
-| `new-since-approved-inventory` | the approved inventory did not list the host |
-| `address-changed` | the host has an address the inventory did not list for it, and that address is in neither the owned ranges nor the provider ranges. Not applied to a host the inventory classed `cdn_fronted` or `third_party` by its CNAME target while it stays in one of those classes with a CNAME under the same provider suffix. |
-| `domain-not-in-approved-inventory` | the host's domain is in the scope and DNS-verified, but the approved inventory did not cover it |
-
-Each `domains` entry: `domain` and `reason` (always `domain-not-in-approved-inventory`). Every name under such a domain
-is refused by every active phase, whether or not it is listed in `hosts`; only live hosts are listed. The brain shows a
-reason it does not know as "unknown reason".
+Each `hosts` entry: `host` (a host name), `reason` (always `not-approved`: the host is classed `unverified`, with no
+address in an owned range, no provider match, and a name that is not in the approved hosts), and `ips` (the addresses
+this run saw: validated IP addresses, sorted, taken from at most the first 64 entries). The brain reads only this
+schema, and shows a reason it does not know as "unknown reason".
 
 ```json
-{"domains": [{"domain": "new.example.test", "reason": "domain-not-in-approved-inventory"}],
- "hosts": [{"approved_ips": [], "current_ips": ["192.0.2.20"], "host": "app.example.test", "reason": "new-since-approved-inventory"},
-           {"approved_ips": ["192.0.2.7"], "current_ips": ["192.0.2.9"], "host": "shop.example.test", "reason": "address-changed"},
-           {"approved_ips": [], "current_ips": ["192.0.2.44"], "host": "www.new.example.test", "reason": "domain-not-in-approved-inventory"}],
- "inventory_run": "inv-20300101-100000-d4e5f6", "run_id": "full-20300102-100000-0a1b2c",
- "schema": "momus-held-back-v1", "updated_at": "YYYY-MM-02T10:41:07Z"}
+{"hosts": [{"host": "app.example.test", "ips": ["192.0.2.20"], "reason": "not-approved"},
+           {"host": "shop.example.test", "ips": ["192.0.2.9", "2001:db8::9"], "reason": "not-approved"}],
+ "run_id": "full-20300102-100000-0a1b2c", "schema": "momus-held-back-v2", "updated_at": "YYYY-MM-02T10:41:07Z"}
 ```
 
 ## `snapshots/latest.json`
@@ -347,8 +333,7 @@ brain has no access to them.
 |---|---|
 | `state/install_secret` | The install secret: 32 random bytes as hex, created on first start, mode 600 in a folder of mode 700. Every DNS proof token is derived from it. If it is lost, a new one is created and every domain must publish a new TXT record. |
 | `state/finished/<key>.json` | The record of every final job status; a job id recorded here never runs again (see the job format reference) |
-| `state/approved_inventory.json` | A copy of the inventory named by the last accepted approval, mode 600, so the approval survives retention of that run's folder |
-| `scope` | The current scope (a link to a generation under `scope.d/`): the domain, exclusion, range, and host lists, the profiles, the ownership entries with their verification state, and the bound approval |
+| `scope` | The current scope (a link to a generation under `scope.d/`): the domain, exclusion, range, and host lists, the profiles, and the ownership entries with their verification state |
 | `runs/<run id>/` | Raw tool output and logs of each run, including response bodies and tool error logs. Removed by `retention` jobs, except the most recent full run and any run that a recheck uses as its base. |
 | `data/scan.sqlite` | The live scan database. Only snapshot copies are published. |
 | `reports/` | The report files before they are copied to the published folder |

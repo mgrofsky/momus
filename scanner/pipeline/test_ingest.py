@@ -41,6 +41,30 @@ class TestNormNuclei(unittest.TestCase):
         out = list(I.norm_nuclei(d, {}))
         self.assertEqual([(k, h, p.get("template")) for k, h, p in out], [("tech", "www.example.test", "tech-detect")])
 
+    def test_a_waiting_host_is_never_a_sibling_a_finding_or_an_error_is_carried_to(self):
+        d = self.run_dir([rec("exposed-panel", "www.example.test", "high", tags=("panel",), matched="https://www.example.test/")],
+                         "nuclei_owned.jsonl")
+        with open(os.path.join(d, "nuclei_groups.json"), "w") as f:
+            json.dump({"https://www.example.test": ["https://www.example.test", "https://a.example.test", "https://b.example.test"]}, f)
+        with open(os.path.join(d, "nuclei_errors_generic.jsonl"), "w") as f:
+            f.write(json.dumps({"template": "/t/x.yaml", "input": "https://www.example.test/", "address": "www.example.test:443",
+                                "kind": "network-temporary-error"}) + "\n")
+        held = {"run_id": os.path.basename(d), "hosts": {"a.example.test": "not-approved"}, "addresses": {}, "scanned": 2,
+                "domains": {"scanned": ["example.test"], "pending": []}}
+        with open(os.path.join(d, "held_back.json"), "w") as f:
+            json.dump(held, f)
+        (f1,) = [p for k, _, p in I.norm_nuclei(d, {}) if k == "finding"]
+        self.assertEqual(f1["raw"]["siblings"], ["b.example.test"])
+        self.assertNotIn("a.example.test", f1["description"])
+        errs = I.load_nuclei_errors(d)["http"]
+        self.assertIn("b.example.test", errs)
+        self.assertNotIn("a.example.test", errs)
+        with open(os.path.join(d, "held_back.json"), "w") as f:              # a file of another shape: nothing is carried
+            json.dump({**held, "hosts": None}, f)
+        (f1,) = [p for k, _, p in I.norm_nuclei(d, {}) if k == "finding"]
+        self.assertEqual(f1["raw"]["siblings"], [])
+        self.assertEqual(set(I.load_nuclei_errors(d)["http"]), {"www.example.test"})
+
     def test_real_finding_still_a_finding(self):
         out = list(I.norm_nuclei(self.run_dir([
             rec("elasticbeanstalk-takeover", "shop.example.test", "high", tags=("dns", "takeover"),
@@ -108,10 +132,50 @@ class TestFixedRule(unittest.TestCase):
         with open(os.path.join(d, "coverage", "http.txt"), "w") as f:
             f.write("a.example.test\n")
         with open(os.path.join(d, "held_back.json"), "w") as f:
-            json.dump({"hosts": {"a.example.test": "address-changed"}}, f)
+            json.dump({"run_id": os.path.basename(d), "hosts": {"a.example.test": "not-approved"}, "addresses": {}, "scanned": 0,
+                       "domains": {"scanned": [], "pending": []}}, f)
         cov = I.load_coverage(d, {"coverage": {"nuclei": 1}})
         self.assertEqual(cov["nuclei"], set())                  # held back: not covered by any active source
         self.assertEqual(cov["http"], {"a.example.test"})       # the web inventory did look at it
+
+    def test_load_coverage_with_an_incomplete_held_back_file_covers_nothing_active(self):
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "coverage"))
+        srcs = ("http", "dns") + I.ACTIVE_COVERAGE_SOURCES
+        for src in srcs:
+            with open(os.path.join(d, "coverage", src + ".txt"), "w") as f:
+                f.write("a.example.test\nb.example.test\n")
+        good = {"run_id": os.path.basename(d), "hosts": {"b.example.test": "not-approved"}, "addresses": {}, "scanned": 1,
+                "domains": {"scanned": [], "pending": []}}
+        for bad in ({**good, "hosts": None}, {k: v for k, v in good.items() if k != "hosts"}, {**good, "run_id": "another-run"},
+                    {**good, "hosts": ["b.example.test"]}):
+            with open(os.path.join(d, "held_back.json"), "w") as f:
+                json.dump(bad, f)
+            cov = I.load_coverage(d, {"coverage": {s: 1 for s in srcs}})
+            for src in I.ACTIVE_COVERAGE_SOURCES:
+                self.assertEqual(cov[src], set(), (src, bad))
+            self.assertEqual(cov["http"], {"a.example.test", "b.example.test"})
+        with open(os.path.join(d, "held_back.json"), "w") as f:                       # control: the exact shape
+            json.dump(good, f)
+        self.assertEqual(I.load_coverage(d, {"coverage": {s: 1 for s in srcs}})["nuclei"], {"a.example.test"})
+
+    def test_load_coverage_drops_only_the_held_hosts_from_every_active_source(self):
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "coverage"))
+        both = "a.example.test\nb.example.test\n"
+        srcs = ("http", "dns") + I.ACTIVE_COVERAGE_SOURCES
+        for src in srcs:
+            with open(os.path.join(d, "coverage", src + ".txt"), "w") as f:
+                f.write(both)
+        # b waits for approval; a domains list holds back no host by domain
+        with open(os.path.join(d, "held_back.json"), "w") as f:
+            json.dump({"run_id": os.path.basename(d), "hosts": {"b.example.test": "not-approved"},
+                       "addresses": {"b.example.test": ["8.8.4.4"]}, "scanned": 1,
+                       "domains": {"scanned": [], "pending": ["example.test"]}}, f)
+        cov = I.load_coverage(d, {"coverage": {s: 1 for s in srcs}})
+        for src in ("nmap", "sslscan", "nuclei") + I.NUCLEI_PASS_SOURCES:
+            self.assertEqual(cov[src], {"a.example.test"}, src)
+        self.assertEqual(cov["http"], {"a.example.test", "b.example.test"})
 
 
 class TestFixedEndToEnd(unittest.TestCase):
@@ -192,22 +256,11 @@ class TestFixedEndToEnd(unittest.TestCase):
     def test_held_back_hosts_are_not_covered(self):
         self.make_run("2030-01-01", self.FINDINGS[:2], coverage={"nuclei": self.HOSTS})
         self.ingest("2030-01-01")
-        # second run: b is held back (not in the approved inventory); even if a coverage file named it, it was not tested
+        # second run: b waits for approval (held back); even if a coverage file named it, it was not tested
         self.make_run("2030-02-01", [], coverage={"nuclei": self.HOSTS})
         with open(os.path.join(self.root, "runs", "2030-02-01", "held_back.json"), "w") as f:
-            json.dump({"inventory_run": "inv-1", "hosts": {"b.example.test": "new-since-approved-inventory"}}, f)
-        self.ingest("2030-02-01")
-        self.assertEqual(self.status(), {"a.example.test exposed-panel": "fixed", "b.example.test exposed-panel": "open"})
-
-    def test_hosts_under_a_held_back_domain_are_not_covered(self):
-        # the second run held back b's whole domain (added after the approved inventory); b is not in "hosts" (not
-        # live, say) and a coverage file names it anyway: its finding still stays open
-        self.make_run("2030-01-01", self.FINDINGS[:2], coverage={"nuclei": self.HOSTS})
-        self.ingest("2030-01-01")
-        self.make_run("2030-02-01", [], coverage={"nuclei": self.HOSTS})
-        with open(os.path.join(self.root, "runs", "2030-02-01", "held_back.json"), "w") as f:
-            json.dump({"inventory_run": "inv-1", "hosts": {},
-                       "domains": {"scanned": ["a.example.test"], "held_back": ["b.example.test"], "pending": []}}, f)
+            json.dump({"run_id": "2030-02-01", "hosts": {"b.example.test": "not-approved"}, "addresses": {"b.example.test": []},
+                       "scanned": 1, "domains": {"scanned": ["example.test"], "pending": []}}, f)
         self.ingest("2030-02-01")
         self.assertEqual(self.status(), {"a.example.test exposed-panel": "fixed", "b.example.test exposed-panel": "open"})
 

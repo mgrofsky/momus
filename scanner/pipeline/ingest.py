@@ -210,22 +210,24 @@ def load_coverage(run_dir, manifest):
     recorded = manifest.get("coverage") if isinstance(manifest.get("coverage"), dict) else {}
     for src in COVERAGE_SOURCES + tuple(x for x in NUCLEI_PASS_SOURCES if x in recorded):
         cov[src] = set(read_list(os.path.join(run_dir, "coverage", src + ".txt")))
-    # hosts held back from active phases (not in the approved inventory, or their address moved) were not looked at
-    # by any active tool this run, whatever a coverage file says: their findings stay open
-    held, held_domains = set(), set()
+    # hosts held back from active phases (classed unverified and not approved: they wait for an admin) were not looked
+    # at by any active tool this run, whatever a coverage file says: their findings stay open. A held_back.json that is
+    # there but not exactly the hold-back's shape (scope.read_held_back) cannot say which hosts waited: then no active
+    # source covers any host this run.
     try:
-        with open(os.path.join(run_dir, SC.HELD_BACK_FILE)) as fh:
-            hd = json.load(fh)
-        held = set((hd.get("hosts") or {}).keys())
-        held_domains = {d for d in ((hd.get("domains") or {}).get("held_back") or []) if isinstance(d, str) and d}
-    except (OSError, ValueError, AttributeError, TypeError):
-        pass
-    def under_held_domain(h):   # every name under a domain the approved inventory did not cover is held back too
-        return any(h == d or h.endswith("." + d) for d in held_domains)
+        held = held_hosts(run_dir)
+    except SC.ScopeError:
+        held = None
     for src in ACTIVE_COVERAGE_SOURCES:
         if src in cov:
-            cov[src] = {h for h in cov[src] - held if not under_held_domain(h)}
+            cov[src] = set() if held is None else cov[src] - held
     return cov
+
+def held_hosts(run_dir):
+    """The hosts this run's hold-back kept from active phases (scope.read_held_back; empty when the file does not
+    exist). Raises scope.ScopeError for a file that is not exactly the hold-back's shape."""
+    hd = SC.read_held_back(run_dir)
+    return set(hd["hosts"]) if hd else set()
 
 def template_roots(templates_dir):
     """The real paths of the template folders a template file may be read from: the run's templates folder, and for a
@@ -347,14 +349,25 @@ def load_nuclei_errors(run_dir, templates_dir=None):
         groups = json.load(open(os.path.join(run_dir, "nuclei_groups.json")))
     except (OSError, ValueError):
         groups = {}
+    waiting = sibling_block(run_dir)
     for rep, urls in (groups.items() if isinstance(groups, dict) else []):
         tids = out["http"].get(hostname_of(rep))
         if tids:
             for u in urls if isinstance(urls, list) else []:
                 sib = hostname_of(u)
-                if sib:
+                if sib and not waiting(sib):
                     out["http"].setdefault(sib, set()).update(tids)
     return out
+
+def sibling_block(run_dir):
+    """A test for sibling host names a representative's result must never be carried to: the hosts this run's
+    hold-back kept from active phases. When held_back.json is there but not exactly the hold-back's shape, every
+    sibling is blocked (nothing is carried)."""
+    try:
+        held = held_hosts(run_dir)
+    except SC.ScopeError:
+        return lambda h: True
+    return lambda h: h in held
 
 def nuclei_kind(raw_json, asset_class):
     """Which nuclei pass observes a finding: "dns" for a DNS template, "tp" for a third-party host, else "http"."""
@@ -707,9 +720,11 @@ def norm_nuclei(run_dir, asset_class, templates_dir=None):
     # representative URL -> every sibling URL that is the same app (see dedupe.py)
     gp = os.path.join(run_dir, "nuclei_groups.json")
     groups = json.load(open(gp)) if os.path.exists(gp) else {}
+    waiting = sibling_block(run_dir)     # a host waiting for approval is never named as a sibling a finding applies to
     sib_by_host = {}
     for rep, urls in groups.items():
-        sib_by_host[hostname_of(rep)] = sorted({hostname_of(u) for u in urls} - {hostname_of(rep)})
+        sib_by_host[hostname_of(rep)] = sorted({hostname_of(u) for u in urls} - {hostname_of(rep)} - {None}
+                                               - {h for h in (hostname_of(u) for u in urls) if h and waiting(h)})
     template_cache = {}
     for fn in NUCLEI_FINDING_FILES:
         for d in jsonl(os.path.join(run_dir, fn)):

@@ -1,5 +1,5 @@
-"""The scope as the brain keeps it: domains with their ownership statements, exclusions, owned ranges, approved hosts,
-inventory approvals and the per-scope profiles. Every entry is checked on input with the same rules the scanner's
+"""The scope as the brain keeps it: domains with their ownership statements, exclusions, owned ranges, approved hosts
+and the per-scope profiles. Every entry is checked on input with the same rules the scanner's
 job validation applies (scanner/runner.py), because one bad value would get every later job rejected. The constants
 below are copies of the scanner's; a test checks they are equal."""
 import hashlib
@@ -102,11 +102,6 @@ def profile(db):
     return dict(db.execute("SELECT * FROM scope_profiles WHERE scope='default'").fetchone())
 
 
-def approval(db):
-    r = db.execute("SELECT * FROM inventory_approvals WHERE withdrawn_at IS NULL ORDER BY id DESC LIMIT 1").fetchone()
-    return dict(r) if r else None
-
-
 # ---------------------------------------------------------------- changing (each writes one audit entry in the same transaction)
 def _tx(db, fn):
     db.execute("BEGIN IMMEDIATE")
@@ -167,10 +162,10 @@ def add_entry(db, actor, kind, value, address):
     return _tx(db, go)
 
 
-# "Approve all for port scans" on the Scope page's unverified hosts: fixed sentences (each has a flash.py entry)
-APPROVE_ALL_TICK = "Tick the box to confirm approving every listed host for port scans."
-APPROVE_ALL_NONE = "There are no unverified hosts to approve."
-APPROVE_ALL_CHANGED = ("The list of unverified hosts changed since the page was shown. Nothing was approved: "
+# "Approve all" on the Scope page's hosts waiting for approval: fixed sentences (each has a flash.py entry)
+APPROVE_ALL_TICK = "Tick the box to confirm approving every listed host."
+APPROVE_ALL_NONE = "There are no hosts waiting for approval."
+APPROVE_ALL_CHANGED = ("The list of hosts waiting for approval changed since the page was shown. Nothing was approved: "
                        "review the list and approve again.")
 APPROVE_ALL_BAD_NAME = "A listed host name is not valid. Nothing was approved."
 APPROVE_ALL_LIMIT = (f"Approving every listed host would pass the limit of {LIMITS['approved_hosts']} approved hosts. "

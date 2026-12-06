@@ -158,9 +158,7 @@ def main():
     st = wait_job(b, inv, 900)
     check("ui 3 inventory job ends done", st and st.get("state") == "done", st)
 
-    # 4. approve the inventory, and the lab target for port scans
-    s, h, _ = b.post_form("/scope", "/scope/approve", {"inventory_run": inv})
-    check("ui 4 inventory approved", s == 303 and "err=" not in h.get("Location", ""), h.get("Location"))
+    # 4. approve the lab target the inventory found (the one approval: the approved hosts list)
     s, h, _ = b.post_form("/scope", "/scope/entries", {"kind": "host", "value": "target.demo.test"})
     check("ui 4 lab target approved for port scans", s == 303 and "err=" not in h.get("Location", ""), h.get("Location"))
     b.post_form("/scope", "/scope/profile", {"rate_profile": "fast"})
@@ -304,7 +302,7 @@ def main():
     # 9. audit log
     _, d = b.api("/api/v1/audit")
     acts = [e["action"] for e in (d or {}).get("entries", [])]
-    want = {"bootstrap": 1, "domain-add": len(a.targets.split(",")), "inventory-approve": 1, "host-approve": 1, "watch-add": 1,
+    want = {"bootstrap": 1, "domain-add": len(a.targets.split(",")), "host-approve": 1, "watch-add": 1,
             "analyst-consent": 1, "analyst-run": 1, "proposal-accept": 1}
     for act, n in want.items():
         check(f"ui 9 audit log has {n} '{act}' entr{'y' if n == 1 else 'ies'}", acts.count(act) == n, acts.count(act))

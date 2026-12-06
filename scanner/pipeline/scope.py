@@ -5,16 +5,15 @@ Scope directory ($SCAN_ROOT/scope/):
   domains.txt         approved apexes (a subdomain you control is also allowed as an entry); required, never empty
   exclude.txt         names, name suffixes (".example.test"), single addresses or CIDRs; never touched
   owned_ranges.txt    CIDRs approved for port scans
-  approved_hosts.txt  hosts approved for port scans after a human reviewed the inventory
+  approved_hosts.txt  host names an admin approved for active phases (port scan, TLS scan, templates)
   ownership.json      one entry per apex: the owner's statement plus the DNS proof (see approve.py)
-  approval.json       inventory approval for active phases (read by recon.sh, written by approve.py)
 
 Rules:
   name_allowed(host)            under an approved, owned, DNS-verified apex on a label boundary, and not excluded
   ip_allowed(ip, host=None)     globally routable and not excluded; in lab mode, addresses in the lab CIDR are
                                 allowed for names in the lab targets file only
   portscan_allowed(host, ips)   every address passes ip_allowed and sits in owned_ranges.txt, or the host is in
-                                approved_hosts.txt
+                                approved_hosts.txt and this run's assets.jsonl classes it owned
 Each returns (ok, reason). Scope.reject() appends a rejection to <run dir>/scope_rejected.jsonl.
 
 Command line (used by recon.sh):
@@ -25,6 +24,8 @@ Command line (used by recon.sh):
               urls (same, on the URL's host), hostports (host:port, same), ips (ip_allowed),
               portscan (addresses whose hosts pass portscan_allowed)
   scope.py lab-check --cidr CIDR                                lab mode limits (SCAN_LAB=1, private, <= /24)
+  scope.py held-check --run-dir DIR                             exit 0 only when the run's held_back.json exists and
+                                has exactly the hold-back's shape (read_held_back)
   scope.py ns-check --scope DIR --run-dir DIR --stage S APEX... print the apexes whose every nameserver address
                                 passes the DNS proof's address check now; log a rejection for the others
   scope.py sync --scope DIR                                     the scope-sync job: re-check the DNS proof of every
@@ -47,11 +48,15 @@ OWNERSHIP_STATEMENT = "I own this domain and the systems it points to."
 VERIFY_LABEL, VERIFY_PREFIX = "_scan-verify", "scan-verify="
 GRACE_DAYS = 7
 HELD_BACK_FILE = "held_back.json"
-# fixed reason codes for hosts held back from active phases (published in held_back.json)
-HELD_NEW, HELD_ADDRESS = "new-since-approved-inventory", "address-changed"
-HELD_DOMAIN = "domain-not-in-approved-inventory"   # the host's domain was added to the scope after that inventory
-HELD_REASONS = (HELD_NEW, HELD_ADDRESS, HELD_DOMAIN)
-NO_PORTSCAN_CNAME_CLASSES = ("cdn_fronted", "third_party")   # classes that never get a port scan
+# the fixed reason code for hosts held back from active phases (published in held_back.json): a live host classed
+# unverified (no owned range, no provider match, not in approved_hosts.txt) waits for an admin to approve its name
+HELD_NOT_APPROVED = "not-approved"
+HELD_REASONS = (HELD_NOT_APPROVED,)
+WAITING_CLASSES = ("unverified",)                         # classes held back as not-approved
+SCANNED_CLASSES = ("owned", "cdn_fronted", "third_party")  # classes that reach active phases (each by its class rules)
+# the gate stages of phases 6-8 (port scan, TLS scan, every nuclei pass) and of the targeted check: each needs this
+# run's held_back.json
+ACTIVE_STAGES = ("portscan", "tls", "nuclei", "nuclei-tp", "nuclei-dns", "nuclei-fp", "nuclei-stack", "nuclei-cve")
 ACTIVE_TAGS = ("default-login", "sqli", "rce", "lfi", "ssrf", "xss", "injection")
 
 _LABEL = re.compile(r"^(?!-)[a-z0-9_-]{1,63}(?<!-)$")
@@ -224,19 +229,11 @@ class Scope:
                 raise ScopeError(f"owned_ranges.txt: {c!r} is not a CIDR")
         self.approved_hosts = {h for h in (norm_name(x) for x in read_list(os.path.join(scope_dir, "approved_hosts.txt"))) if h}
         self.ownership = load_ownership(scope_dir)
+        self._classes = None              # host -> class of this run's assets.jsonl, read when first asked (host_class)
         # hosts held back from active phases this run (written by approve.py hold-back after phase 5); every gate
         # from then on refuses them
-        self.held, self.held_domains = {}, set()
-        hp = os.path.join(run_dir, HELD_BACK_FILE) if run_dir else None
-        if hp and os.path.exists(hp):
-            try:
-                with open(hp) as fh:
-                    hd = json.load(fh)
-                self.held = {norm_name(h): r for h, r in (hd.get("hosts") or {}).items() if norm_name(h)}
-                # domains of the scope the approved inventory did not cover: every name under them is held back
-                self.held_domains = {norm_name(d) for d in ((hd.get("domains") or {}).get("held_back") or []) if norm_name(d)}
-            except (OSError, ValueError, AttributeError, TypeError):
-                raise ScopeError(f"{hp}: unreadable; refusing to guess which hosts are held back")
+        hd = read_held_back(run_dir) if run_dir else None
+        self.held = dict(hd["hosts"]) if hd else {}
 
     # ---- names
     def apex_of(self, h):
@@ -259,9 +256,7 @@ class Scope:
         if e:
             return False, f"excluded by exclude.txt ({e})"
         if h in self.held:
-            return False, f"held back from active phases ({self.held[h]}): awaiting approval of a newer inventory"
-        if self.held_domains and self.apex_of(h) in self.held_domains:
-            return False, f"held back from active phases ({HELD_DOMAIN}): awaiting approval of a newer inventory"
+            return False, f"held back from active phases ({self.held[h]}): waiting for an admin to approve the host"
         if self.lab_net is not None and h in self.lab_hosts:
             return True, "lab target (no DNS proof needed in lab mode)"
         ax = self.apex_of(h)
@@ -341,6 +336,26 @@ class Scope:
                 return False, f"{ip}: {why}"
         return True, "every address allowed"
 
+    def host_class(self, host):
+        """The class this run's assets.jsonl (classify.py) gives host, or None: no run folder, no such file, an
+        unreadable file, or no record for the host."""
+        if self._classes is None:
+            self._classes = {}
+            p = os.path.join(self.run_dir, "assets.jsonl") if self.run_dir else None
+            try:
+                with open(p, errors="ignore") as fh:
+                    for line in fh:
+                        try:
+                            a = json.loads(line)
+                        except ValueError:
+                            continue
+                        h = norm_name(a.get("hostname", "")) if isinstance(a, dict) else None
+                        if h and isinstance(a.get("class"), str):
+                            self._classes[h] = a["class"]
+            except (OSError, TypeError):
+                pass
+        return self._classes.get(norm_name(host) or "")
+
     def portscan_allowed(self, host, ips):
         ok, why = self.name_allowed(host)
         if not ok:
@@ -349,7 +364,14 @@ class Scope:
         if not ok:
             return False, why
         if norm_name(host) in self.approved_hosts:
-            return True, "host in approved_hosts.txt"
+            # the approval stands for the host only while this run classes it owned: a provider class (cdn_fronted,
+            # third_party) wins over the approved list, and its addresses are never port-scanned on that approval
+            klass = self.host_class(host)
+            if klass == "owned":
+                return True, "host in approved_hosts.txt, classed owned this run"
+            if not all(any(o.version == n.version and o in n for n in self.owned_nets) for o in (parse_ip(ip) for ip in ips)):
+                return False, (f"host in approved_hosts.txt but classed {klass or 'nothing'} this run (an approval "
+                               "authorizes a port scan only for a host classed owned), and not every address is in owned_ranges.txt")
         for ip in ips:
             o = parse_ip(ip)
             if not any(o.version == n.version and o in n for n in self.owned_nets):
@@ -735,47 +757,62 @@ def dns_map(run_dir):
     return dns_records(run_dir)[0]
 
 
-def suffix_of(cnames, suffix):
-    """True when one of cnames is suffix or a name under it."""
-    sfx = (suffix or "").lower().rstrip(".")
-    return bool(sfx) and any(isinstance(c, str) and (c.lower().rstrip(".") == sfx or c.lower().rstrip(".").endswith("." + sfx))
-                             for c in cnames or ())
+HELD_BACK_KEYS = {"run_id", "hosts", "addresses", "scanned", "domains"}
 
 
-def compute_held_back(inv_hosts, assets, owned_nets, provider_nets, held_domains=(), apex_of=None):
-    """{host: reason code} for live hosts of this run that may not reach active phases:
-      HELD_DOMAIN   its domain (apex_of(host)) is in held_domains: the approved inventory did not cover it;
-      HELD_NEW      absent from the approved inventory;
-      HELD_ADDRESS  an address the approved inventory did not list for it that is in neither the owned ranges nor the
-                    provider ranges. Not applied to a host the inventory classed cdn_fronted or third_party by its
-                    CNAME target ("via_cname") that is still in one of those classes with a CNAME under the same
-                    provider suffix: edge addresses rotate, and those classes never get a port scan.
-    inv_hosts: {host: {"ips": [...], "class": ..., "via_cname": suffix (optional)}}; assets: assets.jsonl records
-    ({"hostname", "ips", "class", "cnames"})."""
+def run_id_of(run_dir):
+    """The run id a run folder stands for: its own name (recon.sh's runs/<run id>)."""
+    return os.path.basename(os.path.normpath(run_dir))
+
+
+def read_held_back(run_dir):
+    """<run dir>/held_back.json, read strictly, or None when the file does not exist (the hold-back has not run).
+    The exact shape approve.py hold-back writes: {"run_id": this run folder's name, "hosts": {host name:
+    "not-approved"}, "addresses": {held host: [addresses]}, "scanned": N, "domains": {"scanned": [...], "pending":
+    [...]}}, host names already normalized, addresses written as parse_ip writes them. Anything else raises
+    ScopeError: a file that cannot say exactly which hosts wait never lets one through."""
+    p = os.path.join(run_dir, HELD_BACK_FILE)
+    if not os.path.lexists(p):
+        return None
+    def bad(what):
+        return ScopeError(f"{p}: {what}; refusing to guess which hosts are held back")
+    try:
+        with open(p) as fh:
+            d = json.load(fh)
+    except (OSError, ValueError) as e:
+        raise bad(f"unreadable ({type(e).__name__})")
+    if not isinstance(d, dict) or set(d) != HELD_BACK_KEYS:
+        raise bad("not the hold-back's shape")
+    if d["run_id"] != run_id_of(run_dir):
+        raise bad("written for another run")
+    hosts, addrs, doms = d["hosts"], d["addresses"], d["domains"]
+    if not isinstance(hosts, dict) or not all(isinstance(h, str) and norm_name(h) == h and r in HELD_REASONS
+                                              for h, r in hosts.items()):
+        raise bad("hosts is not a map of host names to reason codes")
+    def addr_ok(x):
+        o = parse_ip(x) if isinstance(x, str) else None
+        return o is not None and str(o) == x
+    if not isinstance(addrs, dict) or not all(h in hosts and isinstance(v, list) and all(addr_ok(x) for x in v)
+                                              for h, v in addrs.items()):
+        raise bad("addresses is not a map of held hosts to addresses")
+    if type(d["scanned"]) is not int or d["scanned"] < 0:
+        raise bad("scanned is not a count")
+    if not isinstance(doms, dict) or set(doms) != {"scanned", "pending"} or not all(
+            isinstance(v, list) and all(isinstance(x, str) and norm_name(x) == x for x in v) for v in doms.values()):
+        raise bad("domains is not the scanned and pending lists")
+    return d
+
+
+def compute_held_back(assets):
+    """{host: HELD_NOT_APPROVED} for the live hosts of this run classed unverified (classify.py): no address in an
+    owned range, no provider match, and not in approved_hosts.txt. They get the inventory phases only; every gate from
+    phase 6 on refuses them. An approved host is classed owned and is scanned at the addresses it resolves to this run.
+    assets: assets.jsonl records ({"hostname", "class", ...})."""
     out = {}
-    held_domains = set(held_domains or ())
     for a in assets:
-        h = norm_name(a.get("hostname", ""))
-        if not h or a.get("class") not in ("owned", "cdn_fronted", "third_party", "unverified"):
-            continue
-        if held_domains and apex_of and apex_of(h) in held_domains:
-            out[h] = HELD_DOMAIN
-            continue
-        rec = inv_hosts.get(h)
-        if rec is None:
-            out[h] = HELD_NEW
-            continue
-        if (rec.get("class") in NO_PORTSCAN_CNAME_CLASSES and rec.get("via_cname")
-                and a.get("class") in NO_PORTSCAN_CNAME_CLASSES and suffix_of(a.get("cnames"), rec["via_cname"])):
-            continue
-        known = {str(parse_ip(x)) for x in rec.get("ips", []) if parse_ip(x) is not None}
-        for ip in a.get("ips") or []:
-            o = parse_ip(ip)
-            if o is None or str(o) in known:
-                continue
-            if not any(o.version == n.version and o in n for n in list(owned_nets) + list(provider_nets)):
-                out[h] = HELD_ADDRESS
-                break
+        h = norm_name(a.get("hostname", "")) if isinstance(a, dict) else None
+        if h and a.get("class") in WAITING_CLASSES:
+            out[h] = HELD_NOT_APPROVED
     return out
 
 
@@ -861,6 +898,7 @@ def main(argv=None):
         f.add_argument(k, required=True)
     f.add_argument("--cover", help="append the hosts handed on to <run dir>/coverage/<SOURCE>.txt")
     lc = sub.add_parser("lab-check"); lc.add_argument("--cidr", required=True)
+    hc = sub.add_parser("held-check"); hc.add_argument("--run-dir", required=True)
     nc = sub.add_parser("ns-check")
     for k in ("--scope", "--run-dir", "--stage"):
         nc.add_argument(k, required=True)
@@ -874,6 +912,11 @@ def main(argv=None):
             if net is None:
                 raise ScopeError("lab mode refused: " + why)
             print(net)
+            return 0
+        if a.cmd == "held-check":
+            # recon.sh, before every active phase: this run's hold-back wrote a file of exactly its shape
+            if read_held_back(a.run_dir) is None:
+                raise ScopeError(f"no {HELD_BACK_FILE} for this run; the hold-back has not run")
             return 0
         sc = Scope(a.scope, getattr(a, "run_dir", None))
         if a.cmd == "check":
@@ -912,6 +955,9 @@ def main(argv=None):
         if a.cmd == "filter":
             if a.kind not in ("names", "hosts", "urls", "hostports", "ips", "portscan"):
                 raise ScopeError(f"unknown kind {a.kind}")
+            if a.stage in ACTIVE_STAGES and read_held_back(a.run_dir) is None:
+                # a stage from phase 6 on runs only after this run's hold-back (the file is read strictly above)
+                raise ScopeError(f"stage {a.stage}: no {HELD_BACK_FILE} for this run; the hold-back has not run")
             items = []
             if os.path.exists(a.__dict__["in"]):
                 with open(a.__dict__["in"], errors="ignore") as fh:

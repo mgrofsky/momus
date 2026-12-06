@@ -1,4 +1,4 @@
-"""'Approve all for port scans' on the Scope page's "Unverified hosts" card and POST /api/v1/scope/unverified/approve-all:
+"""'Approve all' on the Scope page's "Hosts waiting for approval" card and POST /api/v1/scope/unverified/approve-all:
 every listed host added to the approved hosts in one transaction, one host-approve audit entry per host, the limit
 on approved hosts, a list that changed since it was shown, and a second press."""
 import json
@@ -81,18 +81,18 @@ def test_the_card_lists_every_host_with_its_addresses_and_one_confirmed_action(a
     for ip in ("192.0.2.21", "192.0.2.22", "2001:db8::22"):
         assert f"<code>{ip}</code>" in page
     assert '<form method="post" action="/scope/unverified/approve-all"' in page
-    assert '<input type="checkbox" name="confirm" value="yes" required> Allow port scans on all 3 hosts listed above' in page
-    assert "Approve all for port scans</button>" in page
+    assert '<input type="checkbox" name="confirm" value="yes" required> Approve all 3 hosts listed above' in page
+    assert "Approve all</button>" in page
     assert digest(page) == scopem.list_digest(LISTED)
 
 
 def test_the_page_approves_every_listed_host_in_one_action(admin, settings, pub):
     r = press(admin, admin.get("/scope").text)
-    assert "Hosts approved for port scans: 3. The next job carries them." in r.text
+    assert "Hosts approved: 3. The next full run scans them." in r.text
     assert approved(settings) == LISTED
     assert audit_rows(settings) == [("host-approve", h, "approve all: 3 hosts") for h in LISTED]
     page = admin.get("/scope").text
-    assert "Approve all for port scans</button>" not in page          # the card is empty now
+    assert "Approve all</button>" not in page                         # the card is empty now
     assert '<form method="post" action="/scope/unverified/approve-all"' not in page
 
 
@@ -133,18 +133,27 @@ def test_the_limit_on_approved_hosts_refuses_the_whole_action(admin, settings, p
     con.commit()
     con.close()
     r = press(admin, admin.get("/scope").text)                       # exactly at the limit is allowed
-    assert "Hosts approved for port scans: 3." in r.text and len(approved(settings)) == lim
+    assert "Hosts approved: 3." in r.text and len(approved(settings)) == lim
 
 
-def test_a_host_name_that_is_not_valid_refuses_the_whole_action(admin, settings):
+def test_a_host_name_that_is_not_valid_is_never_listed_or_approved(admin, settings):
     publish(settings.published_dir, extra={**EXTRA, "Bad..Name": ["192.0.2.30"]})
-    r = press(admin, admin.get("/scope").text)
-    assert scopem.APPROVE_ALL_BAD_NAME in r.text
-    assert approved(settings) == [] and audit_rows(settings) == []
+    page = admin.get("/scope").text
+    assert "Bad..Name" not in page and digest(page) == scopem.list_digest(LISTED)
+    r = press(admin, page)
+    assert "Hosts approved: 3." in r.text and approved(settings) == LISTED
+    # the approved-hosts list itself still refuses a bad name in a list, whole
+    con = dbm.connect(settings.db_path)
+    try:
+        with pytest.raises(scopem.ScopeError, match="not valid"):
+            scopem.approve_hosts(con, "admin", ["c.demo.test", "Bad..Name"], "192.0.2.1")
+    finally:
+        con.close()
+    assert approved(settings) == LISTED
 
 
 def test_the_api_approves_the_list_it_was_given(admin, settings, pub):
-    listed = [r["hostname"] for r in admin.get("/api/v1/scope").json()["unverified"]]
+    listed = [r["hostname"] for r in admin.get("/api/v1/scope").json()["waiting"]]
     assert sorted(listed) == LISTED
     r = admin.api_post(API, json={"hosts": listed})
     assert r.status_code == 400 and r.json()["error"] == scopem.APPROVE_ALL_TICK

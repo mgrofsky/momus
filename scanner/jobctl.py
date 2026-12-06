@@ -8,8 +8,6 @@ network and never runs a scan itself. Its own state (the scope it hands to every
   jobctl.py attest APEX --by NAME        record the ownership statement for APEX (no token: the scanner derives
                                          every DNS proof token itself); then submit a scope-sync job and read
                                          the TXT record to publish with "jobctl.py status"
-  jobctl.py approve JOB_ID --by NAME     approve active phases after reviewing the inventory of a finished
-                                         inventory job; later jobs carry the approval record
   jobctl.py submit TYPE [options]        write one job file (TYPE: scope-sync, inventory, full, recheck,
                                          version-watch, update-templates, retention, cve-check); prints the job id.
                                          version-watch needs --watches-file FILE (a JSON list of watches);
@@ -62,7 +60,7 @@ def write_atomic(path, text):
 
 
 class State:
-    """The brain-side scope: brain.json (domains, ownership statements, approval). No tokens."""
+    """The brain-side scope: brain.json (domains, ownership statements). No tokens."""
 
     def __init__(self, path):
         self.path = path
@@ -74,7 +72,7 @@ class State:
         except (OSError, ValueError):
             self.doc = {}
         self.doc.setdefault("domains", [])
-        self.doc.setdefault("approval", None)
+        self.doc.pop("approval", None)      # a state file from before the approved-hosts list was the only approval
         self.doc.setdefault("ownership", {})
 
     def save(self):
@@ -109,23 +107,6 @@ def cmd_attest(a, st):
     return 0
 
 
-def cmd_approve(a, st):
-    s = read_json(os.path.join(a.published, "status", f"{a.job_id}.json"))
-    if not s:
-        print(f"error: no status for job {a.job_id} in {a.published}/status", file=sys.stderr)
-        return 2
-    if s.get("type") != "inventory" or s.get("state") != "done" or not s.get("run_id"):
-        print(f"error: job {a.job_id} is not a finished inventory job (type {s.get('type')}, state {s.get('state')})", file=sys.stderr)
-        return 2
-    if not (a.by or "").strip():
-        print("error: --by NAME is required", file=sys.stderr)
-        return 2
-    st.doc["approval"] = {"approved_at": iso(), "inventory_run": s["run_id"], "approved_by": a.by.strip()}
-    st.save()
-    print(f"approved active phases after inventory run {s['run_id']} ({a.by.strip()}); the next jobs carry this approval")
-    return 0
-
-
 def importance_entries(values):
     """--importance HOST=LEVEL values as the job's asset_importance list, sorted by host (the runner checks them)."""
     out = {}
@@ -141,7 +122,7 @@ def build_job(a, st):
              "exclude": a.exclude or [], "owned_ranges": a.owned_range or [], "approved_hosts": a.approved_host or [],
              "strict_sla_hosts": a.strict_sla_host or [], "ownership": st.ownership(),
              "asset_importance": importance_entries(a.importance),
-             "approval": st.doc.get("approval"), "check_profile": a.check_profile, "rate_profile": a.rate_profile,
+             "check_profile": a.check_profile, "rate_profile": a.rate_profile,
              "evidence": a.evidence}
     job = {"schema": SCHEMA, "id": jid, "type": a.type, "created_at": iso(), "scope": scope}
     if a.lab_target or a.lab_cidr:
@@ -244,8 +225,6 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("attest", help="record the ownership statement and a DNS token for a domain")
     p.add_argument("apex"); p.add_argument("--by", required=True)
-    p = sub.add_parser("approve", help="approve active phases after a finished inventory job")
-    p.add_argument("job_id"); p.add_argument("--by", required=True)
     p = sub.add_parser("submit", help="write a job file")
     p.add_argument("type", nargs="?", choices=JOB_TYPES)
     p.add_argument("--id")
@@ -274,7 +253,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     st = State(a.state)
     try:
-        return {"attest": cmd_attest, "approve": cmd_approve, "submit": cmd_submit, "status": cmd_status, "wait": cmd_wait,
+        return {"attest": cmd_attest, "submit": cmd_submit, "status": cmd_status, "wait": cmd_wait,
                 "cancel": cmd_cancel}[a.cmd](a, st)
     except S.ScopeError as e:
         print(f"error: {e}", file=sys.stderr)

@@ -3,7 +3,7 @@
 
   cve_check.py names  --scope DIR --run-dir DIR --job FILE
   cve_check.py plan   --root DIR --scope DIR --run-dir DIR --job FILE --templates DIR --config DIR --check-profile P
-                      [--lab-templates DIR] [--lab-targets-file FILE]
+                      [--lab-templates DIR]
   cve_check.py result --run-dir DIR
 
 The job file holds the job's validated options: {"cves": [CVE ids], "hosts": [host names]}. Each step either passes
@@ -16,10 +16,13 @@ targets need none) and the name gate (scope.Scope.name_allowed) passes. Refusals
 cve_hosts.txt, which recon.sh resolves with dnsx into dns.jsonl (the resolver's answers, as in phase 2).
 
 plan (after the lookup): for every host, no name in its CNAME chain is excluded and every address passes the address
-gate (refusal host-gate); the newest snapshot holds the host in a class a full run sends CVE templates to, owned,
-cdn_fronted or unverified (refusal host-class); the hold-back against the approved inventory (approve.py hold_back,
-from assets.jsonl built here from the lookup and those classes) holds none of them back (refusal held-back; no valid
-approval: no-approval). Then every CVE id must be declared by a check of the current set's index (and, for a lab job in
+gate (refusal host-gate); the newest snapshot holds the host (refusal host-class); the host's class now, as a full run
+would decide it (classify.Rules: owned range, CDN CNAME, third-party CNAME, third-party range, then the approved list)
+from this job's addresses and CNAME chain and the scope as it is now, is owned or cdn_fronted (third_party, internal or
+dead: refusal host-class). The job sends no HTTP probe, so a CDN edge cannot be seen: a host matching none of the DNS
+rules counts as owned when approved (owned or cdn_fronted by an edge, both get CVE templates) and as unverified when
+not. The hold-back (approve.py hold_back, from assets.jsonl built here from those classes) holds none of them back: a
+host classed unverified is refused (refusal held-back). Then every CVE id must be declared by a check of the current set's index (and, for a lab job in
 lab mode, of the lab folder) (refusal cve-not-in-index). The templates run for an id are those checks less any carrying
 an always-excluded tag and, under the safe profile, an active tag; each is read again, and the copy that runs must
 carry the same id and CVE id, still be a plain HTTP template, and pass the same tag rules on its own tags. The targets
@@ -42,6 +45,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import approve as A  # noqa: E402
+import classify as CL  # noqa: E402
 import scope as S  # noqa: E402
 import template_index as TI  # noqa: E402
 from ingest import hostname_of  # noqa: E402  the parser ingest reads nuclei's output with
@@ -51,7 +55,7 @@ REFUSED = 3
 CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,7}$")
 URL_RE = re.compile(r"^(https?)://([a-z0-9._-]+)(?::(\d{1,5}))?(?:[/?#].*)?$", re.I)
 SNAPSHOT_KINDS = ("full", "recheck", "cve-check")
-CHECK_CLASSES = ("owned", "cdn_fronted", "unverified")   # the classes a full run sends CVE templates to
+CHECK_CLASSES = ("owned", "cdn_fronted")   # the classes a full run sends CVE templates to (brain/app/services.py copy)
 
 
 class Refused(Exception):
@@ -181,22 +185,31 @@ def plan(a, job):
     classes, urls = snapshot_hosts(db, base_run, job["hosts"])
     if db is not None:
         db.close()
-    # CVE templates go only where a full run sends them: hosts the newest snapshot holds in one of CHECK_CLASSES
+    # the URLs come from the newest snapshot: a host it does not hold has nothing to check
     for h in job["hosts"]:
-        if classes.get(h) not in CHECK_CLASSES:
-            return refuse(run_dir, "host-class", sc, h, "not in the newest snapshot" if h not in classes
-                          else f"class {classes[h]} gets no CVE templates")
-    # the hold-back, exactly as for the active phases of a full run: the approved inventory must list each host with
-    # these addresses (or in the owned or provider ranges), under a domain the inventory covered
+        if h not in classes:
+            return refuse(run_dir, "host-class", sc, h, "not in the newest snapshot")
+    # each host is classed again, as a full run would class it now (classify.Rules, provider rules before the approved
+    # list), from this job's own DNS answers. This job sends no HTTP probe, so a CDN edge cannot be seen: a host whose
+    # class turns on one is cdn_fronted or owned when approved (both get CVE templates) and waits when not.
+    rules = CL.Rules(a.scope, a.config, sc)
+    now = {}
+    for h in job["hosts"]:
+        klass, reason, _ = rules.classify(h, sorted(dmap.get(h, [])), chains.get(h, []), None)
+        if klass == CL.UNKNOWN:
+            klass = "owned" if h in sc.approved_hosts else "unverified"
+        if klass not in CHECK_CLASSES + S.WAITING_CLASSES:
+            return refuse(run_dir, "host-class", sc, h, f"classed {klass} now ({reason}): it gets no CVE templates")
+        now[h] = klass
+    # the hold-back, exactly as for the active phases of a full run: a host classed unverified now waits for approval
     with open(os.path.join(run_dir, "assets.jsonl"), "w") as fh:
         for h in job["hosts"]:
-            fh.write(json.dumps({"hostname": h, "ips": sorted(dmap.get(h, [])), "class": classes[h],
+            fh.write(json.dumps({"hostname": h, "ips": sorted(dmap.get(h, [])), "class": now[h],
                                  "cnames": chains.get(h, [])}) + "\n")
-    lab = sorted({n for n in (S.norm_name(x) for x in S.read_list(a.lab_targets_file)) if n}) if a.lab_targets_file else None
     try:
-        A.hold_back(a.scope, run_dir, a.config, lab)
+        A.hold_back(a.scope, run_dir)
     except S.ScopeError as e:
-        return refuse(run_dir, "no-approval", sc, None, str(e))
+        return refuse(run_dir, "held-back", sc, None, str(e))
     sc = S.Scope(a.scope, run_dir)          # held_back.json now in place: the name gate refuses a held host
     for h in job["hosts"]:
         ok, why = sc.name_allowed(h)
@@ -379,7 +392,6 @@ def main(argv=None):
     for k in ("--root", "--scope", "--run-dir", "--job", "--templates", "--config", "--check-profile"):
         pl.add_argument(k, required=True)
     pl.add_argument("--lab-templates")
-    pl.add_argument("--lab-targets-file")
     r = sub.add_parser("result")
     r.add_argument("--run-dir", required=True)
     a = ap.parse_args(argv)

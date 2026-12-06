@@ -60,7 +60,11 @@ E_NO_INDEX = "No template index is loaded yet; nothing was queued."
 E_NO_CANDIDATE = "That candidate is not in the current list; nothing was queued."
 E_NOT_IN_SNAPSHOT = "A host is not in the newest snapshot; nothing was queued."
 E_BAD = "Choose one to 20 CVE ids and one to 50 host names; nothing was queued."
-E_NEEDS_APPROVAL = "A targeted check needs an approved inventory (Scope page)."
+E_NO_APPROVED_HOST = ("None of these hosts is approved for templates; nothing was queued. Approve the hosts waiting on the "
+                      "Scope page first.")
+E_HOST_NOT_APPROVED = ("A host is not approved for templates; nothing was queued. Approve the hosts waiting on the Scope "
+                       "page first.")
+NO_APPROVED_HOST = "no approved host"     # the words in place of "Check this" when none of a row's hosts is authorized
 
 
 def no_check(cve):
@@ -286,8 +290,11 @@ def snapshot_hosts(c, hosts):
 
 def prepare(c, cves, hosts):
     """The options of a cve-check job for these ids and hosts, or CheckError with a fixed sentence: the scanner's
-    rules, every host in the newest snapshot, every id with a check in the loaded index, and none that needs the active
-    profile while the scope's profile is safe."""
+    rules, every host in the newest snapshot and one the scanner's targeted check accepts (services.check_hosts: a host
+    waiting for approval, or one it would class third_party, is refused, since the scanner refuses the whole job for
+    it), every id with a check in the loaded
+    index, and none that needs the active profile while the scope's profile is safe."""
+    from . import services
     try:
         opts = validate_options({"cves": cves, "hosts": hosts})
     except ValueError:
@@ -303,13 +310,16 @@ def prepare(c, cves, hosts):
             raise CheckError(needs_active(cve))
     if snapshot_hosts(c, opts["hosts"]) != set(opts["hosts"]):
         raise CheckError(E_NOT_IN_SNAPSHOT)
+    if len(services.check_hosts(c, opts["hosts"])) != len(opts["hosts"]):
+        raise CheckError(E_HOST_NOT_APPROVED)
     return opts
 
 
 def candidate_hosts(c, cve, product, version, host=None):
-    """The hosts of the computed candidate (cve, product, version), sorted (the first MAX_CHECK_HOSTS of them), and how
-    many it has. host: only that host, which must be one of them. CheckError when there is no such candidate."""
-    from . import candidates
+    """The hosts a check may name (services.check_hosts) of the computed candidate (cve, product, version), sorted (the
+    first MAX_CHECK_HOSTS of them), and how many it has. host: only that host, which must be one of them. CheckError
+    when there is no such candidate, or when none of its hosts (or the host given) is authorized."""
+    from . import candidates, services
     got = candidates.current(c.settings, c.db)
     for r in got["rows"]:
         if r["id"] == cve and r["product"] == product and r["version"] == version:
@@ -317,7 +327,10 @@ def candidate_hosts(c, cve, product, version, host=None):
             if host is not None:
                 if host not in hosts:
                     break
-                return [host], 1
+                hosts = [host]
+            hosts = services.check_hosts(c, hosts)
+            if not hosts:
+                raise CheckError(E_NO_APPROVED_HOST)
             return hosts[:MAX_CHECK_HOSTS], len(hosts)
     raise CheckError(E_NO_CANDIDATE)
 
@@ -412,10 +425,15 @@ def annotate(c, rows, host=None):
     checked: "confirmed" (a recorded check matched on the host and the open finding carrying the CVE was last observed
     by that check's run), else "open-finding" (an open finding carries the CVE, from any source), else the newest
     recorded check of the row's hosts: "not-observed" or "not-completed", with its date."""
+    from . import services
     have, loaded = entries(c.db, [r["id"] for r in rows])
     profile = scopem.profile(c.db)["check_profile"]
+    def row_hosts(r):
+        return [host] if host else list(r.get("all_hosts") or r.get("hosts") or [])
+    every = {h for r in rows for h in row_hosts(r)} | {h for r in rows for v in r.get("versions") or [] for h in v.get("all_hosts") or []}
+    allowed = set(services.check_hosts(c, sorted(every)))      # the hosts POST /checks would accept
     for r in rows:
-        hosts = [host] if host else list(r.get("all_hosts") or r.get("hosts") or [])
+        hosts = row_hosts(r)
         entry = have.get(r["id"])
         code, words = word(entry, loaded)
         r["check"] = {"code": code, "words": words}
@@ -438,13 +456,21 @@ def annotate(c, rows, host=None):
         if checked is None and recs and recs[0]["outcome"] in ("not observed", "not completed"):
             checked = {"state": recs[0]["outcome"].replace(" ", "-"), "date": (recs[0]["checked_at"] or "")[:10]}
         r["checked"] = checked
+        n = len([h for h in hosts if h in allowed])      # the hosts a check would run on
         why = None
         if code in ("none", "unknown"):
             why = "no check"
+        elif hosts and not n:           # the server refuses it (E_NO_APPROVED_HOST): no live form, the way out instead
+            why = NO_APPROVED_HOST
         elif code == "active" and profile != "active":
             why = "needs the active check profile"
-        n = len(hosts)
         r["check_form"] = {"allowed": why is None and n > 0, "why": why, "hosts": n, "checked_hosts": min(n, MAX_CHECK_HOSTS)}
+        # an estate row's product versions each post their own form (candidate_hosts takes that version's hosts only):
+        # a version none of whose hosts a check may name is refused by the server, so it gets the fixed words instead
+        for v in r.get("versions") or []:
+            if "all_hosts" in v:
+                v["check_hosts"] = len([h for h in v["all_hosts"] if h in allowed])
+                v["check_allowed"] = v["check_hosts"] > 0
     return rows
 
 

@@ -390,10 +390,10 @@ def t_hosts_held_back(ctx, a):
     if not hb:
         return {"held_back": None}, {}
     if ctx.scoped:
-        hb = {**hb, "hosts": [h for h in hb["hosts"] if ctx.scope.has(h["host"])], "domains": [d for d in hb["domains"] if ctx.scope.has(d)]}
-    return {"run_id": hb["run_id"], "inventory_run": hb["inventory_run"], "domains": hb["domains"][:MAX_ROWS],
-            "hosts": [{"hostname": h["host"], "reason": h["reason"], "approved_ips": h["approved_ips"][:10],
-                       "current_ips": h["current_ips"][:10]} for h in hb["hosts"][:MAX_ROWS]],
+        hb = {**hb, "hosts": [h for h in hb["hosts"] if ctx.scope.has(h["host"])]}
+    # the held-back file names hosts only (momus-held-back-v2): each with its reason code and its addresses
+    return {"run_id": hb["run_id"],
+            "hosts": [{"hostname": h["host"], "reason": h["reason"], "current_ips": h["ips"][:10]} for h in hb["hosts"][:MAX_ROWS]],
             "hosts_total": len(hb["hosts"])}, {}
 
 
@@ -666,7 +666,7 @@ TOOLS = {
                   _obj({"run_a": S_RUN, "run_b": S_RUN}, ["run_a", "run_b"])),
     "version_watch_status": (t_version_watch_status, "Version watches (no watch_id) or one watch's latest published result.",
                              _obj({"watch_id": {"type": "string", "pattern": published.VW_WATCH_ID_RE.pattern}, "limit": _int(1, MAX_ROWS)})),
-    "hosts_held_back": (t_hosts_held_back, "Hosts and domains the latest full or recheck run kept from active checks.", _obj({})),
+    "hosts_held_back": (t_hosts_held_back, "Hosts the latest full or recheck run kept from active checks (waiting for approval).", _obj({})),
     "existing_marks": (t_existing_marks, "Marks people have put on findings, and whether each is stale. The reason is "
                        "included only for marks a person wrote by hand.", _obj({})),
     "accepted_notes": (t_accepted_notes, "Notes a person has accepted.", _obj({})),

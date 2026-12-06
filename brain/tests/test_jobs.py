@@ -84,15 +84,8 @@ def test_every_job_type_validates_with_the_scanner(admin, settings):
     admin.post("/scope/entries", data={"kind": "host", "value": "www.example.test"})
     admin.post("/scope/profile", data={"check_profile": "active", "rate_profile": "normal", "evidence": "excerpt"})
     queue(admin, "inventory")
-    inv = None
-    for f in job_files(settings):
-        doc = json.load(open(os.path.join(settings.jobs_dir, f)))
-        if doc["type"] == "inventory":
-            inv = doc["id"]
     check_new()
     finish_all(settings)
-    r = admin.post("/scope/approve", data={"inventory_run": inv})
-    assert "err=" not in r.headers["location"]
     add_watch(admin)                     # a version-watch job carries the watches, and is refused without one
     seen = set()
     for jtype in ("full", "recheck", "version-watch", "retention", "update-templates", "scope-sync"):
@@ -109,8 +102,8 @@ def test_every_job_type_validates_with_the_scanner(admin, settings):
         assert sc["exclude"] == ["*.old.example.test"] and sc["owned_ranges"] == ["1.1.1.0/24"]
         assert sc["check_profile"] == "active" and sc["rate_profile"] == "normal" and sc["evidence"] == "excerpt"
         assert "token" not in raw                                  # the scanner derives every DNS token
-        if out["type"] in ("full", "recheck"):
-            assert sc["approval"]["inventory_run"] == inv and sc["approval"]["approved_by"] == "admin"
+        assert sc["approved_hosts"] == ["www.example.test"]       # the one approval: the approved-hosts list
+        assert "approval" not in sc and "approval" not in json.loads(raw)["scope"]     # no inventory approval, in any job
         if out["type"] == "version-watch":
             assert out["options"]["watches"] == [{"id": "php-cgi", "name": "PHP CGI argument injection", "product": "php",
                                                   "cves": ["CVE-2099-0003", "CVE-2099-0004"], "floors": {"8.1": 29, "8.2": 20, "8.3": 8},
@@ -138,11 +131,10 @@ def test_lab_jobs_validate_with_the_scanner_in_lab_mode(tmp_path):
     with pytest.raises(runner.Invalid):                           # and a scanner not in lab mode refuses it
         scanner_accepts(s, f, None)
     finish(s, f[:-5], "done", "inventory", lab=True)
-    assert "err=" not in b.post("/scope/approve", data={"inventory_run": f[:-5]}).headers["location"]
     queue(b, "full")
     full = [x for x in job_files(s) if x.startswith("full-")][0]
     out = scanner_accepts(s, full, LAB)
-    assert out["scope"]["approval"]["inventory_run"] == f[:-5] and out["lab"]["targets"] == ["notice.demo.test", "target.demo.test"]
+    assert "approval" not in out["scope"] and out["lab"]["targets"] == ["notice.demo.test", "target.demo.test"]
 
 
 def test_lab_targets_refused_outside_lab_mode(admin):
@@ -305,75 +297,6 @@ def test_scope_page_refreshes_while_check_now_runs(admin, settings):
     assert REFRESH not in admin.get("/scope").text             # its status is final: the answer is in
 
 
-def test_approval_needs_a_finished_inventory_of_this_mode(admin, settings):
-    add_domain(admin)
-    finish_all(settings)
-    assert "err=" in admin.post("/scope/approve", data={"inventory_run": "inv-nope"}).headers["location"]
-    finish(settings, "inv-running", "running", "inventory")
-    assert "err=" in admin.post("/scope/approve", data={"inventory_run": "inv-running"}).headers["location"]
-    finish(settings, "inv-lab", "done", "inventory", lab=True)
-    assert "err=" in admin.post("/scope/approve", data={"inventory_run": "inv-lab"}).headers["location"]
-    finish(settings, "inv-ok", "done", "inventory")
-    assert "err=" not in admin.post("/scope/approve", data={"inventory_run": "inv-ok"}).headers["location"]
-
-
-def test_awaiting_approval_from_held_back(admin, settings, published):
-    # lab mode comes only from the brain's setting (off here), not from the fixture heartbeat's lab_mode
-    finish(settings, "inv-1", "done", "inventory", lab=False)
-    assert "err=" not in admin.post("/scope/approve", data={"inventory_run": "inv-1"}).headers["location"]
-    with open(os.path.join(published, "held_back.json"), "w") as fh:
-        json.dump({"schema": "momus-held-back-v1", "run_id": "full-2", "inventory_run": "inv-1",
-                   "hosts": [{"host": "new.demo.test", "reason": "new-since-approved-inventory"},
-                             {"host": "<script>x</script>", "reason": "address-changed"}, {"host": "z.demo.test", "reason": "bogus"}]}, fh)
-    page = admin.get("/scope").text
-    assert "Awaiting approval" in page and "new.demo.test" in page
-    # the brain does not compare snapshots itself: shadow.demo.test changed address in the snapshot, but the scanner
-    # did not hold it back, so it is not listed (the scanner's held_back.json is the one source)
-    assert "shadow.demo.test" not in page.split("Awaiting approval")[1].split("</table>")[0]
-    assert "&lt;script&gt;x" not in page                                                          # an invalid host name is dropped
-    # a reason other than the fixed codes is shown as "unknown reason", not dropped
-    assert "z.demo.test" in page and "unknown reason" in page.split("z.demo.test")[1].split("</tr>")[0]
-
-
-def test_held_back_addresses_domains_and_counts_come_from_the_scanner(admin, settings, published):
-    add_domain(admin, "example.test")
-    add_domain(admin, "added.test")
-    finish_all(settings)
-    finish(settings, "inv-1", "done", "inventory", lab=False)
-    with open(os.path.join(settings.published_dir, "scanner.json"), "w") as fh:     # not lab mode for this test
-        json.dump({"schema": "momus-scanner-v1", "updated_at": "2030-01-01T00:00:00Z", "state": "idle", "lab_mode": False}, fh)
-    r = admin.post("/scope/approve", data={"inventory_run": "inv-1"})
-    assert "err=" not in r.headers["location"], r.headers["location"]
-    with open(os.path.join(published, "held_back.json"), "w") as fh:
-        json.dump({"schema": "momus-held-back-v1", "run_id": "full-2", "inventory_run": "inv-1",
-                   "hosts": [{"host": "shop.added.test", "reason": "domain-not-in-approved-inventory", "approved_ips": [],
-                              "current_ips": ["192.0.2.10", "<b>bad</b>", "2001:db8::5"]},
-                             {"host": "www.example.test", "reason": "address-changed", "approved_ips": ["192.0.2.1"],
-                              "current_ips": ["192.0.2.99", "999.1.1.1"]}],
-                   "domains": [{"domain": "added.test", "reason": "domain-not-in-approved-inventory"},
-                               {"domain": "<i>x</i>", "reason": "domain-not-in-approved-inventory"}]}, fh)
-    st = os.path.join(settings.published_dir, "status", "full-2.json")
-    with open(st, "w") as fh:
-        json.dump({"schema": "momus-status-v1", "job_id": "full-2", "state": "done", "type": "full", "run_id": "full-2",
-                   "queued_at": "2030-01-02T00:00:00Z", "ended_at": "2030-01-02T01:00:00Z",
-                   "counts": {"held_back": 2, "domains_scanned": 1, "domains_held_back": 1, "domains_pending": 0}}, fh)
-    page = admin.get("/scope").text
-    assert "This domain was added after the inventory you approved. Approve a newer inventory to scan it." in page
-    assert page.count("This domain was added after the inventory you approved.") == 1               # only added.test
-    assert "its domain was added after the approved inventory" in page and "shop.added.test" in page
-    assert "<code>192.0.2.10</code>" in page and "<code>2001:db8::5</code>" in page and "bad" not in page.split("Awaiting approval")[1]
-    assert "<code>192.0.2.99</code>" in page and "(was 192.0.2.1)" in page and "999.1.1.1" not in page
-    assert "<i>x</i>" not in page and "&lt;i&gt;" not in page
-    assert "1 domain(s) scanned, 1 held back because they were added after the approved inventory, 0 pending" in page
-    job = admin.get("/runs/full-2").text          # the domain counts moved from the Jobs table to the job's own page
-    assert "<dt>Domains</dt><dd>1 scanned, 1 held back (added after the approved inventory), 0 pending (not verified)</dd>" in job
-    api = admin.get("/api/v1/scope").json()
-    assert api["domain_counts"] == {"job_id": "full-2", "scanned": 1, "held_back": 1, "pending": 0}
-    held = {h["host"]: h for h in api["held_back"]["hosts"]}
-    assert held["shop.added.test"]["current_ips"] == ["192.0.2.10", "2001:db8::5"]
-    assert api["held_back"]["domains"] == ["added.test"]
-
-
 def test_scheduler_tick_queues_and_skips(admin, settings):
     add_domain(admin)
     finish_all(settings)
@@ -413,12 +336,6 @@ def test_queue_and_refusal_each_write_one_audit_entry(admin, settings):
     queue(admin, "inventory")
     assert conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] - n1 == 1
     assert conn.execute("SELECT action FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()[0] == "job-queue"
-    inv = [f for f in job_files(settings) if f.startswith("inv-")][0][:-5]
-    finish(settings, inv, "done", "inventory")
-    n2 = conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
-    admin.post("/scope/approve", data={"inventory_run": inv})
-    assert conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] - n2 == 1
-    assert conn.execute("SELECT action FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()[0] == "inventory-approve"
     conn.close()
 
 

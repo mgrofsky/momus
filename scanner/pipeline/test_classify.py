@@ -78,6 +78,44 @@ class ClassifyTest(unittest.TestCase):
         tp = (self.run / "tp_hosts.txt").read_text().split()
         self.assertEqual(sorted(tp), ["mail.example.test", "www.example.test"])
 
+    def test_tls_list_holds_only_hosts_that_reach_active_phases(self):
+        """https_hosts.txt (the TLS scan's list) holds the https endpoints of owned, cdn_fronted and third_party hosts:
+        never one of a host waiting for approval (unverified)."""
+        _write(self.run / "httpx.jsonl", "".join(json.dumps({"input": h, "url": f"https://{h}" + p}) + "\n" for h, p in (
+            ("plain.example.test", ""), ("ok.example.test", ":8443"), ("edge.example.test", ""), ("mail.example.test", ""),
+            ("range.example.test", ""))))
+        self.classes()
+        self.assertEqual((self.run / "https_hosts.txt").read_text().split(),
+                         ["edge.example.test:443", "mail.example.test:443", "ok.example.test:8443", "range.example.test:443"])
+        self.assertIn("https://plain.example.test", (self.run / "all_urls.txt").read_text().split())   # the web inventory keeps it
+
+    def test_approved_hosts_never_override_a_provider_class(self):
+        """approved_hosts.txt is checked after the CDN and third-party checks: a CDN or third-party host on the list keeps
+        its class (never a port scan); an approved host with a plain public address is owned; an unapproved one waits."""
+        more = {"apcdn.example.test": {"a": ["1.1.1.1"], "cname": ["d9.shipped-cdn.test"]},     # CDN CNAME
+                "aptp.example.test": {"a": ["1.0.0.1"], "cname": ["site.cdn.webflow.test"]},  # third-party CNAME
+                "aprange.example.test": {"a": ["208.67.222.220"]},                            # third-party range
+                "apedge.example.test": {"a": ["1.0.0.2"]},                                    # CDN edge seen by httpx
+                "applain.example.test": {"a": ["8.8.4.4"]},                                   # plain public address
+                "waiting.example.test": {"a": ["8.8.8.8"]}}                                   # same, not approved
+        with open(self.run / "dns.jsonl", "a") as fh:
+            fh.write("".join(json.dumps({"host": h, **v}) + "\n" for h, v in more.items()))
+        with open(self.run / "subdomains.txt", "a") as fh:
+            fh.write("".join(h + "\n" for h in more))
+        _write(self.run / "httpx.jsonl", json.dumps({"input": "apedge.example.test", "url": "https://apedge.example.test",
+                                                     "cdn": True, "cdn_name": "shipped", "cdn_type": "cdn"}) + "\n")
+        _write(self.scope / "approved_hosts.txt", "ok.example.test\n" + "".join(h + "\n" for h in more if h.startswith("ap")))
+        a = self.classes()
+        got = {h: a[h]["class"] for h in more}
+        self.assertEqual(got, {"apcdn.example.test": "cdn_fronted", "aptp.example.test": "third_party",
+                               "aprange.example.test": "third_party", "apedge.example.test": "cdn_fronted",
+                               "applain.example.test": "owned", "waiting.example.test": "unverified"})
+        self.assertEqual(a["apcdn.example.test"]["via_cname"], "shipped-cdn.test")
+        self.assertEqual(a["applain.example.test"]["reason"], "host in approved_hosts")
+        owned_ips = (self.run / "owned_ips.txt").read_text().split()
+        for ip in ("1.1.1.1", "1.0.0.1", "208.67.222.220", "1.0.0.2"):     # no provider address is handed to the port scan
+            self.assertNotIn(ip, owned_ips)
+        self.assertIn("8.8.4.4", owned_ips)
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,7 +24,7 @@ ENUM = ["www.example.test", "range.example.test", "excluded.example.test", "deep
         "www.flip.test", "www.added.test", "cdn.example.test", "cdnmoved.example.test", "mail.example.test"]
 DNS = {
     "example.test": {"a": ["8.8.4.4"]},
-    "www.example.test": {"a": ["8.8.8.8"]},                       # unverified: web checks, no port scan
+    "www.example.test": {"a": ["8.8.8.8"]},                       # no owned range: owned only when approved by name
     "range.example.test": {"a": ["94.140.14.14"]},                # in owned_ranges.txt: port scanned
     "excluded.example.test": {"a": ["94.140.14.20"]},
     "deep.excluded.example.test": {"a": ["94.140.14.21"]},
@@ -38,14 +38,14 @@ DNS = {
     # CNAME chains: an allowed alias of an excluded server, directly and in two steps
     "alias.example.test": {"a": ["94.140.14.70"], "cname": ["excluded.example.test"]},
     "twostep.example.test": {"a": ["94.140.14.71"], "cname": ["hop.example.test", "deep.excluded.example.test"]},
-    # address drift (scenario H): moved to an unlisted public address / moved inside the owned range
+    # never approved, no owned range: waits for approval (held back) / in the owned range: scanned without approval
     "moved.example.test": {"a": ["1.0.0.1"]},
     "movedown.example.test": {"a": ["94.140.14.61"]},
     # scenario P: a host under each further verified domain (flip.test is in every scope; added.test only in P)
     "mail.example.test": {"a": ["94.140.14.33"]},                  # resolves, serves no HTTP: DNS templates only
     "www.flip.test": {"a": ["94.140.14.80"]},
     "www.added.test": {"a": ["94.140.14.90"]},
-    # scenario N: CDN-fronted by CNAME; the edge address rotated / the CNAME moved to another CDN
+    # scenario N: CDN-fronted by CNAME (approved by name / not approved); unverified elsewhere (no CDN list)
     "cdn.example.test": {"a": ["1.1.1.1"], "cname": ["d1.edge-cdn.test"]},
     "cdnmoved.example.test": {"a": ["1.0.0.2"], "cname": ["d2.other-cdn.test"]},
 }
@@ -56,11 +56,37 @@ HTTP = ["example.test", "www.example.test", "range.example.test", "excluded.exam
 APEXES = ["example.test", "unproven.test", "badns.test", "flip.test"]
 
 
-def inventory(skip=(), ips=None):
-    """An approved inventory as approve.py records it: every canned host with its canned addresses."""
-    hosts = {h: {"ips": (ips or {}).get(h, d.get("a", [])), "class": "owned"} for h, d in DNS.items()
-             if h not in skip and h != "target.lab.test"}
-    return {"domains": APEXES, "lab_targets": [], "hosts": hosts}
+APPROVED = ("www.example.test",)     # approved_hosts.txt of every scenario unless it says otherwise
+OWNED = "94.140.14.0/24\n"          # owned_ranges.txt likewise
+SCANNED_CLASSES = ("owned", "cdn_fronted", "third_party")
+ACTIVE = {"nmap", "sslscan", "nuclei"}
+WEB = {"httpx-toolkit", "whatweb"}
+# approve.py hold-back as a step that finds assets.jsonl unreadable: the real hold-back runs after the file is made
+# unreadable to the scanner user, so recon.sh's handling of a failed hold-back is what is tested
+UNREADABLE_HOLD_BACK = """import os, runpy, sys
+real = os.path.join(os.path.dirname(os.path.abspath(__file__)), "approve_real.py")
+if __name__ == "__main__":
+    if "hold-back" in sys.argv:
+        os.chmod(os.path.join(sys.argv[sys.argv.index("--run-dir") + 1], "assets.jsonl"), 0)
+    sys.argv[0] = real
+    runpy.run_path(real, run_name="__main__")
+"""
+
+# approve.py hold-back as a step that writes a parseable but incomplete held_back.json: the real hold-back runs, then
+# its "hosts" becomes null (a reader that took null as "no host waits" would let every waiting host through)
+INCOMPLETE_HOLD_BACK = """import json, os, runpy, sys
+real = os.path.join(os.path.dirname(os.path.abspath(__file__)), "approve_real.py")
+if __name__ == "__main__":
+    sys.argv[0] = real
+    try:
+        runpy.run_path(real, run_name="__main__")
+    finally:
+        if "hold-back" in sys.argv:
+            p = os.path.join(sys.argv[sys.argv.index("--run-dir") + 1], "held_back.json")
+            d = json.load(open(p))
+            d["hosts"] = None
+            json.dump(d, open(p, "w"))
+"""
 
 results = []
 
@@ -71,8 +97,9 @@ def check(name, cond, detail=""):
 
 
 class Run:
-    def __init__(self, label, approval=True, profile=None, exclude_tags="keep", classify_fails=False, recheck_of=None,
-                 inv=None, extra_domains=(), scope_files=None, fail_tools=()):
+    def __init__(self, label, approved=APPROVED, owned=OWNED, profile=None, exclude_tags="keep", classify_fails=False,
+                 recheck_of=None, extra_domains=(), scope_files=None, fail_tools=(), hold_back_unreadable=False,
+                 hold_back_incomplete=False, canned_extra=None):
         self.label = label
         self.work = tempfile.mkdtemp(prefix=f"shim-{label}-")
         self.root = recheck_of.root if recheck_of else os.path.join(self.work, "root")
@@ -84,6 +111,10 @@ class Run:
             open(os.path.join(self.scanner, "config", "exclude_tags.txt"), "w").write("# nothing\n\n")
         if classify_fails:
             open(os.path.join(self.scanner, "pipeline", "classify.py"), "w").write("import sys\nsys.exit('forced failure')\n")
+        if hold_back_unreadable or hold_back_incomplete:
+            ap = os.path.join(self.scanner, "pipeline", "approve.py")
+            os.rename(ap, os.path.join(self.scanner, "pipeline", "approve_real.py"))
+            open(ap, "w").write(UNREADABLE_HOLD_BACK if hold_back_unreadable else INCOMPLETE_HOLD_BACK)
         self.log = os.path.join(self.work, "log"); os.makedirs(self.log)
         self.canned = os.path.join(self.work, "canned.json")
         # the install secret the scanner would have created; the TXT records carry the tokens derived from it
@@ -109,6 +140,10 @@ class Run:
                 c["ns"][d] = [f"ns1.{d}"]
                 c["ns_addr"][f"ns1.{d}"] = [NS_ADDR]
             json.dump(c, open(self.canned, "w"))
+        if canned_extra:            # a scenario's own names: {"enum": [...], "dns": {...}, "http": [...]} added to the shared ones
+            c = json.load(open(self.canned))
+            c["enum"] += canned_extra.get("enum", []); c["dns"].update(canned_extra.get("dns", {})); c["http"] += canned_extra.get("http", [])
+            json.dump(c, open(self.canned, "w"))
         if recheck_of:
             return
         sc = os.path.join(self.root, "scope")
@@ -118,7 +153,8 @@ class Run:
         for name, text in (scope_files or {}).items():
             open(os.path.join(sc, name), "w").write(text)
         open(os.path.join(sc, "exclude.txt"), "w").write("excluded.example.test\n")
-        open(os.path.join(sc, "owned_ranges.txt"), "w").write("94.140.14.0/24\n")
+        open(os.path.join(sc, "owned_ranges.txt"), "w").write(owned)
+        open(os.path.join(sc, "approved_hosts.txt"), "w").write("".join(h + "\n" for h in approved))
         ent = lambda apex, state, at=None: {"apex": apex, "statement": "I own this domain and the systems it points to.",
                                             "attested_by": "Test Owner", "attested_at": "2030-01-01T00:00:00Z",
                                             "key_id": S.key_id(self.secret), "state": state, "verified_at": at}
@@ -130,10 +166,6 @@ class Run:
                                ent("badns.test", "verified", recent), ent("flip.test", "pending")]
                               + [ent(d, "pending") for d in extra_domains]},
                   open(os.path.join(sc, "ownership.json"), "w"))
-        if approval:
-            os.makedirs(os.path.join(self.root, "runs", "inv-0"))
-            json.dump({"approved_at": "2030-01-02T00:00:00Z", "inventory_run": "inv-0", "approved_by": "Test Owner",
-                       "inventory": inv or inventory()}, open(os.path.join(sc, "approval.json"), "w"))
         if profile:
             json.dump(profile, open(os.path.join(sc, "profile.json"), "w"))
 
@@ -163,6 +195,21 @@ class Run:
     def tools(self):
         return {c["tool"] for c in self.calls}
 
+    def run_file(self, run_id, name):
+        p = os.path.join(self.root, "runs", run_id, name)
+        return json.load(open(p)) if os.path.exists(p) else None
+
+    def assets(self, run_id):
+        p = os.path.join(self.root, "runs", run_id, "assets.jsonl")
+        return {a["hostname"]: a for a in (json.loads(l) for l in open(p) if l.strip())} if os.path.exists(p) else {}
+
+    def coverage(self, run_id, sources=("nmap", "sslscan", "nuclei", "nuclei_tp", "nuclei_dns", "nuclei_fp")):
+        out = {}
+        for s_ in sources:
+            p = os.path.join(self.root, "runs", run_id, "coverage", s_ + ".txt")
+            out[s_] = set(open(p).read().split()) if os.path.exists(p) else set()
+        return out
+
     def of(self, tool):
         return [c for c in self.calls if c["tool"] == tool]
 
@@ -173,6 +220,17 @@ def text_of(call):
     if call["tool"] == "nuclei" and "-eh" in argv:
         i = argv.index("-eh"); argv[i + 1] = "<exclusions>"
     return "\n".join(argv) + "\n" + call["stdin"] + "\n" + "\n".join(call["files"].values())
+
+
+def url_targets(call):
+    """The (scheme, host) of every URL a tool received (text_of), parsed, not matched as text."""
+    from urllib.parse import urlsplit
+    out = set()
+    for tok in text_of(call).split():
+        u = urlsplit(tok)
+        if u.scheme in ("http", "https") and u.hostname:
+            out.add((u.scheme, u.hostname))
+    return out
 
 
 def reached(run, token, tools=None):
@@ -187,8 +245,8 @@ def argval(call, flag):
     return a[a.index(flag) + 1] if flag in a else None
 
 
-# ================================================================ scenario A: full run, approval, safe profile
-print("== A: full run, approval present, check profile safe, rate profile normal")
+# ================================================================ scenario A: full run, safe profile
+print("== A: full run (www.example.test approved by name, an owned range), check profile safe, rate profile normal")
 A = Run("full").run("--run-id", "r-full")
 check("A runs to completion (rc 0)", A.rc == 0, A.out[-2000:] + A.recon_log("r-full")[-3000:])
 log = A.recon_log("r-full")
@@ -203,8 +261,8 @@ check("A manifest records the evidence level (default minimal)", man.get("eviden
 pg = json.load(open(os.path.join(A.root, "runs", "r-full", "progress.json")))
 ints = lambda v: type(v) is int    # noqa: E731
 check("A progress.json holds only its fixed keys, a tool key, and integers",
-      set(pg) == {"phase", "tool", "inventory_only", "approved", "phases", "counts"} and pg["tool"] == ""
-      and all(ints(pg[k]) for k in ("phase", "inventory_only", "approved"))
+      set(pg) == {"phase", "tool", "inventory_only", "phases", "counts"} and pg["tool"] == ""
+      and all(ints(pg[k]) for k in ("phase", "inventory_only"))
       and set(pg["counts"]) == {"hosts_found", "hosts_resolved", "hosts_answering", "sources_failed", "bursts_done", "bursts_total",
                                 "passes_done", "passes_total"}
       and all(ints(v) for v in pg["counts"].values()), json.dumps(pg))
@@ -269,9 +327,17 @@ for n, ip in (("meta.example.test", "169.254.169.254"), ("priv.example.test", "1
     check(f"3 {n} ({ip}) reaches dnsx (control)", "dnsx" in reached(A, n))
     check(f"3 {n} never reaches the HTTP probe, TLS scan, port scan, nuclei or fingerprinting", reached(A, n, active_tools) == [], str(reached(A, n, active_tools)))
     check(f"3 address {ip} is never handed to any tool", reached(A, ip) == [], str(reached(A, ip)))
-# 5. unverified host
-check("5 www.example.test (no owned range, not approved) never reaches nmap", reached(A, "8.8.8.8", {"nmap"}) == [] and reached(A, "www.example.test", {"nmap"}) == [])
-check("5 www.example.test does reach the web checks", {"httpx-toolkit", "whatweb", "nuclei"} <= set(reached(A, "www.example.test")))
+# 5. a host waiting for approval, an approved host, a host in an owned range
+check("5 moved.example.test (no owned range, not approved) gets the web inventory only: httpx and whatweb, no nmap, sslscan "
+      "or nuclei, and its address never reaches nmap",
+      WEB <= set(reached(A, "moved.example.test")) and reached(A, "moved.example.test", ACTIVE) == []
+      and reached(A, "1.0.0.1", {"nmap"}) == [], str(reached(A, "moved.example.test")))
+check("5 www.example.test (approved by name) is scanned at the address it resolves to: 8.8.8.8 reaches nmap; sslscan and nuclei",
+      reached(A, "8.8.8.8", {"nmap"}) == ["nmap"] and {"sslscan", "nuclei"} <= set(reached(A, "www.example.test")),
+      str(reached(A, "www.example.test")))
+check("5 movedown.example.test (owned range, never approved by name) reaches nmap by address, sslscan and nuclei",
+      reached(A, "94.140.14.61", {"nmap"}) == ["nmap"] and {"sslscan", "nuclei"} <= set(reached(A, "movedown.example.test")),
+      str(reached(A, "movedown.example.test")))
 # apex with a statement but no DNS proof
 for n in ("unproven.test", "sub.unproven.test"):
     got = reached(A, n)
@@ -366,11 +432,32 @@ check("CNAME: both refusals are logged with the excluded name in the chain",
       any(r["what"] == "alias.example.test" and "CNAME chain reaches excluded.example.test" in r["reason"] for r in rej)
       and any(r["what"] == "twostep.example.test" and "CNAME chain reaches deep.excluded.example.test" in r["reason"] for r in rej),
       str([r for r in rej if "CNAME" in r["reason"]]))
-check("A: with an inventory listing every host, nothing is held back", man.get("held_back", {}).get("count") == 0, str(man.get("held_back")))
-check("A manifest records the inventory it found (domains covered, hosts with addresses and class)",
-      set((man.get("inventory") or {}).get("domains", [])) == {"example.test", "flip.test"}
-      and (man.get("inventory") or {}).get("hosts", {}).get("www.example.test", {}).get("ips") == ["8.8.8.8"],
-      json.dumps(man.get("inventory"))[:400])
+# the hold-back (after phase 5): every live host classed unverified waits for approval; the rest reach active phases
+hbA, assetsA = A.run_file("r-full", "held_back.json") or {}, A.assets("r-full")
+waitA = sorted(h for h, a in assetsA.items() if a.get("class") == "unverified")
+scannedA = sorted(h for h, a in assetsA.items() if a.get("class") in SCANNED_CLASSES)
+check("A control: the waiting hosts are the apex, moved.example.test and the two CNAME hosts (no CDN list in this scope)",
+      waitA == ["cdn.example.test", "cdnmoved.example.test", "example.test", "moved.example.test"], str(waitA))
+check("A held_back.json holds exactly the unverified hosts as not-approved, with their addresses, the scanned count and the domains",
+      set(hbA) == {"run_id", "hosts", "addresses", "scanned", "domains"} and hbA["run_id"] == "r-full" and hbA["hosts"] == {h: "not-approved" for h in waitA}
+      and hbA["addresses"] == {h: sorted(assetsA[h]["ips"]) for h in waitA} and hbA["scanned"] == len(scannedA) > 0
+      and hbA["domains"] == {"scanned": ["example.test", "flip.test"], "pending": ["badns.test", "unproven.test"]}, json.dumps(hbA))
+check("A manifest: a full run with its active phases, no approval or inventory record, the hold-back counts",
+      man.get("inventory_only") is False and "approval" not in man and "inventory" not in man
+      and man.get("held_back") == {"count": len(waitA), "scanned": len(scannedA), "domains": {"scanned": 2, "pending": 2}},
+      json.dumps({k: man.get(k) for k in ("inventory_only", "approval", "inventory", "held_back")}))
+covA6 = A.coverage("r-full")
+check("A no waiting host reaches nmap, sslscan or nuclei, and none is in an active coverage file (nothing on it is marked fixed)",
+      all(reached(A, h, ACTIVE) == [] for h in waitA) and not (set(waitA) & set().union(*covA6.values())),
+      str({h: reached(A, h, ACTIVE) for h in waitA}) + str(covA6))
+check("A control: the waiting hosts that answer HTTP reach httpx and whatweb", all(WEB <= set(reached(A, h)) for h in ("moved.example.test", "cdn.example.test")))
+_tlsA = open(os.path.join(A.root, "runs", "r-full", "https_hosts.txt")).read().split()
+check("A the TLS list holds no waiting host (only hosts that reach active phases), and the DNS-template gate, which reads every "
+      "resolved name, logs the waiting host's refusal with the fixed reason",
+      not any(x.split(":")[0] in waitA for x in _tlsA) and "www.example.test:443" in _tlsA
+      and any(r["what"] == "moved.example.test" and "(not-approved)" in r["reason"] and r["stage"] == "nuclei-dns" for r in rej),
+      str(_tlsA) + str([r for r in rej if "moved.example.test" in r["what"]])[:600])
+check("A the hold-back is logged with its counts", f"hosts scanned {len(scannedA)}, waiting for approval {len(waitA)}" in log)
 
 # ================================================================ scenario D: recheck with planted entries
 print("== D: recheck with unapproved entries planted in the recheck list")
@@ -382,6 +469,17 @@ check("D control: www.example.test reaches dnsx and httpx", {"dnsx", "httpx-tool
 for n in ("excluded.example.test", "outside.test", "planted.elsewhere.test"):
     check(f"4 planted recheck entry {n} reaches no tool", reached(D, n) == [], str(reached(D, n)))
 check("4 planted recheck entry sub.unproven.test reaches only dig (the TXT lookup)", set(reached(D, "sub.unproven.test")) <= {"dig"})
+# a recheck needs no approval of its own; an approval withdrawn since the full run takes effect at once
+open(os.path.join(A.root, "scope", "approved_hosts.txt"), "w").write("")
+open(os.path.join(A.root, "scope", "recheck_hosts.txt"), "w").write("www.example.test\nrange.example.test\n")
+D2 = Run("recheck-withdrawn", recheck_of=A).run("--run-id", "r-recheck2", "--recheck", "r-full")
+hbD2 = D2.run_file("r-recheck2", "held_back.json") or {}
+check("D2 a recheck runs with no approval record (rc 0) and re-tests the owned-range host with nuclei",
+      D2.rc == 0 and "nuclei" in reached(D2, "range.example.test"), D2.out[-1500:] + D2.recon_log("r-recheck2")[-1500:])
+check("D2 a host whose approval was withdrawn waits again: held back, no nmap, sslscan or nuclei",
+      hbD2.get("hosts") == {"www.example.test": "not-approved"} and reached(D2, "www.example.test", ACTIVE) == []
+      and reached(D2, "8.8.8.8", {"nmap"}) == [] and "httpx-toolkit" in reached(D2, "www.example.test"),
+      json.dumps(hbD2) + str(reached(D2, "www.example.test")))
 
 import xml.etree.ElementTree as _ET  # noqa: E402  # nosec B405 -- the shim's own nmap output in this test's run folder
 _nmap_in = sorted({a for c in A.of("nmap") for k, v in c["files"].items() if k == argval(c, "-iL") for a in v.split()})
@@ -389,15 +487,64 @@ _nmap_xml = os.path.join(A.root, "runs", "r-full", "nmap.xml")
 _nmap_out = sorted(h.find("address").get("addr") for h in _ET.parse(_nmap_xml).getroot().findall("host")) if os.path.exists(_nmap_xml) else []  # nosec B314 -- the shim's own nmap output in this test's run folder
 check("A nmap.xml holds every host the nmap bursts reported up, once (one burst here)",
       _nmap_in and _nmap_out == _nmap_in and "nmap merged hosts: %d" % len(_nmap_in) in log, f"{_nmap_in} -> {_nmap_out}")
-# ================================================================ scenario B: no approval
-print("== B: no approval.json (rate profile low from the environment)")
-B = Run("noapproval", approval=False).run("--run-id", "r-noappr", env={"SCAN_RATE_PROFILE": "low"})
-check("B exits 0 as an inventory-only run", B.rc == 0 and B.manifest("r-noappr").get("inventory_only") is True
-      and "approval.json" in (B.manifest("r-noappr").get("inventory_only_reason") or ""), B.out[-1500:])
-check("B control: httpx and whatweb ran", {"httpx-toolkit", "whatweb"} <= B.tools())
-check("6 without approval.json the port scanner and nuclei are never invoked", not ({"nmap", "nuclei"} & B.tools()), str(B.tools()))
+# ================================================================ scenario S: an approved host whose sibling waits
+print("== S: a waiting host and an approved host on one address serving one application")
+# a.example.test (shorter name, so the old representative) waits for approval; www.example.test is approved by name
+SIB = {"enum": ["a.example.test"], "dns": {"a.example.test": {"a": ["8.8.8.8"]}}, "http": ["a.example.test"]}
+
+
+def groups_of(run, run_id):
+    return run.run_file(run_id, "nuclei_groups.json") or {}
+
+
+S1 = Run("siblings", canned_extra=SIB).run("--run-id", "r-sib")
+sas, shb, sgr = S1.assets("r-sib"), S1.run_file("r-sib", "held_back.json") or {}, groups_of(S1, "r-sib")
+check("S control: a.example.test waits and www.example.test is approved, on one address, and the run ends 0",
+      S1.rc == 0 and sas.get("a.example.test", {}).get("class") == "unverified" and sas.get("www.example.test", {}).get("class") == "owned"
+      and sas["a.example.test"]["ips"] == sas["www.example.test"]["ips"] and "a.example.test" in shb.get("hosts", {}),
+      S1.out[-800:] + json.dumps(shb))
+check("S the approved host is its application's representative and gets the nuclei templates; the waiting sibling gets none",
+      "nuclei" in reached(S1, "www.example.test") and reached(S1, "a.example.test", ACTIVE) == []
+      and sgr.get("https://www.example.test") == ["https://www.example.test"] and "a.example.test" not in json.dumps(sgr),
+      json.dumps(sgr) + str(reached(S1, "a.example.test")))
+_scov = S1.coverage("r-sib")
+check("S counts: the approved host is in the nuclei coverage and counted scanned, the waiting one in neither",
+      "www.example.test" in _scov["nuclei"] and "a.example.test" not in set().union(*_scov.values())
+      and S1.manifest("r-sib").get("held_back", {}).get("count") == len(shb.get("hosts", {})) >= 1
+      and f"hosts scanned {shb.get('scanned')}, waiting for approval {len(shb.get('hosts', {}))}" in S1.recon_log("r-sib"),
+      str(_scov) + json.dumps(S1.manifest("r-sib").get("held_back")))
+# a recheck: in the base run both were approved and a.example.test represented the pair; its approval is withdrawn
+S2 = Run("siblings-base", approved=("www.example.test", "a.example.test"), canned_extra=SIB).run("--run-id", "r-sibbase")
+check("S recheck control: in the base run a.example.test is the representative with www.example.test in its group",
+      S2.rc == 0 and groups_of(S2, "r-sibbase").get("https://a.example.test") == ["https://a.example.test", "https://www.example.test"],
+      json.dumps(groups_of(S2, "r-sibbase")))
+open(os.path.join(S2.root, "scope", "approved_hosts.txt"), "w").write("www.example.test\n")
+open(os.path.join(S2.root, "scope", "recheck_hosts.txt"), "w").write("a.example.test\nwww.example.test\n")
+S3 = Run("siblings-recheck", recheck_of=S2, canned_extra=SIB).run("--run-id", "r-sibre", "--recheck", "r-sibbase")
+check("S recheck: the approved host becomes the representative and gets the nuclei templates; the waiting one gets none",
+      S3.rc == 0 and "nuclei" in reached(S3, "www.example.test") and reached(S3, "a.example.test", ACTIVE) == []
+      and groups_of(S3, "r-sibre") == {"https://www.example.test": ["https://www.example.test"]}
+      and "www.example.test" in S3.coverage("r-sibre")["nuclei"],
+      S3.out[-800:] + json.dumps(groups_of(S3, "r-sibre")) + str(reached(S3, "a.example.test")))
+
+# ================================================================ scenario B: nothing authorized yet
+print("== B: no approved host and no owned range (rate profile low from the environment)")
+B = Run("noapproval", approved=(), owned="").run("--run-id", "r-noappr", env={"SCAN_RATE_PROFILE": "low"})
+bman, bhb, bassets = B.manifest("r-noappr"), B.run_file("r-noappr", "held_back.json") or {}, B.assets("r-noappr")
+bwait = sorted(h for h, a in bassets.items() if a.get("class") == "unverified")
+bpg = json.load(open(os.path.join(B.root, "runs", "r-noappr", "progress.json")))
+check("B exits 0 as a full run, not inventory-only: phases 6 to 8 ran (with nothing to scan)",
+      B.rc == 0 and bman.get("inventory_only") is False and all(bpg["phases"].get(str(n), [0, 0, 1])[2] == 0 for n in (6, 7, 8)),
+      B.out[-1500:] + json.dumps(bpg.get("phases")))
+check("B control: the inventory ran: dnsx, httpx and whatweb reached the hosts", {"dnsx"} | WEB <= set(reached(B, "www.example.test")))
+check("B every live host is classed unverified and held back as not-approved; none is scanned",
+      bwait and not [h for h, a in bassets.items() if a.get("class") in SCANNED_CLASSES]
+      and bhb.get("hosts") == {h: "not-approved" for h in bwait} and bhb.get("scanned") == 0, json.dumps(bhb))
+check("6 with no host authorized, nmap is never invoked and no host reaches sslscan or nuclei",
+      "nmap" not in B.tools() and all(reached(B, h, ACTIVE) == [] for h in bassets), str(B.tools()) + str({h: reached(B, h, ACTIVE) for h in bwait}))
+check("B no host is in an active coverage file", not set().union(*B.coverage("r-noappr").values()), str(B.coverage("r-noappr")))
 check("8 low profile: httpx at a third of the normal rate", all(argval(c, "-rl") == "66" and argval(c, "-t") == "26" for c in B.of("httpx-toolkit")))
-check("B log says inventory-only because approval is missing", "inventory-only: scope/approval.json is missing" in B.recon_log("r-noappr"))
+check("B log names the hosts waiting for approval", f"hosts scanned 0, waiting for approval {len(bwait)}" in B.recon_log("r-noappr"))
 
 # ================================================================ scenario C: active via profile.json
 print("== C: check profile active from scope/profile.json (environment says safe)")
@@ -422,12 +569,30 @@ G = Run("classify-fails", classify_fails=True).run("--run-id", "r-cls")
 check("classification fails: run exits non-zero", G.rc != 0)
 check("classification fails: control, httpx ran before it", "httpx-toolkit" in G.tools())
 check("classification fails: no later tool is invoked", not ({"whatweb", "wafw00f", "nmap", "sslscan", "nuclei"} & G.tools()), str(G.tools()))
+HB = Run("hold-back-fails", hold_back_unreadable=True).run("--run-id", "r-hb")
+hbpg = json.load(open(os.path.join(HB.root, "runs", "r-hb", "progress.json")))
+check("hold-back fails (assets.jsonl unreadable): control, phases 1 to 5 ended 0 and the web inventory ran",
+      all(hbpg["phases"].get(str(n), [0, 0, 1])[2] == 0 for n in range(1, 6)) and WEB <= HB.tools(), json.dumps(hbpg["phases"]))
+check("hold-back fails: the run exits non-zero with the fixed reason and writes no held_back.json",
+      HB.rc != 0 and "could not decide which hosts wait for approval" in HB.recon_log("r-hb")
+      and "assets.jsonl unreadable" in HB.recon_log("r-hb") and HB.run_file("r-hb", "held_back.json") is None,
+      f"rc={HB.rc} " + HB.recon_log("r-hb")[-1200:])
+check("hold-back fails: no active tool is invoked, not even for owned-range or approved hosts", not (ACTIVE & HB.tools()), str(HB.tools()))
+
+# a held_back.json that parses but is not the hold-back's shape ("hosts": null) refuses every active phase
+HI = Run("hold-back-incomplete", hold_back_incomplete=True).run("--run-id", "r-hi")
+hipg = json.load(open(os.path.join(HI.root, "runs", "r-hi", "progress.json")))
+check("hold-back incomplete: control, phases 1 to 5 ended 0, the web inventory ran and held_back.json is there with hosts null",
+      all(hipg["phases"].get(str(n), [0, 0, 1])[2] == 0 for n in range(1, 6)) and WEB <= HI.tools()
+      and (HI.run_file("r-hi", "held_back.json") or {"hosts": 1}).get("hosts", 1) is None, json.dumps(hipg["phases"]))
+check("hold-back incomplete: phases 6, 7 and 8 fail and no active tool is invoked, not even for owned-range or approved hosts",
+      not (ACTIVE & HI.tools()) and all(hipg["phases"].get(str(n), [0, 0, 0])[2] != 0 for n in (6, 7, 8))
+      and "no valid held_back.json for this run" in HI.recon_log("r-hi"), str(HI.tools()) + json.dumps(hipg["phases"]))
 
 # ================================================================ 9. lab mode limits
 print("== L: lab mode")
-# the approval in a lab run must be bound to an inventory of the lab targets (approve.py bind_inventory)
-L = Run("lab", inv={"domains": APEXES, "lab_targets": ["target.lab.test"],
-                    "hosts": {"target.lab.test": {"ips": ["172.30.5.10"], "class": "owned"}}})
+# a lab target is authorized for active phases by the same rule as any host: here, by name in approved_hosts.txt
+L = Run("lab", approved=("target.lab.test",))
 tf = os.path.join(L.work, "targets.txt"); open(tf, "w").write("target.lab.test\n")
 for label, env, cidr in (("without SCAN_LAB=1", {}, "172.30.5.0/24"), ("with a public CIDR", {"SCAN_LAB": "1"}, "8.8.8.0/24"),
                          ("with a CIDR larger than /24", {"SCAN_LAB": "1"}, "172.30.0.0/23")):
@@ -459,106 +624,54 @@ lab_assets = [json.loads(l) for l in open(os.path.join(L.root, "runs", "r-lab", 
 check("lab: the lab target is classified (it stands as its own apex) and reaches nuclei",
       any(a.get("hostname") == "target.lab.test" for a in lab_assets) and "nuclei" in reached(L, "target.lab.test"),
       str([(a.get("hostname"), a.get("class")) for a in lab_assets]) + " " + str(reached(L, "target.lab.test")))
+L0 = Run("lab-wait", approved=())
+tf0 = os.path.join(L0.work, "targets.txt"); open(tf0, "w").write("target.lab.test\n")
+L0.run("--run-id", "r-lab0", "--targets-file", tf0, "--lab-cidr", "172.30.5.0/24", env={"SCAN_LAB": "1"})
+check("lab: a lab target nobody approved waits like any host: held back, probed by httpx, no nmap, sslscan or nuclei",
+      L0.rc == 0 and (L0.run_file("r-lab0", "held_back.json") or {}).get("hosts") == {"target.lab.test": "not-approved"}
+      and "httpx-toolkit" in reached(L0, "target.lab.test") and reached(L0, "target.lab.test", ACTIVE) == [],
+      f"rc={L0.rc} {L0.run_file('r-lab0', 'held_back.json')} {reached(L0, 'target.lab.test')}")
 
-# ================================================================ H: active phases only for hosts the approved inventory listed
-print("== H: approval bound to an inventory: new host, address moved out, address moved inside the owned range")
-H = Run("held", inv=inventory(skip=("www.example.test",),
-                              ips={"moved.example.test": ["94.140.14.60"], "movedown.example.test": ["94.140.14.62"]})).run("--run-id", "r-held")
-check("H runs (rc 0, not inventory-only)", H.rc == 0 and H.manifest("r-held").get("inventory_only") is False, H.out[-1500:])
-held = json.load(open(os.path.join(H.root, "runs", "r-held", "held_back.json")))["hosts"]
-check("H held_back.json names the new host and the moved host with fixed reason codes",
-      held == {"moved.example.test": "address-changed", "www.example.test": "new-since-approved-inventory"}, str(held))
-web, active = {"httpx-toolkit", "whatweb"}, {"nmap", "sslscan", "nuclei"}
-check("H a host absent from the approved inventory reaches the web inventory tools (control)", web <= set(reached(H, "www.example.test")))
-check("H a host absent from the approved inventory reaches no active tool", reached(H, "www.example.test", active) == [],
-      str(reached(H, "www.example.test", active)))
-check("H a host whose address moved to an unlisted public address reaches no active tool",
-      reached(H, "moved.example.test", active) == [] and reached(H, "1.0.0.1", active) == [], str(reached(H, "moved.example.test")))
-check("H the same move inside an owned range is allowed: reaches nmap (by address) and nuclei",
-      reached(H, "94.140.14.61", {"nmap"}) == ["nmap"] and "nuclei" in reached(H, "movedown.example.test"),
-      str(reached(H, "movedown.example.test")) + str(reached(H, "94.140.14.61")))
-check("H control: a listed, unchanged host still reaches nmap", reached(H, "94.140.14.14", {"nmap"}) == ["nmap"])
-cov = {s: set(open(os.path.join(H.root, "runs", "r-held", "coverage", s + ".txt")).read().split())
-       for s in ("nmap", "sslscan", "nuclei", "nuclei_tp", "nuclei_dns", "nuclei_fp")}
-check("H held-back hosts are in no active coverage file (so nothing on them is marked fixed)",
-      not ({"www.example.test", "moved.example.test"} & set().union(*cov.values())), str(cov))
-check("H manifest records the held-back count", H.manifest("r-held").get("held_back", {}).get("count") == 2)
-Hb = Run("held-other", inv={"domains": ["unrelated.test"], "lab_targets": [], "hosts": {}}).run("--run-id", "r-other")
-check("H an approval bound to another domain's inventory is not valid: inventory-only, no nmap or nuclei",
-      Hb.rc == 0 and Hb.manifest("r-other").get("inventory_only") is True and not ({"nmap", "nuclei", "sslscan"} & Hb.tools()),
-      str(Hb.tools()) + Hb.out[-500:])
-
-# ================================================================ P: a pending or added domain does not block the others
-print("== P: approved inventory covers example.test and flip.test; a pending domain; a verified domain added later")
-web, active = {"httpx-toolkit", "whatweb"}, {"nmap", "sslscan", "nuclei"}
-P1 = Run("pending", inv=dict(inventory(skip=("www.added.test",)), domains=["example.test", "flip.test"])).run("--run-id", "r-pending")
-hb1 = json.load(open(os.path.join(P1.root, "runs", "r-pending", "held_back.json"))) \
-    if os.path.exists(os.path.join(P1.root, "runs", "r-pending", "held_back.json")) else {}
-check("P1 the full run runs its active phases (rc 0, not inventory-only)",
-      P1.rc == 0 and P1.manifest("r-pending").get("inventory_only") is False, P1.out[-1500:])
-check("P1 both approved domains reach active tools (www.example.test: nuclei; www.flip.test: nmap by address and nuclei)",
-      "nuclei" in reached(P1, "www.example.test") and "nuclei" in reached(P1, "www.flip.test")
-      and reached(P1, "94.140.14.80", {"nmap"}) == ["nmap"], str(reached(P1, "www.flip.test")))
-for n in ("unproven.test", "sub.unproven.test"):
-    check(f"P1 the pending domain's name {n} reaches nothing but dig's proof lookup", set(reached(P1, n)) <= {"dig"}, str(reached(P1, n)))
-check("P1 held_back.json counts the domains: 2 scanned, none held back, the 2 unverified ones pending",
-      hb1.get("domains") == {"scanned": ["example.test", "flip.test"], "held_back": [], "pending": ["badns.test", "unproven.test"]},
-      str(hb1.get("domains")))
-check("P1 manifest carries the domain counts", (P1.manifest("r-pending").get("held_back") or {}).get("domains")
-      == {"scanned": 2, "held_back": 0, "pending": 2}, str(P1.manifest("r-pending").get("held_back")))
-
-P2 = Run("added", extra_domains=("added.test",),
-         inv=dict(inventory(skip=("www.added.test",)), domains=["example.test", "flip.test"])).run("--run-id", "r-added")
-hb2 = json.load(open(os.path.join(P2.root, "runs", "r-added", "held_back.json"))) \
-    if os.path.exists(os.path.join(P2.root, "runs", "r-added", "held_back.json")) else {}
+# ================================================================ P: a verified domain added to the scope
+print("== P: a verified domain added to the scope: its owned-range host is scanned in the same run, no other approval")
+P2 = Run("added", extra_domains=("added.test",)).run("--run-id", "r-added")
+hb2 = P2.run_file("r-added", "held_back.json") or {}
 own2 = {e["apex"]: e for e in json.load(open(os.path.join(P2.root, "scope", "ownership.json")))["entries"]}
 check("P2 the added domain passed the DNS proof this run (control)", own2["added.test"]["state"] == "verified")
 check("P2 the full run runs its active phases (rc 0, not inventory-only)",
       P2.rc == 0 and P2.manifest("r-added").get("inventory_only") is False, P2.out[-1500:])
-check("P2 the approved domains still reach active tools", "nuclei" in reached(P2, "www.example.test")
-      and reached(P2, "94.140.14.80", {"nmap"}) == ["nmap"])
-check("P2 the added domain's host reaches the inventory tools (dnsx, httpx, whatweb)",
-      {"dnsx"} | web <= set(reached(P2, "www.added.test")), str(reached(P2, "www.added.test")))
-check("P2 the added domain's host reaches no active tool, and its owned-range address never reaches nmap",
-      reached(P2, "www.added.test", active) == [] and reached(P2, "94.140.14.90", {"nmap"}) == [], str(reached(P2, "www.added.test")))
-check("P2 the added domain's names reach no nuclei pass (not even the DNS templates)",
-      reached(P2, "added.test", {"nuclei"}) == [] and reached(P2, "www.added.test", {"nuclei"}) == [])
-check("P2 held_back.json holds its host back with the domain reason and counts the domains",
-      hb2.get("hosts") == {"www.added.test": "domain-not-in-approved-inventory"}
-      and hb2.get("domains") == {"scanned": ["example.test", "flip.test"], "held_back": ["added.test"], "pending": ["badns.test", "unproven.test"]},
-      str(hb2))
-cov2 = {x: set(open(os.path.join(P2.root, "runs", "r-added", "coverage", x + ".txt")).read().split()) for x in ("nmap", "sslscan", "nuclei")}
-check("P2 the held-back host is in no active coverage file (nothing on it can be marked fixed)",
-      "www.added.test" not in cov2["nmap"] | cov2["sslscan"] | cov2["nuclei"] and "www.example.test" in cov2["nuclei"], str(cov2))
+check("P2 the added domain's owned-range host reaches nmap (by address), sslscan and nuclei",
+      reached(P2, "94.140.14.90", {"nmap"}) == ["nmap"] and {"sslscan", "nuclei"} <= set(reached(P2, "www.added.test")),
+      str(reached(P2, "www.added.test")))
+check("P2 held_back.json holds no host of the added domain and counts it among the scanned domains",
+      not [h for h in hb2.get("hosts", {}) if h.endswith("added.test")]
+      and hb2.get("domains") == {"scanned": ["added.test", "example.test", "flip.test"], "pending": ["badns.test", "unproven.test"]},
+      json.dumps(hb2))
+check("P2 the added domain's host is in the active coverage files", "www.added.test" in P2.coverage("r-added")["nuclei"])
 
-# ================================================================ N: CDN-fronted by CNAME: edge rotation is not drift
-print("== N: hosts the approved inventory classed cdn_fronted by their CNAME")
+# ================================================================ N: an approved host behind a CDN keeps its class
+print("== N: CDN-fronted by CNAME: approved by name or not, never a port scan, never held back")
 N = Run("cdn", scope_files={"cdn_cnames.txt": "edge-cdn.test\nother-cdn.test\n"},
-        inv=dict(inventory(), hosts={**inventory()["hosts"],
-                 "cdn.example.test": {"ips": ["1.0.0.9"], "class": "cdn_fronted", "via_cname": "edge-cdn.test"},
-                 "cdnmoved.example.test": {"ips": ["1.0.0.9"], "class": "cdn_fronted", "via_cname": "edge-cdn.test"},
-                 "moved.example.test": {"ips": ["1.0.0.9"], "class": "unverified"}})).run("--run-id", "r-cdn")
-hbn = json.load(open(os.path.join(N.root, "runs", "r-cdn", "held_back.json"))).get("hosts") \
-    if os.path.exists(os.path.join(N.root, "runs", "r-cdn", "held_back.json")) else None
+        approved=("www.example.test", "cdn.example.test")).run("--run-id", "r-cdn")
+nassets, hbn = N.assets("r-cdn"), (N.run_file("r-cdn", "held_back.json") or {}).get("hosts")
 check("N runs (rc 0, not inventory-only)", N.rc == 0 and N.manifest("r-cdn").get("inventory_only") is False, N.out[-1500:])
-check("N a CDN-fronted host whose edge address changed (same CNAME suffix) still reaches nuclei, never nmap",
-      "nuclei" in reached(N, "cdn.example.test") and reached(N, "1.1.1.1", {"nmap"}) == [], str(reached(N, "cdn.example.test")))
-check("N the same host after its CNAME moved to another provider is held back (address-changed) and reaches no active tool",
-      (hbn or {}).get("cdnmoved.example.test") == "address-changed" and reached(N, "cdnmoved.example.test", active) == [],
-      str(hbn) + str(reached(N, "cdnmoved.example.test")))
-check("N a directly addressed host whose address changed is held back",
-      (hbn or {}).get("moved.example.test") == "address-changed" and reached(N, "moved.example.test", active) == [], str(hbn))
-check("N held_back.json holds back exactly those two", set(hbn or {}) == {"cdnmoved.example.test", "moved.example.test"}, str(hbn))
-ninv = (N.manifest("r-cdn").get("inventory") or {}).get("hosts", {})
-check("N this run's inventory records the CNAME suffix a CDN host was classed by (via_cname)",
-      ninv.get("cdn.example.test", {}).get("via_cname") == "edge-cdn.test" and "via_cname" not in ninv.get("www.example.test", {}),
-      json.dumps(ninv.get("cdn.example.test")))
+check("N an approved host whose CNAME is under a CDN suffix stays cdn_fronted (classed by the suffix)",
+      nassets.get("cdn.example.test", {}).get("class") == "cdn_fronted"
+      and nassets["cdn.example.test"].get("via_cname") == "edge-cdn.test", json.dumps(nassets.get("cdn.example.test")))
+check("N the approved CDN host reaches nuclei and its edge address never reaches nmap",
+      "nuclei" in reached(N, "cdn.example.test") and reached(N, "1.1.1.1", {"nmap"}) == [] and reached(N, "cdn.example.test", {"nmap"}) == [],
+      str(reached(N, "cdn.example.test")))
+check("N a CDN host nobody approved is not held back: it reaches nuclei, never nmap",
+      nassets.get("cdnmoved.example.test", {}).get("class") == "cdn_fronted" and "nuclei" in reached(N, "cdnmoved.example.test")
+      and reached(N, "1.0.0.2", {"nmap"}) == [], str(reached(N, "cdnmoved.example.test")))
+check("N held_back.json holds back exactly the unverified hosts", hbn == {"example.test": "not-approved", "moved.example.test": "not-approved"},
+      str(hbn))
 
 # ================================================================ V: a version-watch job through the runner
 print("== V: a version-watch job: this job's DNS proof, the name gate, CNAME exclusions, one GET / per scheme per host")
 sys.path.insert(0, SRC)
 import runner as RUN  # noqa: E402
-V = Run("vw", approval=False)
+V = Run("vw")
 # every V name resolves inside the shim container (run_shim_tests.sh --add-host), so a name that slipped past a gate
 # would reach curl: the "never" checks below are not vacuous
 VW_HOSTS = {"vw.example.test": "94.140.14.91",                 # allowed: example.test passes the proof in this job
@@ -646,34 +759,32 @@ check("V the published files are exactly the two watches' dated file and latest.
       sorted(os.path.relpath(os.path.join(d, f), os.path.join(vpub, "version-watch")) for d, _, fs in os.walk(os.path.join(vpub, "version-watch")) for f in fs)
       == sorted(f"{w}/{n}" for w in ("nginx-example", "php-example") for n in (vdocs["php-example"].get("date", "?") + ".json", "latest.json")))
 
-# ================================================================ R: an approval covering none of the scope is rejected
-print("== R: a full job whose approval names an inventory covering none of the scope's domains")
+# ================================================================ R: a job carrying an inventory approval is rejected
+print("== R: a full job whose scope carries an approval field (any value) is rejected before anything runs")
 sys.path.insert(0, SRC)
 import runner as RUN  # noqa: E402
-Rx = Run("reject", approval=False)
-os.makedirs(os.path.join(Rx.root, "runs", "inv-other"))
-json.dump({"run_id": "inv-other", "rc": 0, "inventory": {"domains": ["unrelated.test"], "lab_targets": [], "hosts": {}}},
-          open(os.path.join(Rx.root, "runs", "inv-other", "manifest.json"), "w"))
+Rx = Run("reject")
 rjobs, rpub = os.path.join(Rx.work, "jobs"), os.path.join(Rx.work, "pub")
 os.makedirs(rjobs)
 rlog2 = []
 rrun = RUN.Runner(Rx.root, rjobs, rpub, app=os.path.join(SRC), log=rlog2.append, trace=rlog2.append)
-json.dump({"schema": "momus-job-v1", "id": "full-r", "created_at": JOB_TIME, "type": "full", "scope": {
-    "domains": ["example.test", "flip.test"],
-    "ownership": [{"apex": a, "statement": "I own this domain and the systems it points to.", "attested_by": "Test Owner",
-                   "attested_at": "2030-01-01T00:00:00Z"} for a in ("example.test", "flip.test")],
-    "approval": {"approved_at": "2030-01-02T00:00:00Z", "inventory_run": "inv-other", "approved_by": "Test Owner"}}},
-    open(os.path.join(rjobs, "full-r.json"), "w"))
-rrun.step()
-rst = json.load(open(os.path.join(rpub, "status", "full-r.json")))
-check("R the job is rejected with the fixed reason", rst.get("state") == "rejected" and "covers none of this scope's domains" in (rst.get("reason") or ""),
-      json.dumps(rst))
-check("R nothing ran (no tool call, no run folder)", not os.path.exists(os.path.join(Rx.log, "calls.jsonl"))
-      and not os.path.exists(os.path.join(Rx.root, "runs", "full-r")))
+for rid, appr in (("full-r1", {"approved_at": "2030-01-02T00:00:00Z", "inventory_run": "inv-0", "approved_by": "Test Owner"}),
+                  ("full-r2", None)):
+    json.dump({"schema": "momus-job-v1", "id": rid, "created_at": JOB_TIME, "type": "full", "scope": {
+        "domains": ["example.test", "flip.test"], "approved_hosts": ["www.example.test"],
+        "ownership": [{"apex": a, "statement": "I own this domain and the systems it points to.", "attested_by": "Test Owner",
+                       "attested_at": "2030-01-01T00:00:00Z"} for a in ("example.test", "flip.test")],
+        "approval": appr}}, open(os.path.join(rjobs, f"{rid}.json"), "w"))
+    rrun.step()
+    rst = json.load(open(os.path.join(rpub, "status", f"{rid}.json")))
+    check(f"R {rid}: the job is rejected with the fixed reason (approval {'null' if appr is None else 'record'})",
+          rst.get("state") == "rejected" and rst.get("reason") == "scope: unknown field 'approval'", json.dumps(rst))
+    check(f"R {rid}: nothing ran (no tool call, no run folder)", not os.path.exists(os.path.join(Rx.log, "calls.jsonl"))
+          and not os.path.exists(os.path.join(Rx.root, "runs", rid)))
 
 # ================================================================ S: scope-sync runs the DNS proof check and no scan tool
 print("== S: a scope-sync job through the runner")
-Sx = Run("sync", approval=False)
+Sx = Run("sync")
 sbin = os.path.join(Sx.work, "bin"); os.makedirs(sbin)
 for t in os.listdir(SHIM_BIN):     # the runner gives its steps a clean environment: these wrappers carry the shim's
     with open(os.path.join(sbin, t), "w") as fh:
@@ -721,7 +832,7 @@ W_DROPPED = ["seedx.excluded.example.test", "seed.outside-scope.test", "94.140.1
 
 
 def seed_run(label, setup):
-    r = Run(label, approval=False)
+    r = Run(label)
     json.dump({**json.load(open(r.canned)), "dns": DNS}, open(r.canned, "w"))
     sdir = os.path.join(r.work, "seed")
     os.makedirs(sdir)
@@ -786,8 +897,11 @@ TIX.write_index(KTPL, TIX.build(KTPL))
 KTPL_FILE = os.path.realpath(os.path.join(KTPL, "http", "cves", "CVE-2099-0101.yaml"))
 
 
-def kcase(label, hosts, cves=("CVE-2099-0101",), approval=True, inv=None, classes=None):
-    k = Run(f"cve-{label}", approval=approval, inv=inv)
+KURLS = ("www.example.test", "mixed.example.test", "alias.example.test", "moved.example.test", "www.badns.test")
+
+
+def kcase(label, hosts, cves=("CVE-2099-0101",), approved=APPROVED, classes=None, urls=KURLS, scope_files=None):
+    k = Run(f"cve-{label}", approved=approved, scope_files=scope_files)
     os.makedirs(os.path.join(k.root, "data"))
     db = sqlite3.connect(os.path.join(k.root, "data", "scan.sqlite"))
     db.executescript("CREATE TABLE runs(seq INTEGER PRIMARY KEY, run_id TEXT, kind TEXT, snapshot INTEGER);"
@@ -796,7 +910,7 @@ def kcase(label, hosts, cves=("CVE-2099-0101",), approval=True, inv=None, classe
                      "INSERT INTO runs(run_id, kind, snapshot) VALUES('full-0', 'full', 1);")
     for h in DNS:
         db.execute("INSERT INTO asset_observations VALUES('full-0', ?, ?)", (h, (classes or {}).get(h, "owned")))
-    for h in ("www.example.test", "mixed.example.test", "alias.example.test", "moved.example.test", "www.badns.test"):
+    for h in urls:
         db.execute("INSERT INTO endpoints VALUES('full-0', ?, ?)", (f"https://{h}", h))
     db.commit()
     db.close()
@@ -833,13 +947,14 @@ for label, hosts, extra, code, before_lookup in (
         ("scope", ["www.example.test", "outside.test"], {}, "host-scope", True),
         ("excluded", ["excluded.example.test"], {}, "host-scope", True),
         ("proof", ["www.example.test", "sub.unproven.test"], {}, "dns-proof", True),
-        ("noappr", ["www.example.test"], {"approval": False}, "no-approval", True),
         ("private", ["www.example.test", "mixed.example.test"], {}, "host-gate", False),
         ("alias", ["alias.example.test"], {}, "host-gate", False),
-        ("held", ["www.example.test", "moved.example.test"], {"inv": inventory(ips={"moved.example.test": ["94.140.14.60"]})},
-         "held-back", False),
+        ("held", ["www.example.test", "moved.example.test"], {"classes": {"moved.example.test": "unverified"}}, "held-back", False),
         ("index", ["www.example.test"], {"cves": ("CVE-2099-0999",)}, "cve-not-in-index", False),
-        ("class", ["www.example.test", "cdn.example.test"], {"classes": {"cdn.example.test": "third_party"}}, "host-class", False)):
+        # the class a full run would give the host now, from this job's lookup: its CNAME is a third-party provider's
+        ("class", ["www.example.test", "cdn.example.test"], {"scope_files": {"third_party_cnames.txt": "edge-cdn.test\n"}}, "host-class", False),
+        # cdn_fronted in the snapshot, but this job sees no CDN CNAME (no CDN list here) and nobody approved it: it waits
+        ("cdnwait", ["www.example.test", "cdn.example.test"], {"classes": {"cdn.example.test": "cdn_fronted"}}, "held-back", False)):
     X = kcase(label, hosts, **extra)
     check(f"K {label}: refused whole with code {code} (exit 3)", X.rc == 3 and X.result == {"refused": code},
           f"rc {X.rc} {X.result} " + X.recon_log(f"r-cve-{label}")[-1500:])
@@ -851,6 +966,17 @@ for label, hosts, extra, code, before_lookup in (
     for h in hosts:
         if h != "www.example.test":
             check(f"K {label}: {h} reached no tool but the resolver lookup", set(reached(X, h)) <= {"dnsx"}, str(reached(X, h)))
+
+# a host the snapshot classed unverified is checked once an admin approves it; an owned-range host needs no approval
+Ka = kcase("approved-later", ["www.example.test", "moved.example.test"], classes={"moved.example.test": "unverified"},
+           approved=("www.example.test", "moved.example.test"))
+kan = Ka.of("nuclei")
+check("K approved-later: the host approved since the snapshot is checked (rc 0; its snapshot URL is a nuclei target)",
+      Ka.rc == 0 and len(kan) == 1 and ("https", "moved.example.test") in url_targets(kan[0]), f"rc {Ka.rc} {Ka.result} " + Ka.recon_log("r-cve-approved-later")[-1200:])
+Kn = kcase("no-approval", ["range.example.test"], approved=(), urls=("range.example.test",))
+knn = Kn.of("nuclei")
+check("K no-approval: an owned-range host is checked with no approved host at all (rc 0, one nuclei call on its URL)",
+      Kn.rc == 0 and len(knn) == 1 and ("https", "range.example.test") in url_targets(knn[0]), f"rc {Kn.rc} {Kn.result} " + Kn.recon_log("r-cve-no-approval")[-1200:])
 
 # ================================================================ ST: the stack pass of a full run
 print("== ST: the stack pass: templates chosen per host from the components detected on it")
@@ -922,7 +1048,7 @@ def gone(pid):
 
 
 def cancel_run(label, term, grace):
-    run = Run(label, approval=False)
+    run = Run(label)
     jobs_dir, pub = os.path.join(run.work, "jobs"), os.path.join(run.work, "pub")
     os.makedirs(jobs_dir)
     r = RUN.Runner(run.root, jobs_dir, pub, app=run.scanner, tool_path=SHIM_BIN + ":" + RUN.TOOL_PATH, log=lambda s: None)
@@ -978,12 +1104,6 @@ for label, term, grace in (("cancel", "default", 30), ("cancel-kill", "ignore", 
               took < grace and man.get("rc") == 130, f"took {took:.1f}s, rc {man.get('rc')}")
     else:
         check("X cancel-kill: a tool that ignores SIGTERM was killed after the grace period", took >= grace, f"took {took:.1f}s")
-    try:
-        RUN.A.inventory_record(run.root, jid)
-        refused = False
-    except S.ScopeError:
-        refused = True
-    check(f"X {label}: the cancelled run is not an inventory an approval may name", refused)
 
 # ================================================================ U: no update check by any tool of the one publisher
 print("== U: every subfinder, dnsx, httpx-toolkit and nuclei call in every scenario carries -duc")

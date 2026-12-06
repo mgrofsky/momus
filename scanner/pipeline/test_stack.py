@@ -151,13 +151,17 @@ class Plan(unittest.TestCase):
              "endpoints": [{"url": "https://tp.example.test", "tech": ["PHP"]}]},
             {"hostname": "gated.example.test", "class": "owned", "ips": ["1.0.0.1"], "cnames": [],
              "endpoints": [{"url": "https://gated.example.test", "tech": ["PHP"]}]},
-            {"hostname": "ngx.example.test", "class": "unverified", "ips": ["9.9.9.9"], "cnames": [],
+            {"hostname": "ngx.example.test", "class": "cdn_fronted", "ips": ["9.9.9.9"], "cnames": [],
              "endpoints": [{"url": "https://ngx.example.test", "server": "nginx/1.25.0"}]},
+            # waits for approval: never planned, even if its URL reached this step
+            {"hostname": "wait.example.test", "class": "unverified", "ips": ["9.9.9.10"], "cnames": [],
+             "endpoints": [{"url": "https://wait.example.test", "server": "nginx/1.25.0"}]},
         ]
         wr(os.path.join(self.run, "assets.jsonl"), "".join(json.dumps(a) + "\n" for a in assets))
         # the scope gate's output: gated.example.test did not pass it
         wr(os.path.join(self.run, "stack_targets.txt"),
-           "https://php.example.test\nhttps://plain.example.test\nhttps://tp.example.test\nhttps://ngx.example.test\n")
+           "https://php.example.test\nhttps://plain.example.test\nhttps://tp.example.test\nhttps://ngx.example.test\n"
+           "https://wait.example.test\n")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)

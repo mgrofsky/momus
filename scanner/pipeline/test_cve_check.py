@@ -49,7 +49,7 @@ class Base(unittest.TestCase):
         os.makedirs(self.run)
         wr(os.path.join(self.scope, "domains.txt"), "example.test\n")
         wr(os.path.join(self.scope, "exclude.txt"), "excluded.example.test\n")
-        wr(os.path.join(self.scope, "owned_ranges.txt"), "")
+        wr(os.path.join(self.scope, "owned_ranges.txt"), "94.140.14.0/24\n")    # the hosts' address: classed owned
         wr(os.path.join(self.conf, "exclude_tags.txt"), "dos\nintrusive\n")
         wr(os.path.join(self.conf, "third_party_ranges.txt"), "")
         secret, _ = S.load_secret(os.path.join(self.root, "state"), create=True)
@@ -58,7 +58,6 @@ class Base(unittest.TestCase):
                                                        "key_id": S.key_id(secret), "state": "verified",
                                                        "verified_at": "2030-01-01T00:00:00Z"}})
         wr(os.path.join(self.run, "apexes.txt"), "example.test\n")
-        self.approve({h: ["94.140.14.14"] for h in self.HOSTS})
         self.dns({h: ["94.140.14.14"] for h in self.HOSTS})
         for tid, tags, cve in (("t-one", "cve", "CVE-2099-0001"), ("t-one-rce", "cve,rce", "CVE-2099-0001"),
                                ("t-two-rce", "rce", "CVE-2099-0002"), ("t-three-dos", "dos", "CVE-2099-0003")):
@@ -72,10 +71,20 @@ class Base(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def approve(self, hosts, domains=("example.test",)):
-        inv = {"domains": list(domains), "lab_targets": [], "hosts": {h: {"ips": ips, "class": "owned"} for h, ips in hosts.items()}}
-        wr(os.path.join(self.scope, "approval.json"), json.dumps({"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1",
-                                                                  "approved_by": "Ada", "inventory": inv}))
+    def approve(self, hosts):
+        wr(os.path.join(self.scope, "approved_hosts.txt"), "".join(h + "\n" for h in hosts))
+
+    def set_class(self, cls, host=None):
+        """The newest snapshot's class for host (every host when None); cls None removes host from the snapshot."""
+        db = sqlite3.connect(os.path.join(self.root, "data", "scan.sqlite"))
+        if cls is None:
+            db.execute("DELETE FROM asset_observations WHERE hostname=?", (host,))
+        elif host:
+            db.execute("UPDATE asset_observations SET class=? WHERE hostname=?", (cls, host))
+        else:
+            db.execute("UPDATE asset_observations SET class=?", (cls,))
+        db.commit()
+        db.close()
 
     def dns(self, answers, cnames=None):
         wr(os.path.join(self.run, "dns.jsonl"), "".join(json.dumps({"host": h, "a": ips, **({"cname": (cnames or {})[h]} if h in (cnames or {}) else {})}) + "\n"
@@ -188,16 +197,41 @@ class Plan(Base):
             self.dns({"app.example.test": ["94.140.14.14"], "www.example.test": bad})
             self.assert_refused(self.plan(), "host-gate")
 
-    def test_held_back_hosts_refuse(self):
-        self.approve({"app.example.test": ["94.140.14.14"]})                 # www is not in the approved inventory
-        self.assert_refused(self.plan(), "held-back")
-        self.approve({h: ["94.140.14.14"] for h in self.HOSTS})
-        self.dns({"app.example.test": ["94.140.14.14"], "www.example.test": ["94.140.14.99"]})   # its address moved
-        self.assert_refused(self.plan(), "held-back")
+    def no_owned_range(self):
+        wr(os.path.join(self.scope, "owned_ranges.txt"), "")
 
-    def test_no_approval_refuses(self):
-        os.remove(os.path.join(self.scope, "approval.json"))
-        self.assert_refused(self.plan(), "no-approval")
+    def test_a_host_waiting_for_approval_refuses_until_it_is_approved(self):
+        self.no_owned_range()
+        self.approve(["app.example.test"])
+        self.set_class("unverified", "www.example.test")       # no owned range, no provider match, not approved
+        self.assert_refused(self.plan(), "held-back")
+        with open(os.path.join(self.run, "scope_rejected.jsonl")) as fh:
+            self.assertIn("(not-approved)", fh.read())
+        self.approve(["app.example.test"])                     # another host's approval changes nothing
+        self.assert_refused(self.plan(), "held-back")
+        self.approve(["app.example.test", "www.example.test"])                     # approved since the snapshot: classed owned, as classify would
+        self.assertEqual(self.plan(), 0)
+        with open(os.path.join(self.run, S.HELD_BACK_FILE)) as fh:
+            self.assertEqual(json.load(fh)["hosts"], {})
+        with open(os.path.join(self.run, "assets.jsonl")) as fh:
+            self.assertEqual({r["hostname"]: r["class"] for r in map(json.loads, fh)},
+                             {"app.example.test": "owned", "www.example.test": "owned"})
+
+    def test_an_approval_withdrawn_since_the_snapshot_holds_the_host_back(self):
+        # owned in the snapshot by its approval; the approval is gone and no owned range covers it now
+        self.no_owned_range()
+        self.approve([])
+        self.assert_refused(self.plan(), "held-back")
+        self.approve(self.HOSTS)
+        self.assertEqual(self.plan(), 0)
+
+    def test_an_address_in_an_owned_range_now_needs_no_approval(self):
+        self.set_class("unverified", "www.example.test")       # unverified in the snapshot; its address is owned now
+        self.assertEqual(self.plan(), 0)
+
+    def test_no_approval_is_needed_for_owned_hosts(self):
+        self.assertFalse(os.path.exists(os.path.join(self.scope, "approved_hosts.txt")))
+        self.assertEqual(self.plan(), 0)
 
     def test_lab_templates_only_for_a_lab_job_in_lab_mode(self):
         lab = os.path.join(self.tmp, "lab-templates")
@@ -206,19 +240,20 @@ class Plan(Base):
         self.assert_refused(self.plan("safe", "--lab-templates", lab), "cve-not-in-index")      # not a lab run
         with mock.patch.dict(os.environ, {"SCAN_LAB": "1"}):
             self.assert_refused(self.plan("safe", "--lab-templates", lab), "cve-not-in-index")  # still no lab.json
-        # a lab run in lab mode: the lab target, its lab address, an approval of an inventory of the lab targets
+        # a lab run in lab mode: the lab target, its lab address, owned in the newest snapshot
         host = "vulnerable.demo.test"
         wr(os.path.join(self.run, "lab.json"), json.dumps({"cidr": "10.89.47.0/24", "hosts": [host]}))
-        wr(os.path.join(self.run, "lab_targets.txt"), host + "\n")
-        wr(os.path.join(self.scope, "approval.json"), json.dumps({"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1",
-                                                                  "approved_by": "Ada", "inventory": {
-                                                                      "domains": [], "lab_targets": [host],
-                                                                      "hosts": {host: {"ips": ["10.89.47.10"], "class": "owned"}}}}))
         self.dns({host: ["10.89.47.10"]})
         self.db({host: [f"http://{host}"]})
         self.job({"cves": ["CVE-2099-0777"], "hosts": [host]})
         with mock.patch.dict(os.environ, {"SCAN_LAB": "1"}):
-            rc = self.plan("safe", "--lab-templates", lab, "--lab-targets-file", os.path.join(self.run, "lab_targets.txt"))
+            self.assert_refused(self.plan("safe", "--lab-templates", lab), "held-back")     # the lab target is not approved
+        self.approve([host])
+        for f in ("cve_check_result.json", "scope_rejected.jsonl"):
+            if os.path.exists(os.path.join(self.run, f)):
+                os.remove(os.path.join(self.run, f))
+        with mock.patch.dict(os.environ, {"SCAN_LAB": "1"}):
+            rc = self.plan("safe", "--lab-templates", lab)
         self.assertEqual(rc, 0)
         with open(os.path.join(self.run, "cve_templates.txt")) as fh:
             self.assertEqual(fh.read().split(), [os.path.realpath(os.path.join(lab, "http", "lab.yaml"))])
@@ -282,35 +317,73 @@ class Result(Base):
 
 
 class HostClass(Base):
-    def set_class(self, cls, host=None):
-        db = sqlite3.connect(os.path.join(self.root, "data", "scan.sqlite"))
-        if host:
-            db.execute("DELETE FROM asset_observations WHERE hostname=?", (host,))
-        else:
-            db.execute("UPDATE asset_observations SET class=?", (cls,))
-        db.commit()
-        db.close()
+    """The class that decides is the one a full run would give the host now, from this job's DNS answers and the scope
+    as it is now (classify.Rules); the newest snapshot must hold the host (its URLs are the targets), its class there
+    decides nothing."""
+    def reset(self):
+        for f in ("cve_targets_raw.txt", "cve_templates.txt", C.PLAN_FILE, C.RESULT_FILE):    # as recon.sh does at the start
+            if os.path.exists(os.path.join(self.run, f)):
+                os.remove(os.path.join(self.run, f))
 
     def test_a_third_party_host_is_refused_whole_with_no_target_list(self):
-        self.set_class("third_party")
-        inv = {"domains": ["example.test"], "lab_targets": [], "hosts": {h: {"ips": ["94.140.14.14"], "class": "third_party",
-                                                                          "via_cname": "vendor.example.net"} for h in self.HOSTS}}
-        wr(os.path.join(self.scope, "approval.json"), json.dumps({"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1",
-                                                                  "approved_by": "Ada", "inventory": inv}))
-        self.dns({h: ["94.140.14.14"] for h in self.HOSTS}, cnames={h: ["x.vendor.example.net"] for h in self.HOSTS})
+        wr(os.path.join(self.conf, "third_party_cnames.txt"), "vendor.example.net\n")
+        self.approve(self.HOSTS)                               # on the approved list: still third_party, still refused
+        self.dns({h: ["8.8.8.8"] for h in self.HOSTS}, cnames={h: ["x.vendor.example.net"] for h in self.HOSTS})
         self.assert_refused(self.plan("active"), "host-class")
 
-    def test_other_classes_and_a_host_missing_from_the_snapshot_are_refused(self):
-        for cls in ("dead", "internal", "third_party"):
-            self.set_class(cls)
-            self.assert_refused(self.plan("active"), "host-class")
-        for cls in ("owned", "cdn_fronted", "unverified"):
-            self.set_class(cls)
+    def test_an_approved_owned_host_that_now_points_at_a_provider_is_refused(self):
+        # owned (approved) in the snapshot; its name now CNAMEs to a third-party provider: a full run would class it
+        # third_party whatever the approved list says
+        wr(os.path.join(self.conf, "third_party_cnames.txt"), "vendor.example.net\n")
+        wr(os.path.join(self.scope, "owned_ranges.txt"), "")
+        self.approve(self.HOSTS)
+        self.dns({"app.example.test": ["8.8.8.8"], "www.example.test": ["8.8.4.4"]})
+        self.assertEqual(self.plan("active"), 0)               # control: approved, plain addresses: owned
+        self.reset()
+        self.dns({"app.example.test": ["8.8.8.8"], "www.example.test": ["8.8.4.4"]}, cnames={"www.example.test": ["shop.vendor.example.net"]})
+        self.assert_refused(self.plan("active"), "host-class")
+        with open(os.path.join(self.run, "scope_rejected.jsonl")) as fh:
+            self.assertIn("classed third_party now", fh.read())
+
+    def test_a_cdn_fronted_host_that_now_resolves_to_an_unowned_address_waits(self):
+        # cdn_fronted in the snapshot; this job finds no CDN CNAME and an address outside the owned ranges, and nobody
+        # approved the host: without an HTTP probe its class cannot be told, so it waits for approval
+        wr(os.path.join(self.conf, "cdn_cnames.txt"), "edge-cdn.example.net\n")
+        wr(os.path.join(self.scope, "owned_ranges.txt"), "")
+        self.set_class("cdn_fronted")
+        self.dns({h: ["1.1.1.1"] for h in self.HOSTS}, cnames={h: ["d1.edge-cdn.example.net"] for h in self.HOSTS})
+        self.assertEqual(self.plan("active"), 0)               # control: still behind the CDN by its CNAME
+        self.reset()
+        self.dns({h: ["8.8.8.8"] for h in self.HOSTS})
+        self.assert_refused(self.plan("active"), "held-back")
+        self.approve(self.HOSTS)                               # approved: owned, or cdn_fronted by an edge; either is checked
+        self.reset()
+        self.assertEqual(self.plan("active"), 0)
+
+    def test_the_snapshot_class_decides_nothing_but_the_host_must_be_in_the_snapshot(self):
+        for cls in ("dead", "internal", "third_party", "unverified", "owned", "cdn_fronted"):
+            self.set_class(cls)                                # this job's addresses are in an owned range: owned now
             self.assertEqual(self.plan("active"), 0, cls)
-        for f in ("cve_targets_raw.txt", "cve_templates.txt", C.PLAN_FILE):    # as recon.sh does at the start of the pass
-            os.remove(os.path.join(self.run, f))
+            self.reset()
         self.set_class(None, host="www.example.test")
         self.assert_refused(self.plan("active"), "host-class")
+
+    def test_the_targeted_check_and_a_full_run_class_alike(self):
+        """classify.Rules decides both: the inventory's classes equal the check's for the same answers, except where
+        only the HTTP probe can tell (a CDN edge)."""
+        import classify as CL
+        wr(os.path.join(self.conf, "cdn_cnames.txt"), "edge-cdn.example.net\n")
+        wr(os.path.join(self.conf, "third_party_cnames.txt"), "vendor.example.net\n")
+        wr(os.path.join(self.scope, "approved_hosts.txt"), "ok.example.test\n")
+        rules = CL.Rules(self.scope, self.conf, S.Scope(self.scope, self.run))
+        cases = {("r.example.test", ("94.140.14.14",), ()): "owned", ("c.example.test", ("1.1.1.1",), ("d.edge-cdn.example.net",)): "cdn_fronted",
+                 ("t.example.test", ("8.8.8.8",), ("s.vendor.example.net",)): "third_party", ("ok.example.test", ("8.8.4.4",), ()): "owned",
+                 ("u.example.test", ("8.8.4.4",), ()): "unverified", ("p.example.test", ("10.0.0.1",), ()): "internal"}
+        for (h, ips, cn), want in cases.items():
+            self.assertEqual(rules.classify(h, list(ips), list(cn), [])[0], want, h)
+            got = rules.classify(h, list(ips), list(cn), None)[0]
+            self.assertEqual(got, CL.UNKNOWN if want in ("owned", "unverified") and h != "r.example.test" else want, h)
+        self.assertEqual(rules.classify("e.example.test", ["8.8.4.4"], [], ["cloudflare"])[0], "cdn_fronted")
 
 
 class ReRead(Base):

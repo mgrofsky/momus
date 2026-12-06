@@ -16,7 +16,9 @@
 {% elif r.checked and r.checked.state == "open-finding" %}<br><a href="/findings/{{ r.checked.finding }}">open finding</a>
 {% elif r.checked and r.checked.state == "not-observed" %}<br><span class="note">checked, not observed <span class="nowrap">{{ r.checked.date }}</span></span>
 {% elif r.checked and r.checked.state == "not-completed" %}<br><span class="note">check did not complete <span class="nowrap">{{ r.checked.date }}</span></span>{% endif %}
-{% if r.check_form.allowed %}{% for v in versions %}<form method="post" action="/checks" class="check-form">
+{% if r.check_form.allowed %}{% for v in versions %}{% if v.check_allowed is not defined or v.check_allowed %}{% set nh = v.check_hosts if v.check_hosts is defined else (v.hosts or 1) %}<form method="post" action="/checks" class="check-form">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="cve" value="{{ r.id }}"><input type="hidden" name="product" value="{{ v.product }}"><input type="hidden" name="version" value="{{ v.version }}"><input type="hidden" name="origin" value="{{ origin }}">{% if host %}<input type="hidden" name="host" value="{{ host }}">{% endif %}
-<button class="small">Check this{% if versions|length > 1 %} ({{ v.product_name }} {{ v.version }}){% endif %}</button>{% if (v.hosts or 1) > 50 %} <span class="note">checks the first 50 of {{ v.hosts }} hosts</span>{% endif %}</form>{% endfor %}
+<button class="small">Check this{% if versions|length > 1 %} ({{ v.product_name }} {{ v.version }}){% endif %}</button>{% if nh > 50 %} <span class="note">checks the first 50 of {{ nh }} hosts</span>{% endif %}</form>
+{% else %}<br>{% if versions|length > 1 %}<span class="note">{{ v.product_name }} {{ v.version }}:</span> {% endif %}<a class="note no-approved-host" href="/scope#waiting">no approved host</a>{% endif %}{% endfor %}
+{% elif r.check_form.why == "no approved host" %}<br><a class="note no-approved-host" href="/scope#waiting">no approved host</a>
 {% elif r.check_form.why == "needs the active check profile" %}<br><span class="note">needs the active check profile (Scope page)</span>{% endif %}</td>{% endmacro %}

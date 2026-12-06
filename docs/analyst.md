@@ -139,7 +139,7 @@ A company with many domains can ask for a brief about one of them. The brief for
 | `domain_posture` | Only the row of the domain itself. When a scope domain lies under the run's domain, `dkim`, `hosts_with_spf`, and `hosts_with_dkim` are `not given under a domain scope`: the scanner counts them over every host ending in the domain, the nested domain's hosts included. |
 | `diff_runs` | Only the domain's findings, in all four lists. |
 | `version_watch_status` | Without `watch_id`, each watch's `headline` is `not given under a domain scope`. With it, only the domain's hosts and changes, `hosts_total` counts them, and `headline` and `history` are `not given under a domain scope`. |
-| `hosts_held_back` | Only the domain's hosts and, in `domains`, the domain itself; `hosts_total` counts them. |
+| `hosts_held_back` | Only the domain's hosts; `hosts_total` counts them. |
 | `existing_marks` | Only marks on the domain's findings; `total` counts them. A typed reason that names another domain of the scope is left out (see below). |
 | `accepted_notes` | Notes on the domain's findings, and notes with no finding that were accepted from a brief of the same domain. A note whose text names another domain of the scope is left out (see below). |
 | `candidate_cves` | A host of another domain gets the answer for a host that does not exist. |

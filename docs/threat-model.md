@@ -6,7 +6,7 @@ Momus has two core containers. The **scanner** sends the scan traffic. The **bra
 
 The one rule: only the scanner sends packets to scan targets. The brain has two optional outbound connections, both off by default: the analyst's model provider, and NVD for vulnerability lookups; nothing else in the stack talks to either. The seeder is the one exception to the first half of the rule. It contacts the DNS services you configure, such as a zone's own name server, and that server can be a host in scope.
 
-Terms used below: a **domain** is an apex in scope; a domain is **verified** when the scanner has found its DNS proof record (a TXT record whose value is derived from a secret the scanner creates at install time); an **inventory** is a discovery-only run; an **approval** is an administrator's approval of an inventory, which active checks require; a host is **held back** when it is kept out of active checks; a **snapshot** is the read-only copy of the scan database the scanner publishes after each run; a **mark** is a person's label on a finding (false positive, duplicate, accepted risk); a **proposal** is a mark or note the analyst suggests and a person accepts or rejects.
+Terms used below: a **domain** is an apex in scope; a domain is **verified** when the scanner has found its DNS proof record (a TXT record whose value is derived from a secret the scanner creates at install time); an **inventory** is a discovery-only run; an **approved host** is a host name an administrator approved, which is the one approval active checks use; a host is **held back** (waiting for approval) when it is kept out of active checks; a **snapshot** is the read-only copy of the scan database the scanner publishes after each run; a **mark** is a person's label on a finding (false positive, duplicate, accepted risk); a **proposal** is a mark or note the analyst suggests and a person accepts or rejects.
 
 ## A hostile scanned site
 
@@ -72,7 +72,7 @@ What it can still do:
 - Make every page wait up to the query deadline, and make the brain copy and hash a new snapshot file up to the size cap each time it publishes one.
 - Make a page use memory and time beyond the query deadline with one very large value. The deadline stops SQLite's work only; a single cell up to the size cap (for example a finding's evidence) is then decoded and formatted in Python, which the deadline does not stop, and the brain's container has no memory limit.
 - Block queueing, and block "mark abandoned" for a job, by claiming in a fresh heartbeat that it is busy with that job.
-- Misreport which domains are verified and which hosts are held back.
+- Misreport which domains are verified and which hosts are waiting for approval.
 - Learn the account names written into job files.
 - Within the egress firewall, send whatever traffic it likes to public addresses.
 - Misreport a job's progress: show a phase as done that never ran, or counts that are wrong.
@@ -113,14 +113,15 @@ What it can still do:
 
 ## A signed-in user
 
-Every account is an administrator. A signed-in user can change the scope, make ownership statements, approve inventories, queue jobs, set schedules and version watches, mark findings, create accounts, and use the analyst if one is configured. The design does not protect an install from an administrator acting in bad faith. It makes their actions visible and keeps scans tied to domains whose ownership has been proven.
+Every account is an administrator. A signed-in user can change the scope, make ownership statements, approve hosts, queue jobs, set schedules and version watches, mark findings, create accounts, and use the analyst if one is configured. The design does not protect an install from an administrator acting in bad faith. It makes their actions visible and keeps scans tied to domains whose ownership has been proven.
 
 What the design stops, and the test that shows it:
 
 - Each action writes one entry to the audit log, under the signed-in user's name. Tests: `brain/tests/test_audit_db.py::test_each_action_writes_exactly_one_entry`, `brain/tests/test_login_limits.py::test_no_audit_call_takes_its_actor_from_typed_input`.
 - The audit log is append-only: the database refuses updates and deletes. Test: `brain/tests/test_audit_db.py::test_audit_log_is_append_only`.
 - A domain cannot be queued without the ownership statement, and the scanner scans only domains whose DNS proof record holds. A job cannot supply the proof token. Tests: `brain/tests/test_jobs.py::test_domain_without_ownership_statement_cannot_be_queued`, `scanner/pipeline/test_scope.py::Tokens::test_token_copied_from_another_install_does_not_verify`.
-- Active checks need an approved inventory that covered the job's domains. Test: `scanner/pipeline/test_scope.py::Approval::test_approval_naming_another_domains_inventory_is_refused`.
+- Active checks (the port scan, the TLS scan, and templates) reach a host only when its domain has an ownership statement and holds its DNS proof, it is not excluded, and the class rules put it in `owned`, `cdn_fronted`, or `third_party`. A host is `owned` by an address in the owned ranges or by a named administrator approving its name; each approval is one audit entry per host. The approved hosts are checked after the provider rules, so an approved name never turns a CDN or provider host into an owned one. Every other live host is held back as `not-approved` and gets discovery and fingerprinting only. Tests: `scanner/pipeline/test_scope.py::HeldBack::test_held_hosts_refused_by_every_active_gate_and_not_covered`, `scanner/pipeline/test_classify.py::ClassifyTest::test_approved_hosts_never_override_a_provider_class`, `brain/tests/test_scope_approve_all.py`.
+- An approved host name is scanned at whatever addresses it resolves to in that run. A name re-pointed at an address outside the owner's control is scanned there until the class rules catch it (a CNAME under a CDN or provider suffix, a CDN or WAF edge, or an address in a configured provider range) or an administrator removes the name from the approved hosts. Test: `scanner/tests/shim/driver.py` check "5 www.example.test (approved by name) is scanned at the address it resolves to".
 - The six names the application uses for its own audit entries cannot be taken as account names. Test: `brain/tests/test_signin_limits.py::test_actor_names_cannot_be_taken_as_accounts`.
 - Lab targets are refused outside lab mode. Test: `brain/tests/test_jobs.py::test_lab_targets_refused_outside_lab_mode`.
 - A mark never changes a score, count, verdict, or status, and goes stale when the finding's evidence changes. Tests: `brain/tests/test_marks.py::test_mark_never_changes_counts_by_band`, `brain/tests/test_marks.py::test_changed_evidence_makes_mark_stale`.
@@ -272,21 +273,24 @@ What a person with the brain can make the scanner do, and what not, with the tes
   `scanner/pipeline/test_runner.py::CheckValidation::test_cve_ids`, `scanner/pipeline/test_runner.py::CheckValidation::test_host_names`,
   `brain/tests/test_checks.py::test_options_are_accepted_exactly_when_the_scanner_accepts_them`.
 - Every host passes this job's DNS proof, the name gate, the CNAME gate, and the address gate, is in the newest
-  snapshot in a class a full run sends CVE templates to (`owned`, `cdn_fronted`, or `unverified`; never
-  `third_party`), and is not held back; a valid inventory approval is required; every CVE id must have a check in the
+  snapshot, is in a class a full run sends CVE templates to (`owned` or `cdn_fronted`; never `third_party`) as a full
+  run would class it now from the job's own lookup and scope (the snapshot's class decides nothing; with no HTTP probe
+  in the job, a host no owned range or provider rule matches counts only when it is an approved host), and is not
+  waiting for approval; every CVE id must have a check in the
   current set's index. A single failure rejects the whole job with a fixed reason before any request reaches a host.
   Before a refusal only DNS questions are sent: the DNS proof asks each scope domain's own name servers directly for
   the TXT record (and the local resolver for their names and addresses), and the hosts that passed the name gate are
   looked up through the local resolver, as a scan's phase 2 does. A lab job checks no DNS proof. Tests: `scanner/tests/shim/driver.py` checks "K scope: refused whole with
-  code host-scope (exit 3)", "K proof: refused whole with code dns-proof (exit 3)", "K noappr: refused whole with
-  code no-approval (exit 3)", "K private: refused whole with code host-gate (exit 3)", "K alias: refused whole with
+  code host-scope (exit 3)", "K proof: refused whole with code dns-proof (exit 3)", "K private: refused whole with code host-gate (exit 3)", "K alias: refused whole with
   code host-gate (exit 3)", "K held: refused whole with code held-back (exit 3)", "K index: refused whole with code
   cve-not-in-index (exit 3)", "K class: refused whole with code host-class (exit 3)", and each "no request reached any host (no nuclei, httpx, nmap or sslscan call)";
   `scanner/pipeline/test_cve_check.py::Names::test_a_host_outside_the_scope_refuses_the_whole_job`,
   `scanner/pipeline/test_cve_check.py::Plan::test_cname_and_address_gates_refuse`,
-  `scanner/pipeline/test_cve_check.py::Plan::test_held_back_hosts_refuse`,
+  `scanner/pipeline/test_cve_check.py::Plan::test_a_host_waiting_for_approval_refuses_until_it_is_approved`,
+  `scanner/pipeline/test_cve_check.py::Plan::test_an_approval_withdrawn_since_the_snapshot_holds_the_host_back`,
   `scanner/pipeline/test_cve_check.py::HostClass::test_a_third_party_host_is_refused_whole_with_no_target_list`,
-  `scanner/pipeline/test_cve_check.py::HostClass::test_other_classes_and_a_host_missing_from_the_snapshot_are_refused`,
+  `scanner/pipeline/test_cve_check.py::HostClass::test_the_snapshot_class_decides_nothing_but_the_host_must_be_in_the_snapshot`,
+  `scanner/pipeline/test_cve_check.py::HostClass::test_a_cdn_fronted_host_that_now_resolves_to_an_unowned_address_waits`,
   `scanner/pipeline/test_cve_check.py::Plan::test_an_id_outside_the_index_refuses_the_whole_job`,
   `scanner/pipeline/test_runner.py::CheckJob::test_every_refusal_is_a_rejection_with_its_fixed_reason_and_nothing_after_recon`.
 - nuclei gets only the indexed template files, each named with `-t`, with `-pt http`, the always-excluded tags (and,
@@ -386,8 +390,8 @@ requests go only to URLs the technology pass already targets, and it downloads n
 What a hostile scanned site, or a hostile template set, can make it do, and what not, with the test that shows it:
 
 - Its targets are the technology pass's URLs, passed through the URL gate again immediately before the pass (stage
-  `nuclei-stack`), and only hosts whose class in this run is `owned`, `cdn_fronted`, or `unverified`. A third-party or
-  held-back host gets no stack-pass request. Tests:
+  `nuclei-stack`), and only hosts whose class in this run is `owned` or `cdn_fronted`. A third-party host, or a host waiting
+  for approval, gets no stack-pass request. Tests:
   `scanner/pipeline/test_stack.py::Plan::test_hosts_classes_gates_and_files`,
   `scanner/tests/shim/driver.py` check "ST only the host whose component is mapped is a target (range.example.test reports an unmapped server)".
 - A site chooses which templates it gets only through the components the fingerprint rules record for it, and a
@@ -492,13 +496,13 @@ What the design stops, and the test that shows it:
 - Deeply nested, invalid, or duplicate-key JSON is rejected without stopping the job runner. Tests: `scanner/pipeline/test_runner.py::Hostile::test_deeply_nested_arrays_and_objects`, `tests/e2e/run_demo.sh` check "the runner was not restarted by the nested file".
 - Unknown fields, malformed ids and names, and oversized lists are rejected, and a rejection reason never repeats the offending value. Tests: `scanner/pipeline/test_runner.py::Validation::test_unknown_fields`, `tests/e2e/run_demo.sh` check "no rejection reason echoes the offending value".
 - A job cannot supply a DNS proof token or set a domain's verification state. Tests: `scanner/pipeline/test_runner.py::Validation::test_token_anywhere_in_ownership_is_rejected`, `scanner/pipeline/test_runner.py::Validation::test_cannot_set_verification_state`.
-- An approval must name a finished inventory of the job's own targets. Test: `tests/e2e/run_demo.sh` check "a full job whose approval names an inventory of other targets is rejected".
+- A job cannot carry an approval of its own: the scanner refuses a scope with an `approval` field (`scope: unknown field 'approval'`). Tests: `scanner/pipeline/test_runner.py::Validation::test_an_approval_in_the_scope_is_an_unknown_field`, `brain/tests/test_one_approval.py::test_the_scanner_refuses_a_job_document_with_an_approval`.
 - Lab fields are refused unless the scanner was started in lab mode. Test: `tests/e2e/run_demo.sh` check "lab fields without lab mode: the job is rejected".
 - The brain refuses to write a job larger than the scanner reads, and deletes only its own job files, by validated name, without following links. Tests: `brain/tests/test_signin_flood_and_job_document.py::test_a_job_larger_than_the_scanner_accepts_is_refused_before_anything_is_written`, `brain/tests/test_job_file_cleanup.py::test_removal_never_follows_a_link_and_skips_names_that_are_not_job_ids`.
 - A job must carry its creation time. One older than `SCAN_JOB_MAX_AGE_HOURS` (default 72) or more than five minutes in the future is refused without running. Test: `scanner/pipeline/test_runner.py::FinishedJobs::test_a_job_older_than_the_age_limit_is_refused_before_any_scope_is_written`.
 - A finished job id never runs again, even if its published status is lost; the scanner keeps that record in its own volume. Test: `scanner/pipeline/test_runner.py::FinishedJobs::test_the_record_is_kept_in_the_private_state_folder`.
 - A job marked abandoned is never run. Test: `scanner/pipeline/test_runner.py::Hostile::test_an_abandoned_job_id_is_never_run`.
-- A cancelled job stores and publishes nothing: no snapshot, no report, no change to the scan database, and its run cannot be approved as an inventory. A cancel stops every process the step started, including tools in a process group of their own. The runner looks only at the marker's name. Tests: `scanner/pipeline/test_runner.py::CancelJobs::test_cancel_during_recon_stores_and_publishes_nothing`, `scanner/pipeline/test_runner.py::CancelJobs::test_cancel_after_recon_returned_but_before_ingest_takes_effect`, `scanner/pipeline/test_runner.py::CancelJobs::test_marker_content_is_never_read`, `scanner/pipeline/test_runner.py::CancelStopsTheStep::test_a_step_that_ignores_sigterm_is_killed_after_the_grace_period`, `scanner/tests/run_shim_tests.sh` checks "X cancel-kill: no process of the step's session is left".
+- A cancelled job stores and publishes nothing: no snapshot, no report, no change to the scan database, A cancel stops every process the step started, including tools in a process group of their own. The runner looks only at the marker's name. Tests: `scanner/pipeline/test_runner.py::CancelJobs::test_cancel_during_recon_stores_and_publishes_nothing`, `scanner/pipeline/test_runner.py::CancelJobs::test_cancel_after_recon_returned_but_before_ingest_takes_effect`, `scanner/pipeline/test_runner.py::CancelJobs::test_marker_content_is_never_read`, `scanner/pipeline/test_runner.py::CancelStopsTheStep::test_a_step_that_ignores_sigterm_is_killed_after_the_grace_period`, `scanner/tests/run_shim_tests.sh` checks "X cancel-kill: no process of the step's session is left".
 - A version watch can carry only an id, a name, a product from a fixed table, CVE ids, version floors, and host names: no pattern, header, path, or URL. Test: `scanner/pipeline/test_version_watch.py::WatchRules::test_no_field_can_carry_a_pattern_path_or_url`.
 
 What it can still do:
@@ -507,7 +511,7 @@ What it can still do:
 - Set any host's asset importance, which moves the impact of its findings at the next ingest (see above).
 - Queue many valid jobs. The scanner runs one at a time.
 - Put more than 1,000 files in the `jobs` folder. The brain then treats the scanner as busy and refuses to queue (it fails closed).
-- Rely on an old approval, which does not expire.
+- Rely on an old host approval, which does not expire: it lasts until an administrator removes the name.
 
 ## Out of scope
 

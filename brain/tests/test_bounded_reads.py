@@ -46,11 +46,16 @@ def test_thousands_of_status_files_are_capped_before_reading(admin, published, s
 def test_status_counts_are_clamped(published):
     p = os.path.join(published, "status", "full-9.json")
     with open(p, "w") as fh:
-        json.dump({"job_id": "full-9", "type": "full", "state": "done", "counts": {"domains_scanned": -5, "domains_held_back": 10 ** 14,
-                                                                                    "domains_pending": 2, "assets": "12"}}, fh)
+        json.dump({"job_id": "full-9", "type": "full", "state": "done", "counts": {"domains_scanned": -5, "domains_pending": 10 ** 14,
+                                                                                    "hosts_scanned": 10 ** 14, "hosts_waiting": -1,
+                                                                                    "assets": "12"}}, fh)
     st = pubm.job_status(published, "full-9")
-    assert pubm.domain_counts(st) == {"scanned": 0, "held_back": pubm.MAX_COUNT, "pending": 2}
+    assert pubm.domain_counts(st) == {"scanned": 0, "pending": pubm.MAX_COUNT}
+    assert pubm.host_counts(st) == {"scanned": pubm.MAX_COUNT, "waiting": 0}
     assert st["counts"]["assets"] == 12
+    # a count that is missing, a bool or a string gives no line at all
+    for bad in ({"hosts_scanned": 3}, {"hosts_scanned": 3, "hosts_waiting": True}, {"hosts_scanned": "3", "hosts_waiting": 1}):
+        assert pubm.host_counts({"counts": bad}) is None
 
 
 def test_oversized_status_file_is_not_parsed(published):
@@ -86,32 +91,45 @@ def test_version_watch_shows_the_newest_files(published, settings):
 
 
 # ---------------------------------------------------------------- held_back.json and scope_status.json
-def test_held_back_is_read_strictly(published):
-    hosts = [{"host": f"h{i}.demo.test", "reason": "new-since-approved-inventory", "current_ips": ["192.0.2.1"] * 3 + ["nope"]}
-             for i in range(6000)]
-    hosts += [{"host": "..", "reason": "address-changed"}, {"host": "a/b.test", "reason": "address-changed"},
-              {"host": "ok.demo.test\n", "reason": "address-changed"}, {"host": "odd.demo.test", "reason": "<b>made up</b>"}]
-    with open(os.path.join(published, "held_back.json"), "w") as fh:
-        json.dump({"run_id": "full-2", "inventory_run": "inv-1", "hosts": hosts[-4:] + hosts[:6000],
-                   "domains": [{"domain": "added.test", "reason": "domain-not-in-approved-inventory"},
-                               {"domain": "../x", "reason": "domain-not-in-approved-inventory"},
-                               {"domain": "other.test", "reason": "who-knows"}]}, fh)
-    with open(os.path.join(published, "held_back.json")) as fh:
-        doc = json.load(fh)
-    doc["hosts"][4]["current_ips"] = ["192.0.2.%d" % (i % 250) for i in range(100)] + ["nope"]      # more than 64 addresses
+def _held(published, doc):
     with open(os.path.join(published, "held_back.json"), "w") as fh:
         json.dump(doc, fh)
-    hb = pubm.held_back(published)
+    return pubm.held_back(published)
+
+
+def test_held_back_is_read_strictly(published):
+    hosts = [{"host": f"h{i}.demo.test", "reason": "not-approved", "ips": ["192.0.2.1"] * 3 + ["nope"]} for i in range(6000)]
+    hosts += [{"host": "..", "reason": "not-approved"}, {"host": "a/b.test", "reason": "not-approved"},
+              {"host": "ok.demo.test\n", "reason": "not-approved"}, {"host": "odd.demo.test", "reason": "<b>made up</b>"},
+              {"host": "h1.demo.test", "reason": "<b>again</b>", "ips": ["198.51.100.9"]}]
+    doc = {"schema": "momus-held-back-v2", "updated_at": "2030-01-01T00:00:00Z", "run_id": "full-2", "hosts": hosts[-5:] + hosts[:6000]}
+    doc["hosts"][5]["ips"] = ["192.0.2.%d" % (i % 250) for i in range(100)] + ["nope"]      # more than 64 addresses
+    hb = _held(published, doc)
     names = [h["host"] for h in hb["hosts"]]
-    assert len(names) <= 5000 and ".." not in names and "a/b.test" not in names and "ok.demo.test\n" not in names
+    assert len(names) <= pubm.MAX_HELD_HOSTS and ".." not in names and "a/b.test" not in names and "ok.demo.test\n" not in names
+    assert len(names) == len(set(names))                                       # a repeated host is listed once (its first entry)
     odd = [h for h in hb["hosts"] if h["host"] == "odd.demo.test"][0]
     assert odd["why"] == "unknown reason" and odd["reason"] == "unknown"
     h0 = [h for h in hb["hosts"] if h["host"] == "h0.demo.test"][0]
-    assert 0 < len(h0["current_ips"]) <= 64 and "nope" not in h0["current_ips"]
-    assert hb["domains"] == ["added.test"] and hb["other_domains"] == ["other.test"]
+    assert h0["reason"] == "not-approved" and h0["why"] == "not approved"
+    assert 0 < len(h0["ips"]) <= 64 and "nope" not in h0["ips"]
+    assert [h for h in hb["hosts"] if h["host"] == "h1.demo.test"][0]["reason"] == "unknown"
+    assert hb["run_id"] == "full-2" and set(hb) == {"updated_at", "run_id", "hosts"}
     with open(os.path.join(published, "held_back.json"), "w") as fh:
-        fh.write('{"hosts": [], "pad": "' + "x" * (4 * 1024 * 1024) + '"}')
+        fh.write('{"schema": "momus-held-back-v2", "hosts": [], "pad": "' + "x" * (4 * 1024 * 1024) + '"}')
     assert pubm.held_back(published) is None                                   # size cap before parsing
+
+
+def test_held_back_needs_the_v2_schema(published):
+    one = [{"host": "new.demo.test", "reason": "not-approved", "ips": ["192.0.2.7"]}]
+    assert _held(published, {"schema": "momus-held-back-v2", "run_id": "full-2", "hosts": one})["hosts"][0]["host"] == "new.demo.test"
+    # a v1 file left from before the upgrade, a missing schema, or a hosts value that is not a list is not read
+    for doc in ({"schema": "momus-held-back-v1", "run_id": "full-2", "inventory_run": "inv-1", "hosts": one},
+                {"run_id": "full-2", "hosts": one}, {"schema": "momus-held-back-v2", "hosts": {"new.demo.test": "not-approved"}},
+                {"schema": ["momus-held-back-v2"], "hosts": one}, ["momus-held-back-v2"]):
+        assert _held(published, doc) is None, doc
+    # a run id out of form is dropped, not shown
+    assert _held(published, {"schema": "momus-held-back-v2", "run_id": "../x", "hosts": one})["run_id"] is None
 
 
 def test_scope_status_names_and_codes_are_checked(published):
@@ -242,22 +260,6 @@ def test_small_report_download_is_unchanged(admin, published):
     assert r.headers["content-disposition"] == 'attachment; filename="full-2.html"'
     assert admin.get("/runs/full-2/files/full-2-nope.csv").status_code == 404
     assert ORIGIN
-
-
-def test_a_held_back_domain_with_an_unknown_code_is_shown_as_unknown_reason(admin, settings, published):
-    from test_jobs import add_domain, finish, finish_all
-    add_domain(admin, "example.test")
-    add_domain(admin, "other.test")
-    finish_all(settings)
-    finish(settings, "inv-1", "done", "inventory", lab=False)
-    assert "err=" not in admin.post("/scope/approve", data={"inventory_run": "inv-1"}).headers["location"]
-    with open(os.path.join(published, "held_back.json"), "w") as fh:
-        json.dump({"run_id": "full-2", "inventory_run": "inv-1", "hosts": [],
-                   "domains": [{"domain": "example.test", "reason": "domain-not-in-approved-inventory"},
-                               {"domain": "other.test", "reason": "<script>new-code</script>"}]}, fh)
-    page = admin.get("/scope").text
-    assert "Held back by the scanner: unknown reason." in page and "new-code" not in page
-    assert pubm.HELD_DOMAIN_TEXT in page
 
 
 def test_only_a_fresh_busy_heartbeat_blocks_queueing(settings, published):

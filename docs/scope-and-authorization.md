@@ -16,8 +16,8 @@ Terms used on this page:
 - **scanner**: the scan container. It is the only part that sends packets to targets.
 - **brain**: the web application container. It writes jobs and reads results. It never contacts a target.
 - **job**: one JSON file the brain writes to `jobs/`. Every job carries a full copy of the scope.
-- **scope**: the domains, exclusions, owned ranges, approved hosts, ownership statements, approval, and profiles a job
-  carries.
+- **scope**: the domains, exclusions, owned ranges, approved hosts, ownership statements, and profiles a job carries.
+- **approved hosts**: the host names an admin approved on the Scope page. It is the one approval in Momus.
 - **domain**: a registered domain (or a subdomain you control) listed in the scope.
 - **gate**: a check in `scanner/pipeline/scope.py` that a list of names, addresses, or URLs passes through
   immediately before the tool that reads it. Rejections are written to `scope_rejected.jsonl` in the run folder.
@@ -147,7 +147,7 @@ A host name passes the name gate only when all of these hold:
   `badexample.com` is not).
 - That domain has an ownership statement and its DNS proof state is `verified`.
 - It is not excluded.
-- It is not held back (section 8).
+- From the port scan on, it is not waiting for approval (section 8).
 
 **Exclusions.** Each exclusion is one of:
 
@@ -202,7 +202,9 @@ A host is carried past resolution only when every one of its addresses passes. A
 classed `internal` (section 9) and nothing is sent to it.
 
 **Port scans** need more. Every address of the host must pass the gate and either lie in one of the scope's owned
-ranges or belong to a host in the approved-hosts list. The brain accepts only public ranges as owned ranges.
+ranges or belong to a host in the approved-hosts list that the same run classes `owned`. An approved host that the
+run classes `cdn_fronted` or `third_party` authorizes no port scan, including of an address it shares with another
+host. The brain accepts only public ranges as owned ranges.
 
 **Provider lists in `scanner/config/`.** These files decide a host's class, which decides what it receives
 (section 9). They never widen what the address gate allows.
@@ -211,7 +213,6 @@ ranges or belong to a host in the approved-hosts list. The brain accepts only pu
 - `third_party_cnames.txt`: CNAME suffixes of SaaS and hosting providers. A host with a CNAME under one is
   `third_party`.
 - `third_party_ranges.txt`: provider address ranges. A host with an address in one is `third_party`. It ships empty.
-  These ranges also let a host's address change without a hold-back (section 8).
 - `exclude_tags.txt`: nuclei template tags that never run (section 10).
 - `own_networks.txt` and `eol_products.txt` only label results; they do not affect scope.
 
@@ -318,88 +319,119 @@ The tests that show it:
 `tests/e2e/run_demo.sh` check "7b the entrypoint warns that resolver 10.20.30.40 is reachable on port 53 only, and still starts",
 `tests/e2e/run_demo.sh` check "7b IPv6 neighbour discovery is allowed only to fe80::/10 and ff02::/16".
 
-## 7. Inventory first, and approval bound to an inventory
+## 7. Inventory first, then approved hosts
 
 **Inventory.** An inventory is a discovery-only run: enumeration (including dnsrecon and a zone transfer attempt
 against the domain's nameservers), DNS resolution, the HTTP probe, classification, and fingerprinting (whatweb,
 wafw00f, and passive enrichment). It runs no port scan, no TLS scan, and no nuclei. It is not passive: before any
-approval it sends DNS questions to the domain's nameservers, and HTTP and HTTPS requests (with a TLS handshake) and
-the whatweb and wafw00f requests to every discovered host whose addresses pass the address gate. A name discovered
+host is approved it sends DNS questions to the domain's nameservers, and HTTP and HTTPS requests (with a TLS handshake)
+and the whatweb and wafw00f requests to every discovered host whose addresses pass the address gate. A name discovered
 under your domain may point at a system you do not own, and those requests reach it before you review the list.
 
-**Approval.** After reviewing an inventory on the Scope page, the admin approves it. Active phases (the port scan,
-the TLS scan, and nuclei) run only with a valid approval. A full run without one runs as an inventory and says so in
-its log and manifest; the brain says so on the queue form, the job's page, the Runs list, and the Overview.
+Every full run starts with the same inventory phases. An `inventory` job stops after them; a `full` job goes on to
+the hold-back (section 8) and the active phases.
 
-**What an approval covers.** The approval names one finished inventory run. The scanner accepts it only when that run
-finished cleanly and recorded its inventory, and only when one or more of the job's domains appear in that
-inventory (in lab mode: all of the job's lab targets). An inventory made in lab mode cannot approve a job outside it,
-and an inventory made outside lab mode cannot approve a lab job. The scanner keeps a copy of the hosts the inventory listed, with each host's addresses and class. Active phases then
-reach only those hosts, under the domains that inventory covered, at the addresses it listed (with the exceptions in
-section 8).
+**What authorization rests on.** A host reaches the active phases (the port scan, the TLS scan, and nuclei, including
+the stack pass) only when all of these hold:
 
-**When it is checked.** The scanner binds the approval to the inventory when it receives each full or recheck job,
-before it writes the job's scope; a job whose approval does not bind is rejected. The run checks it again at its
-start, before the port scan, and before nuclei.
+- its domain has an ownership statement from a named admin (section 1);
+- the domain's DNS proof is `verified` in this run (section 2);
+- the host and its addresses are not excluded, and every address passes the address gate (sections 3 and 4);
+- the class rules put it in `owned`, `cdn_fronted`, or `third_party` (section 9), and each class gets only what its
+  row allows.
 
-**When it stops being valid:**
+A host is `owned` when one of its addresses is in the scope's owned ranges, or when a named admin approved its name.
+Approving a host name is the one approval in Momus. The Scope page's "Hosts waiting for approval" card has an
+"Approve" button beside each host, and an "Approve all" action below the list; the "Approved hosts (port scans
+allowed)" card adds a name by hand. Each approved name is written to the audit log with the admin's name, one
+`host-approve` entry per host. Removing a name writes `host-unapprove`. The next job carries the list as it is then.
 
-- when the admin withdraws it on the Scope page (later jobs carry no approval);
-- when the scope contains none of the domains the inventory covered;
-- in lab mode, when the scope has a lab target the inventory did not cover.
+**Where approved names apply.** The scanner checks the approved-hosts list after the provider checks. A host whose
+CNAME is under a CDN or provider suffix, whose address is in a provider range, or that answers from a CDN or WAF edge
+keeps that class whatever the list says, and never gets a port scan.
 
-An approval does not expire. Removing the inventory run's files under the retention policy does not end it: the
-scanner keeps its own copy of the approved inventory.
+**Addresses of an approved name.** An approved host name is scanned at whatever addresses it resolves to in that run,
+as long as every address passes the address gate. The scanner does not compare them with the addresses it saw before.
+If a name is re-pointed at an address outside your control, the scanner scans it there until the class rules catch it
+(a CNAME under a CDN or provider suffix, a CDN or WAF edge, or an address in a configured provider range) or an admin
+removes the name from the approved hosts.
 
-The tests that show it:
-`scanner/pipeline/test_scope.py::Approval::test_needs_existing_inventory_run`,
-`scanner/pipeline/test_scope.py::Approval::test_approval_naming_another_domains_inventory_is_refused`,
-`scanner/pipeline/test_scope.py::Approval::test_lab_and_non_lab_inventories_do_not_approve_each_other`,
-`scanner/pipeline/test_scope.py::Approval::test_load_approval_rechecks_the_scope_as_it_is_now`,
-`scanner/pipeline/test_runner.py::Scope::test_approval_needs_the_inventory_run`,
-`scanner/pipeline/test_runner.py::HeldBackPublished::test_inventory_covering_none_of_the_scope_is_rejected`,
-`scanner/pipeline/test_runner.py::HeldBackPublished::test_approval_survives_retention_of_the_inventory_run`,
-`scanner/tests/shim/driver.py` check "6 without approval.json the port scanner and nuclei are never invoked",
-`tests/e2e/run_demo.sh` check "2b a full job whose approval names an inventory of other targets is rejected".
+**Rechecks and targeted checks.** A recheck and a `cve-check` job need no approval beyond the approved hosts. A recheck applies the same
+hold-back as a full run, after resolving, probing, and classing its hosts again as a full run does. A `cve-check` job
+classes each named host again as a full run would now (the same rules in the same order, provider rules before the
+approved list), from its own lookup of the host's addresses and CNAME chain and the scope it carries; the snapshot's
+class decides nothing. Only `owned` and `cdn_fronted` hosts are checked. It sends no HTTP probe, so a host matching no
+owned range and no provider rule is checked only when it is an approved host, and otherwise waits for approval; the
+whole job is refused before any request ([job format](reference/job-format.md#options-of-a-cve-check-job)).
 
-## 8. Hosts and domains held back
-
-After fingerprinting and before the port scan, a full or recheck run compares the live hosts it found with the
-approved inventory. A host that does not match is **held back**: from that point every gate refuses it, so it reaches
-no port scan, no TLS scan, and no nuclei pass in that run. Each held-back host has one fixed reason code:
-
-| Reason code | When |
-|---|---|
-| `new-since-approved-inventory` | The approved inventory did not list the host. |
-| `address-changed` | The host has an address the approved inventory did not list, and that address is in neither the owned ranges nor the provider ranges. |
-| `domain-not-in-approved-inventory` | The host is under a domain that was added to the scope after the approved inventory, so that inventory did not cover it. Every name under that domain is held back. |
-
-The address check has one exception, for CDN and provider hosts. If the approved inventory put a host in
-`cdn_fronted` or `third_party` because of its CNAME suffix, a new address does not hold it back, as long as the host
-stays `cdn_fronted` or `third_party` and keeps a CNAME under that suffix. Edge addresses change often, and
-neither class is ever port scanned.
-
-Adding a domain does not stop the scans of domains already approved. The new domain gets inventory checks only until
-an inventory that covers it is approved.
-
-Held-back hosts have already been through the inventory steps of that run (resolution, the HTTP probe, whatweb, and
-wafw00f), because the comparison needs them. The version watch still probes them, because its single `GET /` sends no
-more than the inventory does.
-
-The scanner writes the held-back hosts, their reason codes, and their approved and current addresses to
-`held_back.json`, and publishes it. The Scope page lists them under "Awaiting approval". A domain that did not pass
-its DNS proof in that run is counted as pending: nothing is sent to it. If the held-back list cannot be computed or
-read, no active phase runs.
+**Jobs carry no approval field.** A job document carries the approved hosts in its scope and nothing else of the kind. The scanner refuses a job whose scope has one,
+with `scope: unknown field 'approval'`.
 
 The tests that show it:
-`scanner/pipeline/test_scope.py::HeldBack::test_new_host_is_held`,
-`scanner/pipeline/test_scope.py::HeldBack::test_address_drift`,
-`scanner/pipeline/test_scope.py::HeldBack::test_held_hosts_refused_by_every_gate_and_not_covered`,
-`scanner/pipeline/test_scope.py::HeldBack::test_domain_not_in_the_approved_inventory_holds_every_host`,
-`scanner/pipeline/test_scope.py::HeldBack::test_cdn_by_cname_is_not_held_for_edge_address_rotation`,
+`scanner/pipeline/test_classify.py::ClassifyTest::test_approved_hosts_never_override_a_provider_class`,
+`scanner/pipeline/test_runner.py::Validation::test_an_approval_in_the_scope_is_an_unknown_field`,
+`scanner/pipeline/test_runner.py::Scope::test_a_queued_job_carrying_an_approval_is_rejected_before_any_scope_is_written`,
+`scanner/pipeline/test_runner.py::Jobctl::test_no_approve_command_and_jobs_carry_no_approval`,
+`scanner/pipeline/test_progress.py::Transitions::test_inventory_job_skips_the_active_lanes_from_the_start`,
+`scanner/pipeline/test_cve_check.py::Plan::test_a_host_waiting_for_approval_refuses_until_it_is_approved`,
+`scanner/pipeline/test_cve_check.py::Plan::test_an_approval_withdrawn_since_the_snapshot_holds_the_host_back`,
+`scanner/pipeline/test_cve_check.py::Plan::test_an_address_in_an_owned_range_now_needs_no_approval`,
+`scanner/pipeline/test_cve_check.py::HostClass::test_an_approved_owned_host_that_now_points_at_a_provider_is_refused`,
+`scanner/pipeline/test_cve_check.py::HostClass::test_a_cdn_fronted_host_that_now_resolves_to_an_unowned_address_waits`,
+`scanner/pipeline/test_cve_check.py::HostClass::test_the_targeted_check_and_a_full_run_class_alike`,
+`brain/tests/test_one_approval.py::test_no_job_document_carries_an_approval_and_the_scanner_accepts_each`,
+`brain/tests/test_one_approval.py::test_each_waiting_host_has_its_own_approve_button`,
+`scanner/tests/shim/driver.py` check "5 www.example.test (approved by name) is scanned at the address it resolves to",
+`scanner/tests/shim/driver.py` check "D2 a recheck runs with no approval record (rc 0) and re-tests the owned-range host with nuclei",
+`tests/e2e/run_demo.sh` check "8 $k is rejected ($r)".
+
+## 8. Hosts waiting for approval
+
+After fingerprinting and before the port scan, a full or recheck run holds back every live host classed
+`unverified`: no address in an owned range, no provider match, and not on the approved hosts. From that point every
+gate refuses it, so it reaches no port scan, no TLS scan, no nuclei pass, and no stack pass in that run. Each such host
+has the fixed reason code `not-approved`.
+
+Waiting hosts have already been through the inventory steps of that run (resolution, the HTTP probe, whatweb, and
+wafw00f). The version watch still probes them, because its single `GET /` sends no more than the inventory does.
+
+The scanner writes the waiting hosts and their addresses to `held_back.json` in the run folder, and publishes them in
+`published/held_back.json` ([published layout](reference/published-layout.md#held_backjson)). The job's status counts
+the hosts scanned and waiting, and the scope domains scanned and pending. A domain that did not pass its DNS proof in
+that run is pending: nothing is sent to it. If the hold-back cannot be computed or read, no active phase runs, not
+even for owned or approved hosts.
+
+The run folder's `held_back.json` is read strictly before every active phase and by every gate from the port scan on:
+it must have exactly the keys the hold-back writes (`run_id`, equal to the run folder's name; `hosts`, a map of host
+names to `not-approved`; `addresses`, a map of held hosts to addresses; `scanned`, a count; and `domains`, the scanned
+and pending lists). A file that is missing, written for another run, or of any other shape refuses every active phase,
+and ingest then counts no host as covered by an active tool in that run. The TLS scan's list holds only the hosts
+that reach active phases (`owned`, `cdn_fronted`, and `third_party`), so a waiting host is never in it, and the gate
+checks the held list on top of that.
+
+The Scope page's "Hosts waiting for approval" card lists the hosts the newest snapshot classes `unverified` and the
+hosts in the published file, less the approved hosts, each with its class and addresses. The job page and the Runs
+list show "N host(s) scanned, M waiting for approval", linked to that card.
+
+The tests that show it:
+`scanner/pipeline/test_scope.py::HeldBack::test_compute_held_back_holds_exactly_the_unverified_hosts`,
+`scanner/pipeline/test_scope.py::HeldBack::test_hold_back_writes_the_run_file`,
+`scanner/pipeline/test_scope.py::HeldBack::test_hold_back_without_readable_assets_raises_and_writes_nothing`,
+`scanner/pipeline/test_scope.py::HeldBack::test_held_hosts_refused_by_every_active_gate_and_not_covered`,
 `scanner/pipeline/test_scope.py::HeldBack::test_unreadable_held_back_file_fails_closed`,
-`scanner/pipeline/test_runner.py::HeldBackPublished::test_added_domain_does_not_block_the_job_and_is_published_as_held_back`,
-`scanner/tests/shim/driver.py` check "H held_back.json names the new host and the moved host with fixed reason codes".
+`scanner/pipeline/test_scope.py::HeldBack::test_parseable_but_incomplete_held_back_file_fails_closed`,
+`scanner/pipeline/test_scope.py::HeldBack::test_active_gate_without_a_held_back_file_refuses`,
+`scanner/pipeline/test_ingest.py::TestFixedRule::test_load_coverage_with_an_incomplete_held_back_file_covers_nothing_active`,
+`scanner/pipeline/test_classify.py::ClassifyTest::test_tls_list_holds_only_hosts_that_reach_active_phases`,
+`scanner/pipeline/test_runner.py::HeldBackPublished::test_a_run_stopped_before_the_hold_back_publishes_an_empty_list_and_its_pending_domains`,
+`brain/tests/test_one_approval.py::test_waiting_is_the_snapshots_unverified_hosts_and_the_held_back_file_less_the_approved_hosts`,
+`brain/tests/test_one_approval.py::test_a_done_job_says_how_many_hosts_were_scanned_and_how_many_wait`,
+`scanner/tests/shim/driver.py` check "A held_back.json holds exactly the unverified hosts as not-approved",
+`scanner/tests/shim/driver.py` check "A no waiting host reaches nmap, sslscan or nuclei",
+`scanner/tests/shim/driver.py` check "6 with no host authorized, nmap is never invoked and no host reaches sslscan or nuclei",
+`scanner/tests/shim/driver.py` check "hold-back fails: no active tool is invoked, not even for owned-range or approved hosts",
+`scanner/tests/shim/driver.py` check "hold-back incomplete: phases 6, 7 and 8 fail and no active tool is invoked",
+`tests/e2e/run_demo.sh` check "2b the full job's status counts one host waiting for approval".
 
 ## 9. Host classes and what each receives
 
@@ -412,12 +444,13 @@ the table, and the first one that matches decides:
 | 1 | `excluded` | The name, or one of its addresses, is excluded. |
 | 2 | `dead` | The name does not resolve. |
 | 3 | `internal` | At least one address the address gate refuses (private, metadata, and so on). |
-| 4 | `owned` | An address in the scope's owned ranges, or the host is in the approved-hosts list. |
+| 4 | `owned` | An address in the scope's owned ranges. |
 | 5 | `cdn_fronted` | A CNAME under a CDN suffix. |
 | 6 | `third_party` | A CNAME under a SaaS or hosting suffix. |
 | 7 | `third_party` | An address in a provider range. |
 | 8 | `cdn_fronted` | httpx reports a CDN or WAF edge. |
-| 9 | `unverified` | None of the above. Unknown is not owned. |
+| 9 | `owned` | The host name is in the approved hosts. |
+| 10 | `unverified` | None of the above. Unknown is not owned: the host waits for approval (section 8). |
 
 What each class receives after classification:
 
@@ -425,33 +458,42 @@ What each class receives after classification:
 |---|---|---|---|---|
 | `owned` | yes | yes, IPv4 addresses that pass the port-scan rule | yes | generic, technology, stack, DNS-template, and fingerprint passes |
 | `cdn_fronted` | yes | no | yes | generic, technology, stack, DNS-template, and fingerprint passes |
-| `unverified` | yes | no | yes | generic, technology, stack, DNS-template, and fingerprint passes |
+| `unverified` | yes | no | no | no (held back as `not-approved`) |
 | `third_party` | yes | no | yes | third-party pass (takeover, misconfiguration, and DNS tags, without CVE or exposure templates), DNS-template and fingerprint passes |
 | `internal` | no | no | no | no |
 | `dead` | no | no | no | no |
 | `excluded` | no | no | no | no |
 
 Port scans happen only for `owned` hosts, and each address must still pass the port-scan rule in section 4. The
-generic and technology passes target one representative URL per distinct application. The stack pass targets the
+generic and technology passes target one representative URL per distinct application. The applications are grouped
+from the URLs of `owned` and `cdn_fronted` hosts that pass the gate at that moment and that the hold-back did not keep,
+so a host waiting for approval is never a representative and never in a group: an approved host that shares an
+address and an application with a waiting host is still tested, and a finding is never carried to the waiting host. A
+recheck keeps each group of its base run to the hosts authorized now and picks the representative again among them
+(`scanner/pipeline/test_dedupe.py::Dedupe::test_a_waiting_sibling_is_never_the_representative`,
+`scanner/pipeline/test_dedupe.py::Dedupe::test_recheck_picks_the_representative_again_among_authorized_members`,
+`scanner/tests/shim/driver.py` check "S the approved host is its application's representative",
+`scanner/tests/shim/driver.py` check "S recheck: the approved host becomes the representative"). The stack pass targets the
 technology pass's URLs again, through the URL gate once more, and runs on a host only the templates its detected
 components select (below). The DNS-template pass runs
-nuclei's DNS templates against the name. The fingerprint pass runs only when at least one `owned`, `cdn_fronted`, or
-`unverified` host has a live URL; a scope with only `third_party` hosts gets none. An `internal` host is reported as a finding (a
-private address published in public DNS) and is never probed. The approved-hosts list is the way to allow port scans
-on an `unverified` host.
+nuclei's DNS templates against the name. The fingerprint pass reaches only `owned` and `cdn_fronted` hosts with a live URL;
+a scope with only `third_party` hosts gets none. An `internal` host is reported as a finding (a private
+address published in public DNS) and is never probed. Approving an `unverified` host's name makes it `owned` in the
+next run.
 
-**Approving unverified hosts.** The Scope page's "Unverified hosts" card lists every host the newest snapshot classes
-`unverified` that is not an approved host, with its addresses. "Approve for port scans" beside a host adds that one
-host. "Approve all for port scans", below the list, adds every listed host at once after you tick the box that says
-how many hosts it covers. It is one transaction: every host is added, or none is. It writes one `host-approve` audit
-entry per host, each with the detail `approve all: <count> hosts`. It refuses, and changes nothing, when the list
-changed since the page was shown (the form carries the SHA-256 of the list it showed), when a listed name is not a
-valid host name, when no host is left to approve, or when the approved-hosts list would pass its limit of 5,000. The
-same action is `POST /api/v1/scope/unverified/approve-all` ([HTTP API](reference/http-api.md#scope)). Approving a host
-says you own the systems at its addresses: the next full run port-scans it.
+**Approving waiting hosts.** The Scope page's "Hosts waiting for approval" card (section 8) has an "Approve" button
+beside each host, which adds that one host. "Approve all", below the list, adds every listed host at once after you
+tick the box that says how many hosts it covers. It is one transaction: every host is added, or none is. It writes one
+`host-approve` audit entry per host, each with the detail `approve all: <count> hosts`. It refuses, and changes
+nothing, when the list changed since the page was shown (the form carries the SHA-256 of the list it showed), when a
+listed name is not a valid host name, when no host is left to approve, or when the approved-hosts list would pass its
+limit of 5,000. The same action is `POST /api/v1/scope/unverified/approve-all`
+([HTTP API](reference/http-api.md#scope)). Approving a host says you own the systems at the addresses it resolves to:
+the next full run port-scans it, TLS-scans it, and runs templates on it there.
 
 **The stack pass.** It runs last in phase 8 of a full run or a recheck, and only on hosts whose class in this run is
-`owned`, `cdn_fronted`, or `unverified`. A host's products are those `scanner/config/stack_products.txt` maps from a
+`owned` or `cdn_fronted`; a host waiting for approval is refused by its gates. A host's products are those
+`scanner/config/stack_products.txt` maps from a
 component the fingerprint rules recorded for the host in this run (from httpx, whatweb, wafw00f, nuclei detections,
 nmap, and sslscan). Names are compared exactly, with case folded; there is no substring or fuzzy match. The map holds
 exactly the components and products of the brain's product map for vulnerability lookups, and a bad line refuses the
@@ -483,7 +525,9 @@ The tests that show it:
 `scanner/pipeline/test_classify.py::ClassifyTest::test_classes`,
 `scanner/pipeline/test_classify.py::ClassifyTest::test_owned_ips_public_only`,
 `scanner/pipeline/test_scope.py::PortScan::test_filter_portscan_and_coverage`,
-`scanner/tests/shim/driver.py` check "5 www.example.test (no owned range, not approved) never reaches nmap",
+`scanner/pipeline/test_classify.py::ClassifyTest::test_approved_hosts_never_override_a_provider_class`,
+`scanner/tests/shim/driver.py` check "5 moved.example.test (no owned range, not approved) gets the web inventory only",
+`scanner/tests/shim/driver.py` check "5 movedown.example.test (owned range, never approved by name) reaches nmap by address, sslscan and nuclei",
 `scanner/pipeline/test_stack.py::Map::test_exact_names_case_folded`,
 `scanner/pipeline/test_stack.py::Map::test_a_bad_line_refuses_the_whole_map`,
 `scanner/pipeline/test_stack.py::Select::test_severity_and_known_exploited_rule`,
@@ -598,10 +642,11 @@ and forwards requests only to the brain. Docker's resolver in the scanner answer
 - The vulnerability feeds are not fetched after a lab run.
 - The stack pass of a lab full job also selects from the lab's one detection template (`/opt/lab-templates`), and
   reads the lab's own known exploited list (`data/lab-feeds/` in the scanner's data volume).
-- An approval must cover every lab target, and only an inventory made in lab mode can approve a lab job.
+- A lab target reaches the active phases by the same rule as any host: an approved name or an address in an owned
+  range. A lab target that is neither waits for approval.
 
 **What stays enforced:** exclusions, the address gate for every name that is not a lab target, the ownership
-statement in the brain, the approval and hold-back rules, check and rate profiles, the excluded tags, same-host
+statement in the brain, the approved hosts and the hold-back, check and rate profiles, the excluded tags, same-host
 redirects, no update checks, and the firewall for every address outside the lab range.
 
 **Why a job or the heartbeat cannot turn it on.** Lab mode comes from the container's start-up environment
@@ -643,8 +688,8 @@ impact in the brain at once ([likelihood and impact](likelihood-and-impact.md#as
   addresses. nmap receives addresses, and the version watch connects to the address it checked, so neither is
   affected.
 - **A name under a verified domain may simply point at another party's public address.** Such a host is classed
-  `unverified` and still gets web checks and nuclei templates (never a port scan). Use exclusions for names you know
-  are hosted by others.
+  `unverified` and gets the inventory steps (resolution, the HTTP probe, whatweb, and wafw00f) before it waits for
+  approval. Use exclusions for names you know are hosted by others.
 - **The DNS proof relies on the container's resolver to find the nameservers.** Only the TXT question goes to the
   nameservers directly. If that resolver returns false NS or address records, the TXT question goes to the wrong
   server.
@@ -654,15 +699,12 @@ impact in the brain at once ([likelihood and impact](likelihood-and-impact.md#as
   network namespace, those questions (including the nameserver lookups of the DNS proof) are not filtered by the
   container's rules. When it forwards from inside the container to a resolver on a private address, that address is
   open on port 53.
-- **Approvals name hosts, and do not expire.** A host in the approved-hosts list may be port scanned at any public
-  address it resolves to. An inventory approval holds back a host whose address is new, but a host that keeps an
-  address the inventory listed stays in scope even if you have given that address up. An approval lasts until the
-  admin withdraws it or the scope's domains change.
-- **One provider serves many customers.** A new address inside a provider range does not
-  hold a host back. A CDN or provider host whose CNAME points at a different customer's resource at the same
-  provider keeps its web checks. Neither kind of host is port scanned.
-- **Inventory steps reach hosts the approval does not cover.** New hosts and hosts under newly added domains still
-  get resolution, the HTTP probe, whatweb, and wafw00f before they are held back.
+- **Approvals name hosts, and do not expire.** An approved host is scanned at whatever public address it resolves to
+  in each run (section 7). It stays approved until an admin removes it from the approved hosts.
+- **One provider serves many customers.** A CDN or provider host whose CNAME points at a different customer's
+  resource at the same provider keeps the checks of its class. Neither class is port scanned.
+- **Inventory steps reach hosts no admin has approved.** Every live host gets resolution, the HTTP probe, whatweb,
+  and wafw00f before it waits for approval.
 - **nuclei's own exclusion list is exact.** The scanner's gates apply suffix exclusions before nuclei runs. The list
   passed to nuclei with `-eh` holds each exclusion as written, minus a leading dot, so a suffix entry there excludes
   only that one name.

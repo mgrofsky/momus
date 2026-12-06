@@ -6,7 +6,7 @@ nuclei passes). Standard library only.
   stack.py result --run-dir DIR
 
 plan: the hosts are those of <run dir>/stack_targets.txt (the URLs of the technology pass, through the scope gate again
-immediately before this step) whose class in this run's assets.jsonl is owned, cdn_fronted or unverified. A host's
+immediately before this step) whose class in this run's assets.jsonl is owned or cdn_fronted. A host's
 products are those config/stack_products.txt maps from a component the fingerprint rules (fingerprint.normalize, as
 ingest reads them) record for the host in this run: exact names, case folded, no substring or fuzzy match. A host's
 templates are the indexed templates of the current set (and, for a lab job in lab mode, of the lab folder) whose
@@ -45,7 +45,7 @@ MAP_FILE = "stack_products.txt"
 PLAN_FILE, RESULT_FILE, CALLS_DIR = "stack_plan.json", "stack_result.json", "stack_calls"
 TEMPLATE_CAP = 100          # templates per host
 CALL_CAP = 20               # nuclei calls per run
-STACK_CLASSES = ("owned", "cdn_fronted", "unverified")   # the classes the technology pass reaches
+STACK_CLASSES = ("owned", "cdn_fronted")   # the classes the technology pass reaches
 RUN_SEVERITIES = ("critical", "high", "medium")
 KEV_SEVERITIES = ("low", "info")
 SEV_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}

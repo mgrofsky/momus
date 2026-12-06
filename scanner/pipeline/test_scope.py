@@ -1,4 +1,4 @@
-"""scope.py and approve.py: name and address gates, ownership statements, the DNS proof, approvals, lab limits.
+"""scope.py and approve.py: name and address gates, ownership statements, the DNS proof, the hold-back, lab limits.
 Names are invented (example.test); addresses that must be public are well-known resolver addresses."""
 import contextlib, datetime as dt, io, json, os, sys, tempfile, unittest
 from unittest import mock
@@ -181,6 +181,7 @@ class AddressGate(Base):
 
 class PortScan(Base):
     def test_owned_range_or_approved_host(self):
+        write(os.path.join(self.run, "assets.jsonl"), json.dumps({"hostname": "approved.example.test", "class": "owned"}) + "\n")
         s = self.scope()
         self.assertTrue(s.portscan_allowed("r.example.test", ["94.140.14.14"])[0])
         self.assertFalse(s.portscan_allowed("r.example.test", ["94.140.14.14", PUB])[0])   # one address outside
@@ -193,6 +194,7 @@ class PortScan(Base):
         write(os.path.join(self.run, "dns.jsonl"), "".join(json.dumps(d) + "\n" for d in (
             {"host": "r.example.test", "a": ["94.140.14.14"]}, {"host": "plain.example.test", "a": [PUB]},
             {"host": "approved.example.test", "a": ["8.8.4.4"]})))
+        write(os.path.join(self.run, "assets.jsonl"), json.dumps({"hostname": "approved.example.test", "class": "owned"}) + "\n")
         write(os.path.join(self.run, "in.txt"), "94.140.14.14\n8.8.8.8\n8.8.4.4\n10.0.0.1\n")
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
@@ -210,11 +212,39 @@ class PortScan(Base):
     def test_portscan_coverage_lists_every_name_on_the_address(self):
         write(os.path.join(self.run, "dns.jsonl"), "".join(json.dumps(d) + "\n" for d in (
             {"host": "approved.example.test", "a": ["8.8.4.4"]}, {"host": "aa.example.test", "a": ["8.8.4.4"]})))
+        write(os.path.join(self.run, "assets.jsonl"), json.dumps({"hostname": "approved.example.test", "class": "owned"}) + "\n")
         write(os.path.join(self.run, "in.txt"), "8.8.4.4\n")   # aa is not approved itself, but its address was scanned
         with contextlib.redirect_stderr(io.StringIO()):
             S.main(["filter", "--scope", self.sc, "--run-dir", self.run, "--stage", "nmap", "--kind", "portscan",
                     "--in", os.path.join(self.run, "in.txt"), "--out", os.path.join(self.run, "out.txt"), "--cover", "nmap"])
         self.assertEqual(sorted(read(os.path.join(self.run, "coverage", "nmap.txt")).split()), ["aa.example.test", "approved.example.test"])
+
+    def test_approved_name_authorizes_a_port_scan_only_when_its_class_is_owned(self):
+        # mixed: classed owned by its in-range address, so its outside address is in owned_ips.txt; it is not approved.
+        # approved.example.test is on the approved list but this run classes it cdn_fronted: it shares the outside
+        # address, and its approval must not open that address to the port scan.
+        write(os.path.join(self.run, "dns.jsonl"), "".join(json.dumps(d) + "\n" for d in (
+            {"host": "mixed.example.test", "a": ["94.140.14.14", PUB]}, {"host": "approved.example.test", "a": [PUB]})))
+        write(os.path.join(self.run, "assets.jsonl"), "".join(json.dumps(a) + "\n" for a in (
+            {"hostname": "mixed.example.test", "ips": ["94.140.14.14", PUB], "class": "owned"},
+            {"hostname": "approved.example.test", "ips": [PUB], "class": "cdn_fronted"})))
+        sc = self.scope()
+        ok, why = sc.portscan_allowed("approved.example.test", [PUB])
+        self.assertFalse(ok)
+        self.assertIn("cdn_fronted", why)
+        keep, hosts = S.filter_items(sc, ["94.140.14.14", PUB], "portscan", "portscan", S.dns_map(self.run))
+        self.assertEqual(keep, [])                     # mixed has an address outside the ranges; the approval is not owned
+        self.assertEqual(hosts, {})
+        # control: the same approved name classed owned does authorize its address
+        write(os.path.join(self.run, "assets.jsonl"), json.dumps(
+            {"hostname": "approved.example.test", "ips": [PUB], "class": "owned"}) + "\n")
+        self.assertTrue(self.scope().portscan_allowed("approved.example.test", [PUB])[0])
+
+    def test_approved_name_without_a_class_this_run_authorizes_no_port_scan(self):
+        self.assertFalse(self.scope().portscan_allowed("approved.example.test", [PUB])[0])      # no assets.jsonl
+        os.makedirs(os.path.join(self.run, "assets.jsonl"))                                       # unreadable
+        self.assertFalse(self.scope().portscan_allowed("approved.example.test", [PUB])[0])
+        self.assertTrue(self.scope().portscan_allowed("r.example.test", ["94.140.14.14"])[0])     # owned range: unchanged
 
 
 class Filters(Base):
@@ -454,188 +484,158 @@ class NameserverGate(Base):
         self.assertIn("other.test skipped", err.getvalue())
 
 
-def inventory_manifest(root, run_id, domains, hosts, lab_targets=(), rc=0):
-    run = os.path.join(root, "runs", run_id)
-    os.makedirs(run, exist_ok=True)
-    write(os.path.join(run, "manifest.json"), json.dumps({"run_id": run_id, "rc": rc, "inventory": {
-        "domains": list(domains), "lab_targets": list(lab_targets),
-        "hosts": {h: {"ips": ips, "class": "owned"} for h, ips in hosts.items()}}}))
-    return run
-
-
-class Approval(Base):
-    def test_needs_existing_inventory_run(self):
-        with self.assertRaises(S.ScopeError):
-            A.approve_inventory(self.root, "2030-01-01", "Pat")
-        run = os.path.join(self.root, "runs", "2030-01-01"); os.makedirs(run)
-        write(os.path.join(run, "manifest.json"), "{}")
-        with self.assertRaises(S.ScopeError):
-            A.approve_inventory(self.root, "2030-01-01", "Pat")      # no inventory recorded (did not get that far)
-        inventory_manifest(self.root, "2030-01-01", ["example.test", "other.test"], {"www.example.test": ["8.8.8.8"]}, rc=1)
-        with self.assertRaises(S.ScopeError):
-            A.approve_inventory(self.root, "2030-01-01", "Pat")      # the run did not finish cleanly
-        inventory_manifest(self.root, "2030-01-01", ["example.test", "other.test"], {"www.example.test": ["8.8.8.8"]})
-        doc = A.approve_inventory(self.root, "2030-01-01", "Pat", now=NOW)
-        self.assertEqual(json.loads(read(os.path.join(self.sc, "approval.json"))), doc)
-        self.assertEqual(set(doc), {"approved_at", "inventory_run", "approved_by", "inventory"})
-        self.assertEqual(doc["inventory"]["hosts"], {"www.example.test": {"ips": ["8.8.8.8"], "class": "owned"}})
-
-    def test_approval_naming_another_domains_inventory_is_refused(self):
-        inventory_manifest(self.root, "inv-other", ["unrelated.test"], {"www.unrelated.test": ["8.8.8.8"]})
-        with self.assertRaises(S.ScopeError) as cm:
-            A.approve_inventory(self.root, "inv-other", "Pat")
-        self.assertIn("covers none of the scope's domains", str(cm.exception))
-        self.assertFalse(os.path.exists(os.path.join(self.sc, "approval.json")))
-        # an inventory of part of the scope is accepted: the domain it did not cover is held back at run time
-        inventory_manifest(self.root, "inv-part", ["example.test"], {})
-        A.approve_inventory(self.root, "inv-part", "Pat")
-        self.assertEqual(A.bind_inventory(A.inventory_record(self.root, "inv-part"), ["example.test", "other.test"]), ["other.test"])
-
-    def test_lab_and_non_lab_inventories_do_not_approve_each_other(self):
-        inv = A.normalize_inventory({"domains": [], "lab_targets": ["target.demo.test"], "hosts": {}})
-        A.bind_inventory(inv, [], ["target.demo.test"])
-        with self.assertRaises(S.ScopeError):
-            A.bind_inventory(inv, ["example.test"])
-        with self.assertRaises(S.ScopeError):
-            A.bind_inventory(inv, [], ["target.demo.test", "notice.demo.test"])
-        inv2 = A.normalize_inventory({"domains": ["example.test"], "lab_targets": [], "hosts": {}})
-        with self.assertRaises(S.ScopeError):
-            A.bind_inventory(inv2, [], ["target.demo.test"])
-
-    def test_load_approval_rechecks_the_scope_as_it_is_now(self):
-        inventory_manifest(self.root, "inv-1", ["example.test", "other.test"], {})
-        A.approve_inventory(self.root, "inv-1", "Pat", now=NOW)
-        self.assertIsNotNone(A.load_approval(self.sc)[0])
-        write(os.path.join(self.sc, "domains.txt"), "example.test\nother.test\nnew.test\n")   # a domain added later
-        doc, why = A.load_approval(self.sc)
-        self.assertIsNotNone(doc, why)                       # still valid: new.test is held back, not the whole scope
-        write(os.path.join(self.sc, "domains.txt"), "new.test\n")                           # nothing left in common
-        doc, why = A.load_approval(self.sc)
-        self.assertIsNone(doc)
-        self.assertIn("covers none", why)
-        # an approval file without the inventory it was bound to is not valid
-        write(os.path.join(self.sc, "approval.json"), json.dumps({"approved_at": "2030-01-01T00:00:00Z", "inventory_run": "inv-1", "approved_by": "Pat"}))
-        self.assertIsNone(A.load_approval(self.sc)[0])
-
-
 class HeldBack(Base):
-    INV = {"www.example.test": {"ips": ["8.8.8.8"]}, "range.example.test": {"ips": ["94.140.14.14"]},
-           "cdn.example.test": {"ips": ["8.8.4.4"]}}
+    """One approval: a live host classed unverified (no owned range, no provider match, not in approved_hosts.txt) is
+    held back as not-approved; every other class reaches the active phases by its own class rules."""
+    ASSETS = [{"hostname": "range.example.test", "ips": ["94.140.14.14"], "class": "owned", "cnames": []},
+              {"hostname": "approved.example.test", "ips": ["8.8.8.8"], "class": "owned", "cnames": []},
+              {"hostname": "cdn.example.test", "ips": ["1.1.1.1"], "class": "cdn_fronted", "cnames": ["d1.edge.test"]},
+              {"hostname": "saas.example.test", "ips": ["1.0.0.1"], "class": "third_party", "cnames": ["x.saas.test"]},
+              {"hostname": "www.example.test", "ips": ["8.8.4.4"], "class": "unverified", "cnames": []},
+              {"hostname": "Shop.Example.Test.", "ips": ["8.8.4.4", "2001:4860:4860::8888"], "class": "unverified", "cnames": []},
+              {"hostname": "priv.example.test", "ips": ["10.1.2.3"], "class": "internal", "cnames": []},
+              {"hostname": "gone.example.test", "ips": [], "class": "dead", "cnames": []},
+              {"hostname": "skip.example.test", "ips": ["8.8.8.8"], "class": "excluded", "cnames": []}]
 
-    def held(self, assets, providers=()):
-        import ipaddress
-        return S.compute_held_back(self.INV, assets, [ipaddress.ip_network("94.140.14.0/24")],
-                                   [ipaddress.ip_network(p) for p in providers])
+    def write_assets(self, assets):
+        write(os.path.join(self.run, "assets.jsonl"), "".join(json.dumps(a) + "\n" for a in assets) + "not json\n[1]\n")
 
-    def test_new_host_is_held(self):
-        self.assertEqual(self.held([{"hostname": "new.example.test", "ips": ["8.8.8.8"], "class": "unverified"}]),
-                         {"new.example.test": S.HELD_NEW})
+    def test_compute_held_back_holds_exactly_the_unverified_hosts(self):
+        self.assertEqual(S.compute_held_back(self.ASSETS + ["not a record", {"class": "unverified"}]),
+                         {"www.example.test": S.HELD_NOT_APPROVED, "shop.example.test": S.HELD_NOT_APPROVED})
+        self.assertEqual(S.HELD_NOT_APPROVED, "not-approved")
+        self.assertEqual(S.HELD_REASONS, ("not-approved",))
+        self.assertEqual(S.compute_held_back([a for a in self.ASSETS if a["class"] != "unverified"]), {})
 
-    def test_address_drift(self):
-        a = [{"hostname": "www.example.test", "ips": ["1.1.1.1"], "class": "unverified"}]
-        self.assertEqual(self.held(a), {"www.example.test": S.HELD_ADDRESS})        # moved to an unlisted public address
-        a = [{"hostname": "www.example.test", "ips": ["94.140.14.99"], "class": "owned"}]
-        self.assertEqual(self.held(a), {})                                           # moved inside an owned range
-        a = [{"hostname": "www.example.test", "ips": ["1.1.1.1"], "class": "third_party"}]
-        self.assertEqual(self.held(a, providers=["1.1.1.0/24"]), {})                 # moved inside a provider range
-        a = [{"hostname": "www.example.test", "ips": ["8.8.8.8", "1.1.1.1"], "class": "unverified"}]
-        self.assertEqual(self.held(a), {"www.example.test": S.HELD_ADDRESS})        # one new address is enough
-        a = [{"hostname": "range.example.test", "ips": ["94.140.14.14"], "class": "owned"},
-             {"hostname": "gone.example.test", "ips": [], "class": "dead"}]
-        self.assertEqual(self.held(a), {})                                           # unchanged; dead hosts are not live
-
-    def test_held_hosts_refused_by_every_gate_and_not_covered(self):
-        write(os.path.join(self.run, "dns.jsonl"), json.dumps({"host": "range.example.test", "a": ["94.140.14.14"]}) + "\n"
-              + json.dumps({"host": "alias.example.test", "a": ["94.140.14.14"]}) + "\n")
-        write(os.path.join(self.run, S.HELD_BACK_FILE), json.dumps({"inventory_run": "inv-1", "hosts": {"alias.example.test": S.HELD_NEW}}))
-        sc = self.scope()
-        ok, why = sc.name_allowed("alias.example.test")
-        self.assertFalse(ok)
-        self.assertIn(S.HELD_NEW, why)
-        dmap = S.dns_map(self.run)
-        keep, hosts = S.filter_items(sc, ["94.140.14.14"], "portscan", "portscan", dmap)
-        self.assertEqual(keep, ["94.140.14.14"])                 # the address is scanned for the approved host
-        self.assertEqual(set(hosts), {"range.example.test"})     # but the held-back name on it is not covered
-        keep, _ = S.filter_items(sc, ["https://alias.example.test/", "https://range.example.test/"], "urls", "nuclei", dmap)
-        self.assertEqual(keep, ["https://range.example.test/"])
-
-    def test_domain_not_in_the_approved_inventory_holds_every_host(self):
-        apex = lambda h: "added.test" if h.endswith(".added.test") else "example.test"   # noqa: E731
-        a = [{"hostname": "www.example.test", "ips": ["8.8.8.8"], "class": "owned"},
-             {"hostname": "shop.added.test", "ips": ["8.8.8.8"], "class": "unverified"},
-             {"hostname": "cdn.added.test", "ips": ["8.8.4.4"], "class": "cdn_fronted"}]
-        import ipaddress
-        held = S.compute_held_back(self.INV, a, [ipaddress.ip_network("94.140.14.0/24")], [], held_domains=["added.test"], apex_of=apex)
-        self.assertEqual(held, {"shop.added.test": S.HELD_DOMAIN, "cdn.added.test": S.HELD_DOMAIN})
-
-    def test_cdn_by_cname_is_not_held_for_edge_address_rotation(self):
-        import ipaddress
-        inv = {"cdn.example.test": {"ips": ["8.8.4.4"], "class": "cdn_fronted", "via_cname": "edge.provider.test"},
-               "saas.example.test": {"ips": ["8.8.4.4"], "class": "third_party", "via_cname": "saas.provider.test"},
-               "range.example.test": {"ips": ["8.8.4.4"], "class": "third_party"},           # classed by address range
-               "www.example.test": {"ips": ["8.8.8.8"], "class": "unverified"}}               # direct A record
-        held = lambda assets: S.compute_held_back(inv, assets, [], [ipaddress.ip_network("8.8.4.0/24")])  # noqa: E731
-        rotated = [{"hostname": "cdn.example.test", "ips": ["1.1.1.1"], "class": "cdn_fronted", "cnames": ["d1.edge.provider.test"]},
-                   {"hostname": "saas.example.test", "ips": ["1.0.0.1"], "class": "third_party", "cnames": ["x.saas.provider.test"]}]
-        self.assertEqual(held(rotated), {})                                   # same provider suffix: no drift check
-        moved = [{"hostname": "cdn.example.test", "ips": ["1.1.1.1"], "class": "cdn_fronted", "cnames": ["d1.other-cdn.test"]}]
-        self.assertEqual(held(moved), {"cdn.example.test": S.HELD_ADDRESS})  # CNAME moved to another provider
-        direct = [{"hostname": "cdn.example.test", "ips": ["1.1.1.1"], "class": "unverified", "cnames": []}]
-        self.assertEqual(held(direct), {"cdn.example.test": S.HELD_ADDRESS}) # no CNAME any more
-        owned_now = [{"hostname": "cdn.example.test", "ips": ["1.1.1.1"], "class": "owned", "cnames": ["d1.edge.provider.test"]}]
-        self.assertEqual(held(owned_now), {"cdn.example.test": S.HELD_ADDRESS})   # now a class that gets a port scan
-        same = [{"hostname": "cdn.example.test", "ips": ["8.8.4.4"], "class": "cdn_fronted", "cnames": ["d1.other-cdn.test"]}]
-        self.assertEqual(held(same), {})                                      # moved provider but same listed address
-        by_range = [{"hostname": "range.example.test", "ips": ["1.1.1.1"], "class": "third_party", "cnames": []}]
-        self.assertEqual(held(by_range), {"range.example.test": S.HELD_ADDRESS})  # classed by range: unchanged rule
-        www = [{"hostname": "www.example.test", "ips": ["1.1.1.1"], "class": "unverified", "cnames": []}]
-        self.assertEqual(held(www), {"www.example.test": S.HELD_ADDRESS})     # direct address record: unchanged rule
-        # an inventory written before via_cname existed keeps the address rule
-        old = {"cdn.example.test": {"ips": ["8.8.4.4"], "class": "cdn_fronted"}}
-        self.assertEqual(S.compute_held_back(old, rotated[:1], [], []), {"cdn.example.test": S.HELD_ADDRESS})
-
-    def test_via_cname_survives_normalization_and_is_validated(self):
-        inv = A.normalize_inventory({"domains": ["example.test"], "hosts": {
-            "cdn.example.test": {"ips": ["8.8.4.4"], "class": "cdn_fronted", "via_cname": "Edge.Provider.Test."}}})
-        self.assertEqual(inv["hosts"]["cdn.example.test"]["via_cname"], "edge.provider.test")
-        for bad in ("not a name", 7, ""):
-            with self.assertRaises(S.ScopeError):
-                A.normalize_inventory({"domains": [], "hosts": {"c.example.test": {"ips": [], "class": "cdn_fronted", "via_cname": bad}}})
-
-    def test_hold_back_with_an_added_and_a_pending_domain(self):
-        write(os.path.join(self.sc, "domains.txt"), "example.test\nother.test\nadded.test\npending.test\n")
-        inventory_manifest(self.root, "inv-1", ["example.test", "other.test"], {"www.example.test": ["8.8.8.8"]})
-        A.approve_inventory(self.root, "inv-1", "Pat", now=NOW)
-        write(os.path.join(self.run, "apexes.txt"), "example.test\nother.test\nadded.test\n")   # pending.test failed the proof
-        assets = [{"hostname": "www.example.test", "ips": ["8.8.8.8"], "class": "owned", "cnames": []},
-                  {"hostname": "shop.added.test", "ips": ["8.8.4.4"], "class": "unverified", "cnames": []},
-                  {"hostname": "new.example.test", "ips": ["8.8.4.4"], "class": "unverified", "cnames": []}]
-        write(os.path.join(self.run, "assets.jsonl"), "".join(json.dumps(x) + "\n" for x in assets))
-        cfg = os.path.join(self.root, "config"); os.makedirs(cfg)
-        held = A.hold_back(self.sc, self.run, cfg)
-        self.assertEqual(held, {"shop.added.test": S.HELD_DOMAIN, "new.example.test": S.HELD_NEW})
+    def test_hold_back_writes_the_run_file(self):
+        write(os.path.join(self.sc, "domains.txt"), "example.test\nother.test\npending.test\n")
+        write(os.path.join(self.run, "apexes.txt"), "example.test\nother.test\noutside.test\n")   # pending.test failed the proof
+        self.write_assets(self.ASSETS)
+        held = A.hold_back(self.sc, self.run)
+        self.assertEqual(held, {"www.example.test": "not-approved", "shop.example.test": "not-approved"})
         doc = json.loads(read(os.path.join(self.run, S.HELD_BACK_FILE)))
-        self.assertEqual(doc["domains"], {"scanned": ["example.test", "other.test"], "held_back": ["added.test"], "pending": ["pending.test"]})
-        self.assertEqual(doc["addresses"]["shop.added.test"], {"approved": [], "now": ["8.8.4.4"]})
-        for d in ("added.test", "other.test"):
-            self.verified(d)
+        self.assertEqual(doc, {"run_id": "run", "hosts": {"shop.example.test": "not-approved", "www.example.test": "not-approved"},
+                               "addresses": {"shop.example.test": ["2001:4860:4860::8888", "8.8.4.4"], "www.example.test": ["8.8.4.4"]},
+                               "scanned": 4,                       # owned 2, cdn_fronted 1, third_party 1
+                               "domains": {"scanned": ["example.test", "other.test"], "pending": ["pending.test"]}})
+        self.assertFalse(os.path.exists(os.path.join(self.run, S.HELD_BACK_FILE + ".tmp")))
+
+    def test_hold_back_without_readable_assets_raises_and_writes_nothing(self):
+        with self.assertRaises(S.ScopeError):                     # classify never ran: missing
+            A.hold_back(self.sc, self.run)
+        self.assertFalse(os.path.exists(os.path.join(self.run, S.HELD_BACK_FILE)))
+        os.makedirs(os.path.join(self.run, "assets.jsonl"))       # unreadable (a folder in its place)
+        with self.assertRaises(S.ScopeError):
+            A.hold_back(self.sc, self.run)
+        self.assertFalse(os.path.exists(os.path.join(self.run, S.HELD_BACK_FILE)))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = A.main(["--root", self.root, "--scope", self.sc, "hold-back", "--run-dir", self.run])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("assets.jsonl unreadable", err.getvalue())
+        self.assertFalse(os.path.exists(os.path.join(self.run, S.HELD_BACK_FILE)))
+
+    def test_held_hosts_refused_by_every_active_gate_and_not_covered(self):
+        write(os.path.join(self.run, "apexes.txt"), "example.test\n")
+        self.write_assets([{"hostname": "range.example.test", "ips": ["94.140.14.14"], "class": "owned", "cnames": []},
+                           {"hostname": "alias.example.test", "ips": ["94.140.14.14"], "class": "unverified", "cnames": []},
+                           {"hostname": "wait.example.test", "ips": ["8.8.4.4"], "class": "unverified", "cnames": []}])
+        A.hold_back(self.sc, self.run)                            # the file the gates read, written by the real step
+        write(os.path.join(self.run, "dns.jsonl"), "".join(json.dumps(r) + "\n" for r in (
+            {"host": "range.example.test", "a": ["94.140.14.14"]}, {"host": "alias.example.test", "a": ["94.140.14.14"]},
+            {"host": "wait.example.test", "a": ["8.8.4.4"]})))
         sc = self.scope()
-        self.assertTrue(sc.name_allowed("www.example.test")[0])
-        self.assertTrue(sc.name_allowed("api.other.test")[0])                 # covered domain, verified
-        for h in ("shop.added.test", "added.test", "mail.added.test"):         # live or not: the whole domain is held
+        for h in ("alias.example.test", "wait.example.test"):
             ok, why = sc.name_allowed(h)
             self.assertFalse(ok, h)
-            self.assertIn(S.HELD_DOMAIN, why)
-        write(os.path.join(self.run, "dns.jsonl"), json.dumps({"host": "shop.added.test", "a": ["94.140.14.3"]}) + "\n")
-        keep, _ = S.filter_items(sc, ["shop.added.test", "added.test"], "names", "nuclei-dns")
-        self.assertEqual(keep, [])
-        keep, _ = S.filter_items(sc, ["94.140.14.3"], "portscan", "portscan", S.dns_map(self.run))
-        self.assertEqual(keep, [])                                             # its address in an owned range: still no
+            self.assertIn("(not-approved)", why)
+            self.assertFalse(sc.portscan_allowed(h, ["94.140.14.14"])[0], h)
+        self.assertTrue(sc.name_allowed("range.example.test")[0])          # control
+        dmap = S.dns_map(self.run)
+        keep, hosts = S.filter_items(sc, ["94.140.14.14", "8.8.4.4"], "portscan", "portscan", dmap)
+        self.assertEqual(keep, ["94.140.14.14"])                 # the address is scanned for the owned host
+        self.assertEqual(set(hosts), {"range.example.test"})     # but the held-back name on it is not covered
+        # every active stage as recon.sh calls it (phases 6-8, the stack pass, the targeted check)
+        for stage, kind, items in (("tls", "hostports", ["{h}:443"]), ("nuclei", "urls", ["https://{h}/"]),
+                                   ("nuclei-tp", "urls", ["https://{h}/"]), ("nuclei-dns", "names", ["{h}"]),
+                                   ("nuclei-fp", "urls", ["https://{h}/"]), ("nuclei-stack", "urls", ["https://{h}/"]),
+                                   ("nuclei-cve", "urls", ["https://{h}/"]), ("recheck", "names", ["{h}"])):
+            given = [i.format(h=h) for h in ("range.example.test", "alias.example.test", "wait.example.test") for i in items]
+            keep, _ = S.filter_items(sc, given, kind, stage, dmap)
+            self.assertEqual(keep, [i.format(h="range.example.test") for i in items], stage)
+        rej = [json.loads(l) for l in read(os.path.join(self.run, "scope_rejected.jsonl")).splitlines()]
+        stages = {r["stage"] for r in rej if "wait.example.test" in r["what"] + r["reason"] and "(not-approved)" in r["reason"]}
+        self.assertEqual(stages, {"portscan", "tls", "nuclei", "nuclei-tp", "nuclei-dns", "nuclei-fp", "nuclei-stack",
+                                  "nuclei-cve", "recheck"})
 
     def test_unreadable_held_back_file_fails_closed(self):
         write(os.path.join(self.run, S.HELD_BACK_FILE), "{not json")
         with self.assertRaises(S.ScopeError):
             self.scope()
+
+    def good_held(self, **change):
+        d = {"run_id": "run", "hosts": {"wait.example.test": "not-approved"}, "addresses": {"wait.example.test": ["8.8.4.4"]},
+             "scanned": 1, "domains": {"scanned": ["example.test"], "pending": []}}
+        d.update(change)
+        return d
+
+    def test_hold_back_writes_the_run_id_and_the_strict_reader_takes_it(self):
+        write(os.path.join(self.run, "apexes.txt"), "example.test\n")
+        self.write_assets(self.ASSETS)
+        A.hold_back(self.sc, self.run)
+        d = S.read_held_back(self.run)
+        self.assertEqual(d["run_id"], "run")
+        self.assertEqual(set(d["hosts"]), {"www.example.test", "shop.example.test"})
+        self.assertEqual(set(self.scope().held), {"www.example.test", "shop.example.test"})
+        write(os.path.join(self.run, S.HELD_BACK_FILE), json.dumps(self.good_held()))
+        self.assertEqual(self.scope().held, {"wait.example.test": "not-approved"})        # control: the exact shape loads
+
+    def test_parseable_but_incomplete_held_back_file_fails_closed(self):
+        bad = {"hosts null": self.good_held(hosts=None), "hosts a list": self.good_held(hosts=["wait.example.test"]),
+               "another run": self.good_held(run_id="other-run"), "no run id": {k: v for k, v in self.good_held().items() if k != "run_id"},
+               "unknown reason": self.good_held(hosts={"wait.example.test": "maybe"}),
+               "not a host name": self.good_held(hosts={"Wait.Example.Test.": "not-approved"}, addresses={}),
+               "bad address": self.good_held(addresses={"wait.example.test": ["8.8.4"]}),
+               "address of no held host": self.good_held(addresses={"other.example.test": ["8.8.4.4"]}),
+               "scanned not a number": self.good_held(scanned="1"), "scanned true": self.good_held(scanned=True),
+               "domains missing a list": self.good_held(domains={"scanned": []}), "an extra key": self.good_held(held_back=[]),
+               "not an object": []}
+        for name, doc in bad.items():
+            missing = {k: v for k, v in self.good_held().items() if k != "hosts"}
+            for d in (doc, missing):
+                write(os.path.join(self.run, S.HELD_BACK_FILE), json.dumps(d))
+                with self.assertRaises(S.ScopeError, msg=name):
+                    self.scope()
+                with self.assertRaises(S.ScopeError, msg=name):
+                    S.read_held_back(self.run)
+        self.assertIsNone(S.read_held_back(os.path.join(self.root, "no-such-run")))
+
+    def test_active_gate_without_a_held_back_file_refuses(self):
+        write(os.path.join(self.run, "dns.jsonl"), json.dumps({"host": "range.example.test", "a": ["94.140.14.14"]}) + "\n")
+        write(os.path.join(self.run, "in.txt"), "https://range.example.test/\n")
+        for stage in ("tls", "nuclei", "nuclei-tp", "nuclei-dns", "nuclei-fp", "nuclei-stack", "nuclei-cve", "portscan"):
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc = S.main(["filter", "--scope", self.sc, "--run-dir", self.run, "--stage", stage, "--kind", "urls",
+                             "--in", os.path.join(self.run, "in.txt"), "--out", os.path.join(self.run, "out.txt")])
+            self.assertEqual(rc, 2, stage)
+        with contextlib.redirect_stderr(io.StringIO()):                                   # control: a phase 1-5 stage
+            rc = S.main(["filter", "--scope", self.sc, "--run-dir", self.run, "--stage", "probe", "--kind", "urls",
+                         "--in", os.path.join(self.run, "in.txt"), "--out", os.path.join(self.run, "out.txt")])
+        self.assertEqual(rc, 0)
+        write(os.path.join(self.run, S.HELD_BACK_FILE), json.dumps(self.good_held()))
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc = S.main(["filter", "--scope", self.sc, "--run-dir", self.run, "--stage", "nuclei", "--kind", "urls",
+                         "--in", os.path.join(self.run, "in.txt"), "--out", os.path.join(self.run, "out.txt")])
+        self.assertEqual(rc, 0)
+        self.assertEqual(read(os.path.join(self.run, "out.txt")), "https://range.example.test/\n")
+
+    def test_held_check_command(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(S.main(["held-check", "--run-dir", self.run]), 2)                 # no file
+            write(os.path.join(self.run, S.HELD_BACK_FILE), json.dumps(self.good_held(hosts=None)))
+            self.assertEqual(S.main(["held-check", "--run-dir", self.run]), 2)                 # incomplete
+            write(os.path.join(self.run, S.HELD_BACK_FILE), json.dumps(self.good_held()))
+            self.assertEqual(S.main(["held-check", "--run-dir", self.run]), 0)
 
 
 class Tokens(Base):

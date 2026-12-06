@@ -90,7 +90,7 @@ No other key is allowed (`job: unknown field '<name>'`).
 
 ## `scope`
 
-No other key is allowed (`scope: unknown field '<name>'`). Every list is optional and defaults to empty. Host names
+No other key is allowed (`scope: unknown field '<name>'`); a scope with an `approval` key is refused the same way. Every list is optional and defaults to empty. Host names
 must already be in the scanner's exact form: lower case, at least two labels of `a-z`, `0-9`, `-`, and `_` (1 to 63
 characters each, not starting or ending with `-`), at most 253 characters in all, no trailing dot, and a last label
 that is not all digits and has no `_`. A name in any other form is refused, not corrected.
@@ -100,11 +100,10 @@ that is not all digits and has no `_`. A name in any other form is refused, not 
 | `domains` | list of host names | 200 | the domains in scope. Duplicates are removed and the list is sorted. At least one is required for `scope-sync`, `inventory`, `full`, `recheck`, and `version-watch` unless the job has `lab`. `update-templates` and `retention` accept an empty list. |
 | `exclude` | list of strings | 1000 | a host name, `.suffix`, `*.suffix`, an IPv4 or IPv6 address, or a CIDR. A name, `.name`, and `*.name` all exclude that name and every name under it. An address is stored as a single-address network. |
 | `owned_ranges` | list of strings | 256 | addresses or CIDRs, stored in network form (an address becomes a /32 or /128) |
-| `approved_hosts` | list of host names | 5000 | hosts approved for port scans; deduplicated and sorted |
+| `approved_hosts` | list of host names | 5000 | host names an admin approved: the scanner classes each `owned` unless a provider rule classes it first, so it reaches the port scan, TLS scan, and templates; deduplicated and sorted |
 | `strict_sla_hosts` | list of host names | 5000 | deduplicated and sorted. The brain always sends an empty list. |
 | `asset_importance` | list of objects | 1000 | see [`scope.asset_importance[]`](#scopeasset_importance) |
 | `ownership` | list of objects | 200 | see [`scope.ownership[]`](#scopeownership) |
-| `approval` | object or `null` | | see [`scope.approval`](#scopeapproval) |
 | `check_profile` | string | | `safe` (default) or `active` |
 | `rate_profile` | string | | `low` (default), `normal`, or `fast` |
 | `evidence` | string | | `minimal` (default) or `excerpt` |
@@ -129,33 +128,6 @@ The scanner derives each domain's token from its own install secret and publishe
 
 A domain in `scope.domains` with no ownership entry is accepted; the scanner shows it as `no-statement` and sends it
 nothing. The brain refuses to queue any job while one of its domains lacks the statement.
-
-### `scope.approval`
-
-`null`, or an object with exactly these three keys:
-
-| Key | Allowed values |
-|---|---|
-| `approved_at` | a time in the `created_at` form |
-| `inventory_run` | a job id: the id of a finished inventory run on this scanner |
-| `approved_by` | the same rule as `attested_by` |
-
-Every job type validates the approval's form. Only `full` and `recheck` jobs use it. For those, the scanner checks
-the approval before it writes anything:
-
-- The named run must exist on this scanner with a readable manifest, must have finished with exit code 0, and must
-  have recorded an inventory. If retention has removed that run's folder, the scanner uses the copy of the inventory
-  it kept from the last accepted approval when that copy names the same run. Otherwise the job is rejected with
-  `scope.approval.inventory_run: no finished inventory run with that id on this scanner`.
-- A job without `lab`: the inventory must cover at least one of `scope.domains`. Otherwise:
-  `scope.approval.inventory_run: that inventory covers none of this scope's domains; approve an inventory of this scope`.
-- A job with `lab`: the inventory must list every `lab.targets` entry. Otherwise:
-  `scope.approval.inventory_run: that inventory does not cover every lab target of this job; approve an inventory of these lab targets`.
-
-A scope domain that the approved inventory did not cover gets no active checks in that job; it is held back (see
-`held_back.json` in the published layout reference). Without a valid approval, a `full` job runs the inventory
-phases only (no port scan, TLS scan, or templates), and a `recheck` job fails. For `scope-sync`, `inventory`,
-`version-watch`, `update-templates`, and `retention` the approval is ignored.
 
 ### `scope.asset_importance[]`
 
@@ -234,7 +206,7 @@ tag, path, or URL.
 | `hosts` | a list of 1 to 50 host names in the exact form above, none repeated. Refusals: `options.hosts[<i>]: not a valid host name (...)`, `options.hosts: at least one host name`, `options.hosts: a host name is listed twice`, `options.hosts: more than 50 entries` |
 
 The scanner hands both lists, sorted, to the targeted check. A `cve-check` job needs at least one domain outside lab
-mode, and its approval is bound and written as for `full` and `recheck`.
+mode.
 
 **Refusals after the job starts.** Before any request reaches a host, the scanner checks, in this order, and refuses
 the whole job at the first failure: a person asked for these hosts and these ids, and checking some while dropping
@@ -244,12 +216,21 @@ reasons:
 | Order | Check | Reason |
 |---|---|---|
 | 1 | the DNS proof of every host's domain, checked again in this job (as recon's phase 0 does; lab targets need none) | `cve-check: the domain of a host did not pass the DNS proof in this job; the job was refused whole and nothing was sent to any host.` |
-| 2 | a valid inventory approval for this scope | `cve-check: no valid inventory approval for this scope; the job was refused whole and nothing was sent to any host. Approve an inventory first.` |
-| 3 | every host passes the name gate | `cve-check: a host is outside the approved scope (name gate); the job was refused whole and nothing was sent to any host.` |
-| 3 | every host passes the CNAME gate and the address gate (after a lookup through the resolver) | `cve-check: a host failed the CNAME or address gate; the job was refused whole and nothing was sent to any host.` |
-| 3 | every host is in the newest snapshot in a class a full run sends CVE templates to: `owned`, `cdn_fronted`, or `unverified` | `cve-check: a host is not in the newest snapshot, or its class there gets no CVE templates in a full run (only owned, cdn_fronted and unverified hosts do); the job was refused whole and nothing was sent to any host.` |
-| 3 | no host is held back (the hold-back of a full run, against the approved inventory) | `cve-check: a host is held back from active checks (not in the approved inventory, or its address changed); the job was refused whole and nothing was sent to any host.` |
-| 4 | every CVE id is declared by a check of the current template set's index | `cve-check: a CVE id has no check in the current template set's index; the job was refused whole and nothing was sent to any host.` |
+| 2 | every host passes the name gate | `cve-check: a host is outside the approved scope (name gate); the job was refused whole and nothing was sent to any host.` |
+| 2 | every host passes the CNAME gate and the address gate (after a lookup through the resolver) | `cve-check: a host failed the CNAME or address gate; the job was refused whole and nothing was sent to any host.` |
+| 2 | every host is in the newest snapshot, and the class a full run would give it now is one that gets CVE templates, `owned` or `cdn_fronted` (below) | `cve-check: a host is not in the newest snapshot, or a full run would class it now, from this job's DNS answers, in a class that gets no CVE templates (only owned and cdn_fronted hosts do); the job was refused whole and nothing was sent to any host.` |
+| 2 | no host waits for approval: a host the class rules leave `unverified` (below) waits | `cve-check: a host is held back from active checks (not approved: no owned range covers it, no CDN CNAME fronts it, and it is not in the approved hosts); the job was refused whole and nothing was sent to any host.` |
+| 3 | every CVE id is declared by a check of the current template set's index | `cve-check: a CVE id has no check in the current template set's index; the job was refused whole and nothing was sent to any host.` |
+
+**The class a host has now.** The job looks each host up through the resolver once, after the name gate and before
+any other check: its A, AAAA, and CNAME records (dnsx, as a scan's phase 2 does). It sends no HTTP probe. From those
+answers and the scope the job carries, it classes each host as a full run would now, with the same rules in the same
+order (`scanner/pipeline/classify.py`, `Rules`): an address in `owned_ranges` is `owned`; a CNAME under a CDN suffix is
+`cdn_fronted`; a CNAME under a third-party suffix, or an address in a third-party range, is `third_party`; the newest
+snapshot's class decides nothing. A CDN or WAF edge shows only to an HTTP probe, so a host that none of these rules
+matches is `owned` or `cdn_fronted` (both get CVE templates) when `approved_hosts` lists it, and waits when not, even if
+the snapshot classed it `cdn_fronted` by its edge. A recheck needs no such rule: it resolves and probes its hosts
+again (phases 2 and 3) and classes them in phase 4 exactly as a full run does.
 
 A check is a plain HTTP template under `http/` of its set (top-level keys `id`, `info`, `http`, and at most
 `variables`) that declares the id (`info.classification.cve-id`). The templates run for an id are those checks less
@@ -262,19 +243,19 @@ whole job (`host-gate`). A host with no known URL is reported `no known endpoint
 
 ## What each job type does
 
-| Type | What the scanner does | Needs a domain (outside lab) | `lab` allowed | Uses `approval` |
+| Type | What the scanner does | Needs a domain (outside lab) | `lab` allowed | Holds back hosts waiting for approval |
 |---|---|---|---|---|
 | `scope-sync` | Writes the scope, checks the DNS proof of every domain that has an ownership entry (DNS lookups only), and publishes `scope_status.json`. Runs no scan tool. | yes | no | no |
-| `inventory` | Discovery only: enumerate, resolve, probe, classify, fingerprint; then ingest, snapshot, and report. Records the inventory an approval can name. | yes | yes | no |
-| `full` | The inventory phases for every DNS-verified domain; with a valid approval, also port scan, TLS scan, and templates on approved hosts (six nuclei passes, the last the stack pass: per host, the templates its detected components select); then ingest, snapshot, report, and `held_back.json`. | yes | yes | yes |
-| `recheck` | Re-tests the hosts with open findings, without discovery. Needs a valid approval. Same hold-back rules as `full`. | yes | no | yes |
-| `version-watch` | Checks this job's DNS proof first (skipped in lab mode; if the check cannot run, the job fails and nothing is probed), then reads product versions from response headers for each watch and publishes the results. Held-back hosts are still watched. | yes | yes | no |
+| `inventory` | Discovery only: enumerate, resolve, probe, classify, fingerprint; then ingest, snapshot, and report. Runs no port scan, TLS scan, or templates. | yes | yes | no |
+| `full` | The inventory phases for every DNS-verified domain; then the hold-back of every live host classed `unverified` (`not-approved`); then port scan, TLS scan, and templates on the other hosts by their class (six nuclei passes, the last the stack pass: per host, the templates its detected components select); then ingest, snapshot, report, and `held_back.json`. | yes | yes | yes |
+| `recheck` | Re-tests the hosts with open findings, without discovery. Same hold-back as `full`. | yes | no | yes |
+| `version-watch` | Checks this job's DNS proof first (skipped in lab mode; if the check cannot run, the job fails and nothing is probed), then reads product versions from response headers for each watch and publishes the results. Hosts waiting for approval are still watched. | yes | yes | no |
 | `update-templates` | Downloads a new template set and switches to it only when it holds more than 1,000 templates. Needs outbound network. | no | no | no |
 | `retention` | Removes run folders older than `retention_days` (never the most recent full run, and never a run that a recheck uses as its base), prunes snapshots, and removes version-watch result folders whose newest result is 90 or more days old. | no | no | no |
-| `cve-check` | The targeted check: the refusals above, then nuclei with only the indexed detection templates for the job's CVE ids on the URLs the newest snapshot holds for the job's hosts (no discovery, port scan, TLS scan, or other pass); then ingest, snapshot, and report. A match is a finding of the run; the run marks fixed only an open finding of the same host and template it re-ran. | yes | yes | yes |
+| `cve-check` | The targeted check: the refusals above, then nuclei with only the indexed detection templates for the job's CVE ids on the URLs the newest snapshot holds for the job's hosts (no discovery, port scan, TLS scan, or other pass); then ingest, snapshot, and report. A match is a finding of the run; the run marks fixed only an open finding of the same host and template it re-ran. | yes | yes | refuses the job |
 
-Every job, whatever its type, replaces the scanner's scope with the job's `scope` once it starts (after the approval
-check for `full`, `recheck`, and `cve-check`). A job that is rejected before it starts changes no scope.
+Every job, whatever its type, replaces the scanner's scope with the job's `scope` once it starts. A job that is
+rejected before it starts changes no scope.
 
 ## Status files the scanner writes back
 
@@ -310,16 +291,14 @@ All times are UTC, `YYYY-MM-DDTHH:MM:SSZ`.
 
 **States.** `queued`: the file passed validation and waits. `running`: the job started. `done`: it finished.
 `failed`: a step exited with an error, or the runner hit an unexpected error. `rejected`: the file or its content was
-refused, (for `full`, `recheck`, and `cve-check`) the approval was refused, or (for `cve-check`) a host or a CVE id was
+refused, or (for `cve-check`) a host or a CVE id was
 refused before any request reached a host; the job did nothing. `interrupted`: the scanner
 stopped while the job ran. `cancelled`: an admin cancelled the job ([the cancel marker](#the-cancel-marker)); it
 stored and published nothing from its run. The last five are final.
 
 **Rejected statuses.** A job rejected while its file was read or validated has only `schema`, `job_id`, `queued_at`,
 `state`, `reason`, `ended_at`, `phase` (`null`), and `updated_at`, plus `type` and `progress` if it had been queued
-before. A `full` or `recheck` job rejected for its approval was rejected after it started, so its status also has
-`type`, `run_id`, `started_at`, `exit_codes` (`{}`), `counts` (`{}`), `lab`, and `progress` (its `scope` lane
-`failed`, every other lane `skipped` with `not-run`).
+before.
 
 **`phase` values.** `scope`, `dns-proof` (`scope-sync`, and the first step of a `version-watch` job outside lab mode),
 `recheck-targets`, `recon`, `recon:<n>-<name>` (`n` from 1 to 8: `enumerate`, `resolve`, `probe`, `classify`,
@@ -337,15 +316,14 @@ exit code 2 or 3 is `failed` even though result files may have been published.
 | Job type | Keys |
 |---|---|
 | `inventory`, `full`, `recheck` | `assets` (hosts observed in this run), `findings_observed` (finding observations in this run), `findings_open` and `findings_fixed` (all findings in the scan database with that status after this run), and `band_critical`, `band_high`, `band_medium`, `band_low` for each band observed in this run |
-| `full`, `recheck` also | `held_back` (hosts), `domains_scanned` (verified in this run and covered by the approved inventory), `domains_held_back` (verified, not covered: inventory checks only), `domains_pending` (in scope, not verified in this run: nothing was sent) |
+| `full`, `recheck` also | `hosts_scanned` (live hosts that may reach the active phases: `owned`, `cdn_fronted`, and `third_party`), `hosts_waiting` (live hosts classed `unverified` and held back as `not-approved`), `domains_scanned` (verified in this run), `domains_pending` (in scope, not verified in this run: nothing was sent) |
 | `scope-sync` | `domains`, `verified` |
 | `version-watch` | `watches` (in the job), `files_published` (files in `published/version-watch/` after the job) |
 | `update-templates` | `templates`, `templates_indexed`, `templates_skipped` (the new set's index: templates read, templates the strict reader could not read) |
 | `cve-check` | as `inventory`, `full`, `recheck` (the run carries every host and open finding forward) |
 
-A `full` or `recheck` run that reached no active phase (no valid approval, or stopped before the port scan) reports
-`domains_scanned: 0`, `domains_held_back: 0`, and as pending the scope domains that did not pass this run's DNS
-proof. A lab run checks no DNS proof, so all of its scope domains, if any, count as pending.
+A `full` or `recheck` run that stopped before the hold-back reports `hosts_scanned: 0`, `hosts_waiting: 0`,
+`domains_scanned: 0`, and as pending the scope domains that did not pass this run's DNS proof. A lab run checks no DNS proof, so all of its scope domains, if any, count as pending.
 
 ### The `progress` object
 
@@ -371,11 +349,10 @@ Each lane:
 | `ended_at` | string | `done` and `failed`, and the lane a cancel stopped | the end |
 | `tool` | string | `running` only, when a tool is known | `dig`, `seed`, `subfinder`, `assetfinder`, `crtsh`, `dnsrecon`, `dnsx`, `httpx`, `classify`, `whatweb`, `wafw00f`, `enrich`, `hold-back`, `nmap`, `sslscan`, `nuclei`, `nuclei-stack` (the stack pass of phase 8), `curl` |
 | `counts` | object | recon lanes with a counter | `recon:1-enumerate`: `hosts_found`, `sources_failed`; `recon:2-resolve`: `hosts_resolved`; `recon:3-probe`: `hosts_answering`; `recon:6-portscan`: `bursts_done`, `bursts_total`; `recon:8-nuclei`: `passes_done`, `passes_total` |
-| `skip` | string | `skipped` only | `inventory` (an inventory job runs no active phase), `no-approval` (a `full` or `recheck` job without a valid approval ran as an inventory), `lab` (a lab job checks no DNS proof), `not-run` (the job ended before this phase), `cancelled` (the job was cancelled while this lane ran) |
+| `skip` | string | `skipped` only | `inventory` (an inventory job runs no active phase), `lab` (a lab job checks no DNS proof), `not-run` (the job ended before this phase), `cancelled` (the job was cancelled while this lane ran) |
 
-**Phase keys by job type.** `recon:<n>-<name>` is one of `recon:0-preflight` (the scope check, this run's DNS proof
-and the approval check), `recon:1-enumerate`, `recon:2-resolve`, `recon:3-probe`, `recon:4-classify`,
-`recon:5-fingerprint`, `recon:6-portscan` (starting with the hold-back), `recon:7-tls`, `recon:8-nuclei`,
+**Phase keys by job type.** `recon:<n>-<name>` is one of `recon:0-preflight` (the scope check and this run's DNS
+proof), `recon:1-enumerate`, `recon:2-resolve`, `recon:3-probe`, `recon:4-classify`, `recon:5-fingerprint`, `recon:6-portscan` (starting with the hold-back), `recon:7-tls`, `recon:8-nuclei`,
 `recon:9-manifest`.
 
 | Job type | Lanes, in order |
@@ -476,7 +453,7 @@ dot-prefixed temporary name and a rename) and an audit entry (`job-cancel`).
 
 - A cancelled run is not ingested: no snapshot, no report, no change to `scan.sqlite`, and `snapshots/latest.json`
   stays on the previous run. Its run folder keeps the files written so far and `cancelled.json`
-  (`{"run_id", "cancelled_at"}`); an approval that names a cancelled run is refused.
+  (`{"run_id", "cancelled_at"}`).
 - The brain shows the job as `cancelling` while the marker exists and no final status has arrived, refuses a second
   cancel, and removes the marker with the job file once the job is final.
 
@@ -516,7 +493,7 @@ A scope-sync job with every scope key written out:
            "asset_importance": [],
            "ownership": [{"apex": "example.test", "statement": "I own this domain and the systems it points to.",
                           "attested_by": "Example Owner", "attested_at": "YYYY-MM-01T08:55:00Z"}],
-           "approval": null, "check_profile": "safe", "rate_profile": "low", "evidence": "minimal"}}
+           "check_profile": "safe", "rate_profile": "low", "evidence": "minimal"}}
 ```
 
 An inventory job (omitted scope keys take their defaults):
@@ -528,7 +505,7 @@ An inventory job (omitted scope keys take their defaults):
                           "attested_by": "Example Owner", "attested_at": "YYYY-MM-01T08:55:00Z"}]}}
 ```
 
-A full job whose approval names the inventory above:
+A full job with one approved host and an owned range:
 
 ```json
 {"schema": "momus-job-v1", "id": "full-20300102-100000-0a1b2c", "type": "full", "created_at": "YYYY-MM-02T10:00:00Z",
@@ -538,8 +515,6 @@ A full job whose approval names the inventory above:
                                 {"host": "www.example.test", "importance": "high"}],
            "ownership": [{"apex": "example.test", "statement": "I own this domain and the systems it points to.",
                           "attested_by": "Example Owner", "attested_at": "YYYY-MM-01T08:55:00Z"}],
-           "approval": {"approved_at": "YYYY-MM-01T12:00:00Z", "inventory_run": "inv-20300101-100000-d4e5f6",
-                        "approved_by": "Example Owner"},
            "check_profile": "safe", "rate_profile": "normal", "evidence": "minimal"}}
 ```
 
@@ -550,8 +525,7 @@ A recheck job:
  "scope": {"domains": ["example.test"],
            "ownership": [{"apex": "example.test", "statement": "I own this domain and the systems it points to.",
                           "attested_by": "Example Owner", "attested_at": "YYYY-MM-01T08:55:00Z"}],
-           "approval": {"approved_at": "YYYY-MM-01T12:00:00Z", "inventory_run": "inv-20300101-100000-d4e5f6",
-                        "approved_by": "Example Owner"}}}
+           "approved_hosts": ["www.example.test"]}}
 ```
 
 A version-watch job with two watches:

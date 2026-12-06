@@ -7,6 +7,11 @@
 # The same base image as the brain, pinned by digest.
 FROM python:3.13-slim@sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore
+# Debian security fixes newer than the pinned base, at exact versions (docs/base-image.md); remove once the base has them
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends --only-upgrade \
+      openssl=3.5.10-1~deb13u1 libssl3t64=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 \
+ && rm -rf /var/lib/apt/lists/*
 # boto3 and what it requires, exact versions with hashes (the same pins as the brain's); no other package
 COPY seeder/requirements.txt /app/seeder/requirements.txt
 RUN pip install --require-hashes --no-deps --only-binary=:all: -r /app/seeder/requirements.txt \

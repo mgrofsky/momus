@@ -80,7 +80,7 @@ check "1 the runner created its install secret (owner-only, in the scanner's own
   "$(docker exec -u 10001 "$SCN" stat -c '%a %U %s' /var/lib/scan/state /var/lib/scan/state/install_secret | tr '\n' ' ' | grep -q '^700 scanner [0-9]* 600 scanner 65 $'; echo $?)" \
   "$(docker exec -u 10001 "$SCN" stat -c '%n %a %U %s' /var/lib/scan/state /var/lib/scan/state/install_secret 2>&1 | tr '\n' ' ')"
 
-echo "== 2. scope-sync, inventory, approval bound to that inventory, full job (jobctl)"
+echo "== 2. scope-sync, inventory, full job with one approved host (jobctl)"
 # the domain is a reserved .test name; its DNS questions go to the unused lab resolver address and get no answer
 jc attest owned.demo.test --by "Demo Operator" >/dev/null; check "2 ownership statement recorded through jobctl (no token)" $?
 jc submit scope-sync --id e2e-sync >/dev/null
@@ -89,7 +89,6 @@ py_check scope --domain owned.demo.test
 LABARGS=(--lab-target target.demo.test --lab-target notice.demo.test --lab-cidr "$LAB_CIDR" --rate-profile fast)
 jc submit inventory --id e2e-inv "${LABARGS[@]}" >/dev/null
 jc wait e2e-inv --timeout 900 --quiet >"$WORK/inv.json"; check "2 inventory job ends done" $? "$(grep -E '"state"|reason' "$WORK/inv.json")"
-jc approve e2e-inv --by "Demo Operator" >/dev/null; check "2 inventory approved through jobctl" $?
 # live progress: the full job's status file is sampled while it runs (a copy kept at every change), checked below
 mkdir -p "$WORK/progress"
 ( n=0; last=""; while [ -d "$WORK/progress" ] && [ ! -e "$WORK/progress/.stop" ]; do   # ends with the folder too (cleanup)
@@ -278,16 +277,15 @@ dc run --rm -T -v "$WORK/vw:/vw:ro" jobctl submit version-watch --id e2e-vw --la
 jc wait e2e-vw --timeout 600 --quiet >"$WORK/vw.json"; check "3b version-watch job ends done" $? "$(grep -E '"state"|reason|version_watch|dns_proof' "$WORK/vw.json")"
 py_check watch --job e2e-vw --watch php-example
 
-echo "== 2b. an approval naming a different inventory is refused"
-jc submit inventory --id e2e-inv-notice --lab-target notice.demo.test --lab-cidr "$LAB_CIDR" --rate-profile fast >/dev/null
-jc wait e2e-inv-notice --timeout 900 --quiet >/dev/null; check "2b a second inventory, of notice.demo.test only, ends done" $?
-jc approve e2e-inv-notice --by "Demo Operator" >/dev/null
-jc submit full --id bad-approval "${LABARGS[@]}" --approved-host target.demo.test >/dev/null
-jc wait bad-approval --timeout 300 --quiet >/dev/null
-s=$(status_field bad-approval state); r=$(status_field bad-approval reason)
-check "2b a full job whose approval names an inventory of other targets is rejected ($r)" \
-  "$([ "$s" = rejected ] && [[ "$r" == *"does not cover every"* ]]; echo $?)" "state=$s reason=$r"
-jc approve e2e-inv --by "Demo Operator" >/dev/null; check "2b the approval is bound to e2e-inv again for the jobs below" $?
+echo "== 2b. the lab target that no admin approved waited for approval"
+held=$(docker run --rm --network none --user 10001:10001 --entrypoint python3 -v "${PROJECT}_published:/p:ro" momus-scanner -I -B -c '
+import json
+d = json.load(open("/p/held_back.json"))
+print(json.dumps({"schema": d.get("schema"), "run": d.get("run_id"), "hosts": sorted((h.get("host"), h.get("reason")) for h in d.get("hosts") or [])}))' 2>&1)
+check "2b held_back.json lists notice.demo.test as not-approved and nothing else ($held)" \
+  "$([ "$held" = '{"schema": "momus-held-back-v2", "run": "e2e-full", "hosts": [["notice.demo.test", "not-approved"]]}' ]; echo $?)"
+w=$(status_field e2e-full counts)
+check "2b the full job's status counts one host waiting for approval ($w)" "$([[ "$w" == *"'hosts_waiting': 1"* ]]; echo $?)"
 
 echo "== 8. job validation"
 python3 -I -B - "$WORK/jobs" <<'PY'
@@ -309,6 +307,9 @@ put("bad-big.json", "bad-big", lambda j: j["scope"].update(approved_hosts=[f"h{i
 put("bad-verified.json", "bad-verified", lambda j: j["scope"]["ownership"][0].update(state="verified", verified_at="2030-01-01T00:00:00Z"))
 put("bad-labcidr.json", "bad-labcidr", lambda j: j.update(lab={"targets": ["target.demo.test"], "cidr": "10.89.48.0/24"}))
 put("bad-token.json", "bad-token", lambda j: j["scope"]["ownership"][0].update(token="0123456789abcdef0123456789abcdef"))
+# the inventory approval is retired: a job that still carries one is refused, not obeyed
+put("bad-approval.json", "bad-approval", lambda j: j["scope"].update(approval={"approved_at": "2030-01-01T00:00:00Z",
+                                                                               "inventory_run": "e2e-inv", "approved_by": "Demo Operator"}))
 # a watch can never supply a pattern: a branch written as a regular expression is refused
 put("bad-watch.json", "bad-watch", lambda j: j.update(type="version-watch", options={"watches": [
     {"id": "w-1", "name": "PHP", "product": "php", "cves": ["CVE-2099-10001"], "floors": {".*": 1}}]}))
@@ -320,12 +321,12 @@ want(){ case "$1" in
   bad-unknown) echo "unknown field 'run_shell'";; bad-shell) echo "scope.domains[1]: not a valid host name";;
   bad-big) echo "scope.approved_hosts: more than";; bad-verified) echo "verification state is kept by the scanner";;
   bad-labcidr) echo "lab.cidr: must equal the lab range";; bad-token) echo "field 'token' not allowed";;
-  bad-nested) echo "nested too deeply";; bad-watch) echo "options.watches[0].floors: a branch is not of the form x.y";; esac; }
-for f in bad-unknown bad-shell bad-big bad-verified bad-labcidr bad-token bad-watch bad-nested Bad_ID; do jcv submit --raw "/e2e/$f.json" >/dev/null; done
+  bad-nested) echo "nested too deeply";; bad-approval) echo "scope: unknown field 'approval'";; bad-watch) echo "options.watches[0].floors: a branch is not of the form x.y";; esac; }
+for f in bad-unknown bad-shell bad-big bad-verified bad-labcidr bad-token bad-watch bad-approval bad-nested Bad_ID; do jcv submit --raw "/e2e/$f.json" >/dev/null; done
 jc submit scope-sync --id e2e-after-nested >/dev/null
 BADKEY="invalid-$(python3 -I -B -c 'import hashlib; print(hashlib.sha256(b"Bad_ID.json").hexdigest()[:16])')"
 for _ in $(seq 1 60); do [ -n "$(status_field "$BADKEY" state)" ] && [ -n "$(status_field bad-labcidr state)" ] && break; sleep 2; done
-for k in bad-unknown bad-shell bad-big bad-verified bad-labcidr bad-token bad-watch bad-nested; do
+for k in bad-unknown bad-shell bad-big bad-verified bad-labcidr bad-token bad-watch bad-approval bad-nested; do
   s=$(status_field "$k" state); r=$(status_field "$k" reason)
   check "8 $k is rejected ($r)" "$([ "$s" = rejected ] && [[ "$r" == *"$(want "$k")"* ]]; echo $?)" "state=$s reason=$r"
 done
@@ -439,7 +440,8 @@ check "7b IPv6 neighbour discovery is allowed only to fe80::/10 and ff02::/16 ($
 echo "== 11. targeted checks (cve-check): a confirmed finding on the vulnerable site, none on the patched one, refusals send nothing"
 # two lab sites report the same PHP version; only vulnerable.demo.test serves the marker of the lab's detection template
 # for the invented CVE-2099-109618 (demo/templates/, mounted only in lab mode)
-LAB2=(--lab-target vulnerable.demo.test --lab-target patched.demo.test --lab-cidr "$LAB_CIDR" --rate-profile fast)
+LAB2=(--lab-target vulnerable.demo.test --lab-target patched.demo.test --lab-cidr "$LAB_CIDR" --rate-profile fast
+      --approved-host vulnerable.demo.test --approved-host patched.demo.test)
 snap_query(){ # snap_query SQL [ARG...] -> rows of the newest published snapshot, one per line, fields joined by "|"
   docker run --rm --network none --user 10001:10001 --entrypoint python3 -v "${PROJECT}_published:/p:ro" momus-scanner -I -B -c '
 import json, sqlite3, sys
@@ -451,7 +453,6 @@ for row in db.execute(sys.argv[1], sys.argv[2:]):
 access_lines(){ docker logs "$PROJECT-demo-target-1" 2>&1 | grep -c '^access ' || true; }
 jc submit inventory --id e2e-chk-inv "${LAB2[@]}" >/dev/null
 jc wait e2e-chk-inv --timeout 900 --quiet >/dev/null; check "11 an inventory of the two check sites ends done" $?
-jc approve e2e-chk-inv --by "Demo Operator" >/dev/null
 jc submit full --id e2e-chk-full "${LAB2[@]}" >/dev/null
 jc wait e2e-chk-full --timeout 2400 --quiet >"$WORK/chk-full.json"; check "11 a full run of the two check sites ends done" $? "$(grep -E '"state"|reason' "$WORK/chk-full.json")"
 # the full run's stack pass ran the lab's template on both sites (both report PHP): a finding on the vulnerable site only
