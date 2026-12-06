@@ -136,6 +136,7 @@ def _messages():
         "check-no-index": checks.E_NO_INDEX,
         "check-no-candidate": checks.E_NO_CANDIDATE,
         "check-not-in-snapshot": checks.E_NOT_IN_SNAPSHOT,
+        "check-after-full-run": checks.E_AFTER_FULL_RUN,
         "check-none": checks.no_check("{cve}"),
         "check-active": checks.needs_active("{cve}"),
         # ---- scope

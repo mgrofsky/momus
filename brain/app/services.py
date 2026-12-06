@@ -364,6 +364,11 @@ def _snapshot_hosts(c):
     return {r["hostname"]: r for r in rows if isinstance(r.get("hostname"), str)}
 
 
+def snapshot_names(c):
+    """The host names of the newest snapshot's inventory."""
+    return set(_snapshot_hosts(c))
+
+
 def _approved(c):
     return {x["hostname"] for x in scopem.lists(c.db)["approved_hosts"]}
 

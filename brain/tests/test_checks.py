@@ -236,8 +236,13 @@ def test_check_this_refusals(settings, admin, monkeypatch):
         or "err=check-no-candidate" in admin.post("/checks", data=check_form(cve="CVE-2022-31629")).headers["location"]
     assert "err=check-active" in admin.post("/checks", data=check_form(cve=ACTIVE)).headers["location"]
     assert "err=check-no-candidate" in admin.post("/checks", data=check_form(version="9.9.9")).headers["location"]
-    monkeypatch.setattr(K, "snapshot_hosts", lambda c, hosts: set())
-    assert "err=check-not-in-snapshot" in admin.post("/checks", data=check_form()).headers["location"]
+    monkeypatch.setattr(K, "snapshot_hosts", lambda c, hosts: set())      # not in the base run (a full run) yet
+    assert "err=check-after-full-run" in admin.post("/checks", data=check_form()).headers["location"]
+    monkeypatch.undo()
+    from app import services
+    monkeypatch.setattr(services, "snapshot_names", lambda c: set())      # not in the newest snapshot at all
+    r = admin.api_post("/api/v1/jobs", json={"type": "cve-check", "cves": [SAFE], "hosts": ["target.demo.test"]})
+    assert r.status_code == 409 and r.json()["error"] == K.E_NOT_IN_SNAPSHOT
     monkeypatch.undo()
     assert admin.post("/checks", data=check_form(), csrf=False).status_code == 403
     assert not [f for f in job_files(settings) if f.startswith("chk-")]
