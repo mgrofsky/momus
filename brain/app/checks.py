@@ -290,8 +290,9 @@ def snapshot_hosts(c, hosts):
 
 def prepare(c, cves, hosts):
     """The options of a cve-check job for these ids and hosts, or CheckError with a fixed sentence: the scanner's
-    rules, every host in the newest snapshot and authorized for templates (services.authorized_hosts: a host waiting
-    for approval is refused, since the scanner refuses the whole job for it), every id with a check in the loaded
+    rules, every host in the newest snapshot and one the scanner's targeted check accepts (services.check_hosts: a host
+    waiting for approval, or one it would class third_party, is refused, since the scanner refuses the whole job for
+    it), every id with a check in the loaded
     index, and none that needs the active profile while the scope's profile is safe."""
     from . import services
     try:
@@ -309,13 +310,13 @@ def prepare(c, cves, hosts):
             raise CheckError(needs_active(cve))
     if snapshot_hosts(c, opts["hosts"]) != set(opts["hosts"]):
         raise CheckError(E_NOT_IN_SNAPSHOT)
-    if len(services.authorized_hosts(c, opts["hosts"])) != len(opts["hosts"]):
+    if len(services.check_hosts(c, opts["hosts"])) != len(opts["hosts"]):
         raise CheckError(E_HOST_NOT_APPROVED)
     return opts
 
 
 def candidate_hosts(c, cve, product, version, host=None):
-    """The authorized hosts (services.authorized_hosts) of the computed candidate (cve, product, version), sorted (the
+    """The hosts a check may name (services.check_hosts) of the computed candidate (cve, product, version), sorted (the
     first MAX_CHECK_HOSTS of them), and how many it has. host: only that host, which must be one of them. CheckError
     when there is no such candidate, or when none of its hosts (or the host given) is authorized."""
     from . import candidates, services
@@ -327,7 +328,7 @@ def candidate_hosts(c, cve, product, version, host=None):
                 if host not in hosts:
                     break
                 hosts = [host]
-            hosts = services.authorized_hosts(c, hosts)
+            hosts = services.check_hosts(c, hosts)
             if not hosts:
                 raise CheckError(E_NO_APPROVED_HOST)
             return hosts[:MAX_CHECK_HOSTS], len(hosts)
@@ -429,7 +430,8 @@ def annotate(c, rows, host=None):
     profile = scopem.profile(c.db)["check_profile"]
     def row_hosts(r):
         return [host] if host else list(r.get("all_hosts") or r.get("hosts") or [])
-    allowed = set(services.authorized_hosts(c, sorted({h for r in rows for h in row_hosts(r)})))
+    every = {h for r in rows for h in row_hosts(r)} | {h for r in rows for v in r.get("versions") or [] for h in v.get("all_hosts") or []}
+    allowed = set(services.check_hosts(c, sorted(every)))      # the hosts POST /checks would accept
     for r in rows:
         hosts = row_hosts(r)
         entry = have.get(r["id"])
@@ -463,6 +465,12 @@ def annotate(c, rows, host=None):
         elif code == "active" and profile != "active":
             why = "needs the active check profile"
         r["check_form"] = {"allowed": why is None and n > 0, "why": why, "hosts": n, "checked_hosts": min(n, MAX_CHECK_HOSTS)}
+        # an estate row's product versions each post their own form (candidate_hosts takes that version's hosts only):
+        # a version none of whose hosts a check may name is refused by the server, so it gets the fixed words instead
+        for v in r.get("versions") or []:
+            if "all_hosts" in v:
+                v["check_hosts"] = len([h for h in v["all_hosts"] if h in allowed])
+                v["check_allowed"] = v["check_hosts"] > 0
     return rows
 
 

@@ -402,6 +402,53 @@ def authorized_hosts(c, hosts):
             and (h in approved or (snap_hosts.get(h) or {}).get("class") in AUTHORIZED_CLASSES)]
 
 
+# The classes a cve-check job's hosts may have (scanner/pipeline/cve_check.py CHECK_CLASSES; test_scanner_contract keeps
+# them equal). The scanner classes each host again from the job's own DNS answers (addresses and CNAMEs; it sends no
+# HTTP probe): an address in an owned range is owned, a CNAME under a CDN suffix is cdn_fronted, a third-party CNAME or
+# range is third_party (refused), and otherwise only an approved host passes (owned, or cdn_fronted by an edge the job
+# cannot see). CDN_CNAME_REASON: the start of classify.py's reason for a host classed cdn_fronted by its CNAME.
+CHECK_CLASSES = ("owned", "cdn_fronted")
+CDN_CNAME_REASON = "cname -> "
+
+
+def check_hosts(c, hosts):
+    """The hosts of the list a cve-check job may name, in the list's order: authorized (authorized_hosts) and, by the
+    newest snapshot's addresses and class with the scope as it is now, in a class cve_check.py accepts: an address in an
+    owned range, or classed cdn_fronted by a CNAME, or an approved host the snapshot does not class third_party. "Check
+    this" is offered, and POST /checks and the API accept a host, exactly when this holds."""
+    import ipaddress
+    snap_hosts = _snapshot_hosts(c)
+    approved = _approved(c)
+    nets = []
+    for r in scopem.lists(c.db)["owned_ranges"]:
+        try:
+            nets.append(ipaddress.ip_network(r["cidr"], strict=False))
+        except (ValueError, TypeError, KeyError):
+            continue
+
+    def in_range(ips):
+        for ip in ips or []:
+            try:
+                o = ipaddress.ip_address(ip)
+            except (ValueError, TypeError):
+                continue
+            if any(o.version == n.version and o in n for n in nets):
+                return True
+        return False
+
+    def ok(h):
+        r = snap_hosts.get(h) or {}
+        klass, reason = r.get("class"), r.get("reason") if isinstance(r.get("reason"), str) else ""
+        if in_range(r.get("ips")):
+            return True
+        if klass == "cdn_fronted" and reason.startswith(CDN_CNAME_REASON):
+            return True
+        if klass == "third_party":
+            return False
+        return h in approved
+    return [h for h in authorized_hosts(c, hosts) if ok(h)]
+
+
 def no_authorized_host(c):
     """True when no host is approved for the port scan, TLS scan, and templates yet: no approved host, no owned range,
     and no host of the newest snapshot in AUTHORIZED_CLASSES."""

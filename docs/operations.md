@@ -264,12 +264,16 @@ The scanner downloads EPSS scores and CISA's known exploited list during ingest,
 
 A candidate CVE's Check column says whether the scanner's pinned template set has a detection template for it.
 "Check this" (asset page, Candidate CVEs page, Overview notice) queues a `cve-check` job that runs only those templates,
-only on that candidate's hosts (at most 50), only on the URLs the scan found for them. It runs only on hosts that do
-not wait for approval (when all of a candidate's hosts wait, the button reads "no approved host" and links the Scope
-page) and follows the same one-job-at-a-time rule as every job; a check that needs the active profile is offered only when the
+only on that candidate's hosts (at most 50), only on the URLs the scan found for them. It runs only on hosts the
+scanner's targeted check accepts: not waiting for approval, and, by the newest snapshot and the scope as it is now, an
+address in an owned range, `cdn_fronted` by a CNAME, or an approved host that is not `third_party`. Where no host of a
+product version qualifies, the Candidate CVEs page shows "no approved host" for that version, linked to the Scope page,
+in place of its button, and the server refuses that version's form with the same rule. A refusal shows at the top of
+the page the form was sent from. A check follows the same one-job-at-a-time rule as every job; a check that needs the active profile is offered only when the
 scope's check profile is active (Scope page). The scanner refuses the whole job, with a fixed reason on the job's page,
-when a host's domain does not pass this job's DNS proof, a host fails a scope gate, is not in the newest snapshot in a
-class that gets CVE templates (owned, cdn_fronted, unverified), or waits for approval, or a CVE id has no check in its index;
+when a host's domain does not pass this job's DNS proof, a host fails a scope gate, is not in the newest snapshot,
+is classed now by the job's own lookup in a class that gets no CVE templates (only owned and cdn_fronted hosts get
+them), or waits for approval, or a CVE id has no check in its index;
 nothing is sent to any host then. A finished check shows its templates and matches per CVE and an
 outcome per host on the Runs page and the job's page, publishes a snapshot and a report like a recheck, and turns a
 match into a finding; once the brain's background tick has recorded the outcome, the candidate links to that finding

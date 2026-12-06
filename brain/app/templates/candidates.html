@@ -3,6 +3,7 @@
 {% block title %}Candidate CVEs{% endblock %}
 {% block body %}
 <h1>Candidate CVEs</h1>
+{% include "_flash.html" %}
 <p>{{ proves }} <a href="/docs/likelihood-and-impact#candidate-cves">How candidates are labelled and ordered</a>.</p>
 {% set fl = d.filters %}
 <form method="get" action="/candidates" class="filters">

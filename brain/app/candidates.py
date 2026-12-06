@@ -314,7 +314,8 @@ def estate(c, recent=False, kev=False, product=None, new=False, page=1):
                                                                       "range_unclear")}
             e["versions"], e["host_set"] = [], set()
         e["versions"].append({"product": r["product"], "product_name": r["product_name"], "version": r["version"],
-                              "range": r["range"], "range_unclear": r["range_unclear"], "hosts": len(r["hosts"])})
+                              "range": r["range"], "range_unclear": r["range_unclear"], "hosts": len(r["hosts"]),
+                              "all_hosts": sorted(r["hosts"])})
         e["host_set"].update(r["hosts"])
     rows = []
     settings_ = importancem.all_settings(c.db)
@@ -334,6 +335,8 @@ def estate(c, recent=False, kev=False, product=None, new=False, page=1):
     checks.annotate(c, shown)                    # the check words, outcome and forms of the rows on this page
     for r in rows:
         r.pop("all_hosts", None)
+        for v in r["versions"]:
+            v.pop("all_hosts", None)
     names = sorted({(r["product"], r["product_name"]) for r in got["rows"]}, key=lambda x: x[1].lower())
     return {"rows": shown, "count": len(rows), "page": page, "more": more, "products": [{"id": p, "name": n} for p, n in names],
             "filters": {"recent": recent, "kev": kev, "product": product, "new": new}, "feeds": _feeds_words(got["feeds"]),

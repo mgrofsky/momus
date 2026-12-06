@@ -163,12 +163,20 @@ def test_every_candidate_row_shows_one_of_the_fixed_words(settings, admin):
 
 
 # ---------------------------------------------------------------- "Check this"
+def approve(admin, hosts):
+    """Approve the hosts by name. The fixture snapshot classes them owned with no address; a targeted check names a host
+    the scanner classes owned now only when an owned range covers its address or the host is approved."""
+    for h in hosts:
+        assert "err=" not in admin.post("/scope/entries", data={"kind": "host", "value": h}).headers["location"]
+
+
 def ready(settings, admin):
-    """Candidates on owned hosts, the index, and a domain with its statement: a check can be queued."""
+    """Candidates on owned (approved) hosts, the index, and a domain with its statement: a check can be queued."""
     setup_seen(settings, admin)
     publish_index(settings.published_dir)
     K.refresh(settings)
     add_domain(admin, "demo.test")
+    approve(admin, HOSTS)
     finish_all(settings)
 
 
@@ -239,6 +247,7 @@ def test_check_this_refusals(settings, admin, monkeypatch):
 def test_no_check_without_an_index(settings, admin):
     setup_seen(settings, admin)
     add_domain(admin, "demo.test")
+    approve(admin, HOSTS)
     finish_all(settings)
     assert "err=check-no-index" in admin.post("/checks", data=check_form()).headers["location"]
     publish_index(settings.published_dir)
@@ -259,6 +268,7 @@ def test_more_than_fifty_hosts_checks_the_first_fifty_and_says_so(settings, admi
     C.record_seen(settings)
     publish_index(settings.published_dir)
     K.refresh(settings)
+    approve(admin, many)
     assert "checks the first 50 of 60 hosts" in cell(admin.get("/candidates").text, SAFE)
     add_domain(admin, "demo.test")
     finish_all(settings)

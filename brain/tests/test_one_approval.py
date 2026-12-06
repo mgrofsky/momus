@@ -25,11 +25,16 @@ def held_back(pub, hosts, run_id="full-2"):
         json.dump({"schema": HELD, "updated_at": "2030-01-05T00:00:00Z", "run_id": run_id, "hosts": hosts}, fh)
 
 
-def reclass(pub, classes, run="full-2"):
-    """Set the class of hosts in the newest snapshot ({host: class}) and publish the pointer again."""
+def reclass(pub, classes, run="full-2", reasons=None, ips=None):
+    """Set the class of hosts in the newest snapshot ({host: class}), and optionally their reason and addresses, and
+    publish the pointer again."""
     con = sqlite3.connect(os.path.join(pub, "snapshots", f"{run}.sqlite"))
     for h, k in classes.items():
         con.execute("UPDATE asset_observations SET class=? WHERE run_id=? AND hostname=?", (k, run, h))
+    for h, r in (reasons or {}).items():
+        con.execute("UPDATE asset_observations SET reason=? WHERE run_id=? AND hostname=?", (r, run, h))
+    for h, v in (ips or {}).items():
+        con.execute("UPDATE asset_observations SET ips=? WHERE run_id=? AND hostname=?", (json.dumps(v), run, h))
     con.commit()
     con.close()
     fixtures.write_latest(pub, run)
@@ -293,14 +298,14 @@ def nvd_admin(nvd_settings, capsys):
     return b
 
 
-def waiting_candidates(s, admin, classes):
-    setup_seen(s, admin)
+def waiting_candidates(s, admin, classes, reasons=None, ips=None, setup=None):
+    (setup or setup_seen)(s, admin)
     publish_index(s.published_dir)
     K.refresh(s)
     add_domain(admin, "demo.test")
     finish_all(s)
     run = json.load(open(os.path.join(s.published_dir, "snapshots", "latest.json")))["run_id"]
-    reclass(s.published_dir, classes, run)
+    reclass(s.published_dir, classes, run, reasons, ips)
 
 
 def chk_jobs(s):
@@ -340,6 +345,7 @@ def test_check_this_needs_an_authorized_host(nvd_settings, nvd_admin):
 def test_a_held_back_host_is_not_authorized_whatever_its_class(nvd_settings, nvd_admin):
     s, admin = nvd_settings, nvd_admin
     waiting_candidates(s, admin, {HOSTS[0]: "owned", HOSTS[1]: "owned"})
+    admin.post("/scope/entries", data={"kind": "host", "value": HOSTS[1]})       # owned by its approval
     held_back(s.published_dir, [{"host": HOSTS[0], "reason": "not-approved", "ips": []}])
     r = admin.api_post("/api/v1/jobs", json={"type": "cve-check", "cves": [SAFE], "hosts": list(HOSTS)})
     assert r.status_code == 409 and r.json()["error"] == K.E_HOST_NOT_APPROVED
@@ -351,15 +357,91 @@ def test_a_held_back_host_is_not_authorized_whatever_its_class(nvd_settings, nvd
     assert json.load(open(os.path.join(s.jobs_dir, name)))["options"]["hosts"] == [HOSTS[1]]
 
 
-@pytest.mark.parametrize("klass", ["cdn_fronted", "third_party", "owned"])
-def test_provider_and_owned_classes_are_authorized(nvd_settings, nvd_admin, klass):
+# (snapshot class, its reason, its addresses, an owned range, approved) -> may a cve-check name the host? Exactly what
+# scanner/pipeline/cve_check.py accepts, as far as the snapshot shows it: the scanner classes the host again from the
+# job's DNS answers (owned range, CDN CNAME, third-party CNAME or range, then the approved list) and sends no HTTP probe
+CHECK_CASES = [
+    ("owned", "ip in owned_ranges", ["94.140.14.14"], "94.140.14.0/24", False, True),
+    ("owned", "ip in owned_ranges", ["94.140.14.14"], None, False, False),           # the range is gone: it waits now
+    ("owned", "host in approved_hosts", ["8.8.8.8"], None, True, True),
+    ("owned", "host in approved_hosts", ["8.8.8.8"], None, False, False),            # the approval is withdrawn
+    ("cdn_fronted", "cname -> edge-cdn.test", ["1.1.1.1"], None, False, True),
+    ("cdn_fronted", "cdn/waf edge: cloudflare", ["1.1.1.1"], None, False, False),    # an edge the job cannot see
+    ("cdn_fronted", "cdn/waf edge: cloudflare", ["1.1.1.1"], None, True, True),
+    ("third_party", "cname -> vendor.test", ["1.0.0.1"], None, False, False),
+    ("third_party", "cname -> vendor.test", ["1.0.0.1"], None, True, False),         # approval never overrides a provider
+    ("unverified", "no owned range or provider match: direct A record", ["8.8.4.4"], None, False, False),
+]
+
+
+@pytest.mark.parametrize("klass,reason,ips,owned_range,approve,ok", CHECK_CASES)
+def test_check_this_is_offered_and_accepted_exactly_where_the_scanner_accepts_the_host(nvd_settings, nvd_admin, klass, reason,
+                                                                                         ips, owned_range, approve, ok):
     s, admin = nvd_settings, nvd_admin
-    waiting_candidates(s, admin, {HOSTS[0]: klass, HOSTS[1]: "unverified"})
+    waiting_candidates(s, admin, {HOSTS[0]: klass, HOSTS[1]: "unverified"}, {HOSTS[0]: reason}, {HOSTS[0]: ips})
+    if owned_range:
+        admin.post("/scope/entries", data={"kind": "range", "value": owned_range})
+    if approve:
+        admin.post("/scope/entries", data={"kind": "host", "value": HOSTS[0]})
     c = cell(admin.get("/candidates").text, SAFE)
-    assert 'action="/checks"' in c
-    assert "err=" not in admin.post("/checks", data=check_form()).headers["location"]
+    assert ('action="/checks"' in c) is ok and ("no approved host" in c) is (not ok)
+    loc = admin.post("/checks", data=check_form()).headers["location"]
+    r = admin.api_post("/api/v1/jobs", json={"type": "cve-check", "cves": [SAFE], "hosts": [HOSTS[0]]})
+    if ok:
+        assert "err=" not in loc and r.status_code == 409 and r.json()["error"] != K.E_HOST_NOT_APPROVED   # 409: one job in flight
+        (name,) = chk_jobs(s)
+        assert json.load(open(os.path.join(s.jobs_dir, name)))["options"]["hosts"] == [HOSTS[0]]
+    else:
+        assert "err=check-no-approved-host" in loc and r.status_code == 409 and r.json()["error"] == K.E_HOST_NOT_APPROVED
+        assert chk_jobs(s) == []
+
+
+def test_the_check_classes_are_the_scanners():
+    import sys
+    sys.path.insert(0, os.path.join(fixtures.REPO, "scanner", "pipeline"))
+    import classify as scanner_classify
+    import cve_check as scanner_cve_check
+    from app import services
+    assert services.CHECK_CLASSES == scanner_cve_check.CHECK_CLASSES
+    assert services.CDN_CNAME_REASON == scanner_classify.CNAME_REASON
+
+
+def multi_version_setup(s, admin):
+    """a.demo.test runs PHP 8.1.10 and b.demo.test PHP 8.1.11: one candidate CVE row with two product versions."""
+    from nvd_helpers import confirm
+    from test_candidates import seed
+    from test_feeds import publish
+    from test_nvd_stack import snapshot_with
+    from app import candidates as C, feeds as F
+    snapshot_with(s, [(HOSTS[0], "PHP", "8.1.10"), (HOSTS[1], "PHP", "8.1.11")])
+    confirm(s)
+    seed(s)
+    seed(s, version="8.1.11")
+    publish(s.published_dir, scores={SAFE: 0.9}, kev={SAFE: "2024-06-12"})
+    F.refresh(s)
+    C.record_seen(s)
+
+
+def test_a_version_whose_hosts_all_wait_shows_the_fixed_words_and_the_refusal_shows_on_the_page(nvd_settings, nvd_admin):
+    s, admin = nvd_settings, nvd_admin
+    waiting_candidates(s, admin, {HOSTS[0]: "owned", HOSTS[1]: "unverified"}, setup=multi_version_setup)
+    admin.post("/scope/entries", data={"kind": "host", "value": HOSTS[0]})
+    c = cell(admin.get("/candidates").text, SAFE)
+    assert c.count('action="/checks"') == 1 and 'name="version" value="8.1.10"' in c and 'value="8.1.11"' not in c
+    assert '<span class="note">PHP 8.1.11:</span> <a class="note no-approved-host" href="/scope#waiting">no approved host</a>' in c
+    # the server refuses that version's form exactly as the page says; /candidates shows the refusal
+    r = admin.post("/checks", data=check_form(version="8.1.11"))
+    assert r.headers["location"].startswith("/candidates?") and "err=check-no-approved-host" in r.headers["location"]
+    page = admin.get(r.headers["location"]).text
+    assert f'<p class="flash err" role="alert">{K.E_NO_APPROVED_HOST}</p>' in page and chk_jobs(s) == []
+    assert "err=" not in admin.post("/checks", data=check_form(version="8.1.10")).headers["location"]
     (name,) = chk_jobs(s)
     assert json.load(open(os.path.join(s.jobs_dir, name)))["options"]["hosts"] == [HOSTS[0]]
+    # both versions' hosts approved: a form for each
+    finish_all(s)
+    admin.post("/scope/entries", data={"kind": "host", "value": HOSTS[1]})
+    c = cell(admin.get("/candidates").text, SAFE)
+    assert c.count('action="/checks"') == 2 and "no approved host" not in c
 
 
 def test_an_active_check_on_waiting_hosts_names_the_waiting_hosts_first(nvd_settings, nvd_admin):
