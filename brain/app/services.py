@@ -216,7 +216,8 @@ def runs(c, runs_page=1, jobs_page=1):
     seen = {s["job_id"] for s in sts}
     waiting = [{"job_id": k, "state": "abandoned" if j["abandoned_at"] else "written", "type": j["type"], "created_by": j["created_by"],
                 "trigger": j["trigger"], "queued_at": j["created_at"], "reports": [],
-                "reason": f"marked abandoned by {j['abandoned_by']}" if j["abandoned_at"] else None} for k, j in mine.items() if k not in seen]
+                "reason": f"marked abandoned by {j['abandoned_by']}" if j["abandoned_at"] else None, "refusal": None}
+               for k, j in mine.items() if k not in seen]
     scan_runs, runs_more = queries.runs(c.snap, runs_page) if c.snap is not None else ([], False)
     # a run shows the kind the scanner recorded and, beside it, the type of the job the person queued
     bare = [r.get("run_id") for r in scan_runs if "inventory_only" not in r]       # a snapshot from before the kind column
@@ -260,7 +261,7 @@ def job_record(c, job_id):
     if st is None:      # written by the brain, not (yet) picked up by the scanner, or marked abandoned
         st = {"job_id": job_id, "state": "abandoned" if row.get("abandoned_at") else "written", "type": row["type"],
               "queued_at": row["created_at"], "reason": f"marked abandoned by {row['abandoned_by']}" if row.get("abandoned_at") else None,
-              "run_id": None, "counts": {}, "exit_codes": {}, "no_status": True}
+              "run_id": None, "counts": {}, "exit_codes": {}, "no_status": True, "refusal": None}
     j = dict(st)
     # count and exit-code names come from the scanner; only plain names (assets, domains_scanned, ...) are shown
     j["counts"] = {k: v for k, v in (st.get("counts") or {}).items() if COUNT_NAME_RE.fullmatch(k)}
