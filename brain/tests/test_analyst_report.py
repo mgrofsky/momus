@@ -154,6 +154,22 @@ def test_a_report_writes_no_proposal_and_is_never_a_brief(stack, admin):
     assert db.execute("SELECT COUNT(*) FROM agent_runs WHERE kind='report'").fetchone()[0] == 1
 
 
+def test_a_changed_statement_pauses_every_run_and_the_automatic_brief_until_an_admin_confirms_again(stack):
+    from app.analyst import consent
+    s = dataclasses.replace(stack, analyst_auto_brief=True)
+    db = app_db(s)
+    # a confirmation of an earlier statement (the one before the report existed reads differently)
+    db.execute("UPDATE settings SET value=json_set(value, '$.statement_sha256', ?) WHERE key=?", ("0" * 64, consent.KEY))
+    assert not consent.current(db, s) and runner.readiness(db, s).startswith("An admin must first confirm")
+    assert runner.auto_brief(s) is None and db.execute("SELECT COUNT(*) FROM agent_runs").fetchone()[0] == 0
+    with pytest.raises(runner.RunRefused):
+        run(s, mock([report_final()]), kind="report")
+    confirm(s)                                                       # confirmed again: the next tick briefs the snapshot
+    rid = runner.auto_brief(s)
+    runner.wait_all()
+    assert rid and db.execute("SELECT kind, trigger FROM agent_runs WHERE id=?", (rid,)).fetchone()[:] == ("brief", "new-snapshot")
+
+
 def test_a_running_report_keeps_the_slot_for_its_own_longer_time_limit(stack):
     db = app_db(stack)
     age = stack.analyst_run_seconds + stack.analyst_timeout_seconds + 30        # past a brief's limit, within a report's
