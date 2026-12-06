@@ -41,3 +41,10 @@ you move the pin.
 
 If the build fails after an update, keep the old pin until the failure is understood. The old digest stays
 pullable from the registry.
+
+## The brain and seeder base
+
+`brain/Dockerfile` and `seeder/Dockerfile` start from `python:3.13-slim`, pinned by digest the same way, and move
+with the same steps (Dependabot proposes the new digest). Each build also runs `apt-get upgrade` on the base, so
+Debian security fixes published after the pinned image was built (from `trixie-security`) are in every image,
+whatever the digest. The image scan (`tests/security/run_image_scan.sh`) then sees the fixed packages.
