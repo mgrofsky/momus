@@ -77,7 +77,7 @@ def test_audit_page_filters(admin, published):
 def test_database_is_wal_with_schema_version(settings, admin):
     conn = dbm.connect(settings.db_path)
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-    assert dbm.schema_version(conn) == 14         # 0014_totp, the latest migration
+    assert dbm.schema_version(conn) == 15         # 0015_step_problems, the latest migration
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     for t in ("users", "sessions", "domains", "exclusions", "owned_ranges", "approved_hosts", "inventory_approvals", "scope_profiles",
               "schedules", "jobs", "finding_marks", "notes", "settings", "audit_log", "agent_runs", "agent_messages", "proposals",

@@ -431,11 +431,11 @@ def test_the_migration_keeps_every_row_and_lets_any_mapped_product_in(tmp_path):
     _fill_8(path)
     before = _dump(path)
     assert all(before[t] for t in ("nvd_lookups", "nvd_queue", "nvd_cves", "nvd_lookup_cves", "nvd_state"))
-    assert dbm.migrate(path) == [9, 10, 11, 12, 13, 14]  # 0009, then 0010 (feeds and candidates), 0011 (checks), 0012 (asset importance), 0013 (analyst scope) and 0014 (TOTP), which touch no NVD table
+    assert dbm.migrate(path) == [9, 10, 11, 12, 13, 14, 15]  # 0009, then 0010 (feeds and candidates), 0011 (checks), 0012 (asset importance), 0013 (analyst scope), 0014 (TOTP) and 0015 (step problems), which touch no NVD table
     assert _dump(path) == before                                             # every row, ids included
     c = dbm.connect(path)
     try:
-        assert dbm.schema_version(c) == 14
+        assert dbm.schema_version(c) == 15
         assert c.execute("PRAGMA foreign_key_check").fetchall() == []
         fks = c.execute("PRAGMA foreign_key_list(nvd_lookup_cves)").fetchall()
         assert {(r["table"], r["from"], r["on_delete"]) for r in fks} == {("nvd_lookups", "lookup_id", "CASCADE"),

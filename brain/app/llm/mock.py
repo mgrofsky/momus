@@ -18,6 +18,9 @@
                               a report built from what it read: one item per product version it looked at, one item for
                               the open findings it saw, a fix order, and also-noted rows.
 
+  MockProvider(over_caps=True) the default agent, but its final report runs past every cap the brain cuts to (each list two
+                              entries longer, repeating its last, each text 60 characters longer): the brain shortens it.
+
 Every prompt is kept in .prompts as (system, user). With record_path set (MOMUS_ANALYST_MOCK_RECORD, lab only), each is
 also appended to that file as one JSON line, so the end-to-end test can check what would have left the machine."""
 import json
@@ -139,6 +142,29 @@ def report_agent(user):
     return final_answer("report", {"priority_items": items, "fix_order": fix, "also_noted": noted, "limits": []})
 
 
+PAST = " and more words past the cap to be cut by the brain at a word boundary"
+
+
+def past_caps(final):
+    """The report with each list two entries past its cap (repeating the last) and each text field past its cap."""
+    from ..analyst.prompts import REPORT_CAPS as C
+    f = json.loads(json.dumps(final))
+
+    def longer(xs, cap):
+        return xs + [xs[-1]] * (cap + 2 - len(xs)) if xs else xs
+
+    def text(v, cap):
+        return (v + PAST * (1 + cap // len(PAST)))[:cap + 60]
+    for it in f.get("priority_items") or []:
+        it["title"], it["why"] = text(it["title"], C["title"]), text(it["why"], C["why"])
+        it["steps"] = longer([dict(st, text=text(st["text"], C["step"])) for st in it["steps"]], C["steps"])
+    f["priority_items"] = longer(f.get("priority_items") or [], C["items"])
+    for key, cap, rows in (("what", C["fix_what"], "fix_order"), ("text", C["noted_text"], "also_noted")):
+        f[rows] = longer([dict(r, **{key: text(r[key], cap)}) for r in f.get(rows) or []], C[rows])
+    f["limits"] = longer([text(v, C["limit"]) for v in f.get("limits") or ["Nothing more to add"]], C["limits"])
+    return f
+
+
 def default_agent(system, user):
     kind = kind_of(user)
     if kind == "report":
@@ -180,9 +206,10 @@ class MockProvider(Provider):
     name = "mock"
     structured = "native"
 
-    def __init__(self, model="mock-1", script=None, record_path="", timeout_seconds=30):
+    def __init__(self, model="mock-1", script=None, record_path="", timeout_seconds=30, over_caps=False):
         super().__init__(model or "mock-1", timeout_seconds)
         self.script = list(script or [])
+        self.over_caps = over_caps
         self.prompts = []
         self.record_path = record_path
 
@@ -208,6 +235,8 @@ class MockProvider(Provider):
         item = self.script.pop(0) if self.script else default_agent
         if callable(item):
             item = item(system, user)
+        if self.over_caps and isinstance(item, dict) and item.get("action") == "final" and kind_of(user) == "report":
+            item = dict(item, final=past_caps(item["final"]))
         return item
 
     def _call(self, system, user, schema, max_tokens):

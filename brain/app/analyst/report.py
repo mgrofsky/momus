@@ -220,16 +220,46 @@ def _uniq(xs):
     return out
 
 
+SHORTENED = "shortened: {n} text field(s) cut at the length cap"
+EXTRA = "extra {what} left out: {n} over the cap of {cap}"
+
+
+def cut_text(v, cap):
+    """(v at most cap characters, whether it was cut): a longer text is cut at the last space in the second half of
+    what fits, with prompts.REPORT_ELLIPSIS appended."""
+    if len(v) <= cap:
+        return v, False
+    room = cap - len(prompts.REPORT_ELLIPSIS)
+    head = v[:room]
+    sp = head.rfind(" ")
+    if sp >= room // 2:
+        head = head[:sp]
+    return head.rstrip() + prompts.REPORT_ELLIPSIS, True
+
+
+def cut_list(xs, cap, what, drops, where, index=None):
+    """The first cap entries of xs; a fixed drop reason with the count when there were more."""
+    if len(xs) > cap:
+        drops.append({"what": where, "index": index, "why": EXTRA.format(what=what, n=len(xs) - cap, cap=cap)})
+    return xs[:cap]
+
+
 class _Text:
-    """The prose checks every text field gets: control and format characters are filtered (clean_text), whitespace-only
-    is empty, and in a run limited to one domain a text that names another of the scope's domains is replaced by
-    scoping.TEXT_LEFT_OUT."""
+    """The prose checks every text field gets: control and format characters are filtered (clean_text), a text over its
+    cap is cut (cut_text; counted in shortened), whitespace-only is empty, and in a run limited to one domain a text
+    that names another of the scope's domains is replaced by scoping.TEXT_LEFT_OUT."""
 
     def __init__(self, scope):
-        self.scope, self.left_out = scope, False
+        self.scope, self.left_out, self.shortened = scope, False, 0
+
+    def note(self, drops, what, index):
+        """The drop reason for the fields this checker cut, if any."""
+        if self.shortened:
+            drops.append({"what": what, "index": index, "why": SHORTENED.format(n=self.shortened)})
 
     def __call__(self, v, cap):
-        v = clean_text(v)[:cap]
+        v, cut = cut_text(clean_text(v), cap)
+        self.shortened += cut
         if self.scope.names_other(v):
             self.left_out = True
             return scoping.TEXT_LEFT_OUT
@@ -310,7 +340,9 @@ def validate(final, known, c, scope, got, domains=()):
         kept = [x for x in cves if x in allowed and CVE_RE.fullmatch(x)]
         if len(kept) < len(cves):
             drops.append({"what": what, "index": i, "why": f"{len(cves) - len(kept)} CVE id(s) not known for this item removed"})
-        hosts, kept = hosts[:caps["item_hosts"]], kept[:caps["cves"]]
+        hosts = cut_list(hosts, caps["item_hosts"], "hosts", drops, what, i)
+        kept = cut_list(kept, caps["cves"], "CVE ids", drops, what, i)
+        keys = [k for k in keys if found[k]["host"] in hosts]
         # prose: a CVE id the item does not list, or a host under a scope domain the item does not name, drops the item
         texts = [it["title"], it["why"]] + [st["text"] for st in it["steps"]]
         if any(prose_cves(t) - set(kept) for t in texts):
@@ -328,17 +360,20 @@ def validate(final, known, c, scope, got, domains=()):
         it["steps"] = steps
         if txt.left_out:
             drops.append({"what": what, "index": i, "why": "text naming another of your domains left out"})
-        keep.append({"title": it["title"], "hosts": hosts, "evidence": it["evidence"], "findings": keys[:caps["findings"]],
-                     "product": product, "version": version, "cves": kept, "why": it["why"], "steps": steps_in_order(it["steps"])[:caps["steps"]]})
-    out["priority_items"] = keep
+        txt.note(drops, what, i)
+        keys = cut_list(keys, caps["findings"], "findings", drops, what, i)
+        steps = cut_list(steps_in_order(it["steps"]), caps["steps"], "steps", drops, what, i)
+        keep.append({"title": it["title"], "hosts": hosts, "evidence": it["evidence"], "findings": keys,
+                     "product": product, "version": version, "cves": kept, "why": it["why"], "steps": steps})
+    out["priority_items"] = keep = cut_list(keep, caps["items"], "priority items", drops, "priority items")
 
-    for field, what, text_key, cap in (("fix_order", "fix-order row", "what", caps["fix_what"]),
-                                       ("also_noted", "also-noted row", "text", caps["noted_text"])):
+    for field, what, text_key, cap, rows_cap in (("fix_order", "fix-order row", "what", caps["fix_what"], caps["fix_order"]),
+                                                 ("also_noted", "also-noted row", "text", caps["noted_text"], caps["also_noted"])):
         rows = []
         for i, r in enumerate(out.get(field) or []):
             txt = _Text(scope)
             r[text_key] = txt(r.get(text_key), cap)
-            r["hosts"] = _uniq(r.get("hosts") or [])
+            r["hosts"] = cut_list(_uniq(r.get("hosts") or []), caps["row_hosts"], "hosts", drops, what, i)
             if not r[text_key].strip():
                 drops.append({"what": what, "index": i, "why": "its text is empty"})
                 continue
@@ -357,8 +392,9 @@ def validate(final, known, c, scope, got, domains=()):
                 continue
             if txt.left_out:
                 drops.append({"what": what, "index": i, "why": "text naming another of your domains left out"})
+            txt.note(drops, what, i)
             rows.append(r)
-        out[field] = rows
+        out[field] = cut_list(rows, rows_cap, "rows", drops, what + "s")
     limits = []
     for i, v in enumerate(out.get("limits") or []):
         txt = _Text(scope)
@@ -374,8 +410,9 @@ def validate(final, known, c, scope, got, domains=()):
             continue
         if txt.left_out:
             drops.append({"what": "limit", "index": i, "why": "text naming another of your domains left out"})
+        txt.note(drops, "limit", i)
         limits.append(v)
-    out["limits"] = limits
+    out["limits"] = cut_list(limits, caps["limits"], "rows", drops, "limits")
     return out, drops
 
 
