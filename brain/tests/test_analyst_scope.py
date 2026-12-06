@@ -261,8 +261,8 @@ GOLDEN_TOOLS = {
     "8:diff_runs:meta": "9e90762970f6bbffd6504ea2a76b720b88caeae9ab3f8dcd8300ddcd528db030",
     "9:version_watch_status:full": "4362d60bfc9ed3d1118068d47b0b53bc9b9e7920850ca6f14685c29cb4bad1b1",
     "9:version_watch_status:meta": "1116c1072d77e481628c3f0b360b22fab1e10a117cf0d0c7027d9d17bdb698e9",
-    "10:hosts_held_back:full": "4d18984907e4b4f5c0f175edb7177329d5367421b0254f6ff0853ddb0ce9e107",
-    "10:hosts_held_back:meta": "d7246c86c729766bdef30b319d01d3a4914ef999565c802393863c203d115b5d",
+    "10:hosts_held_back:full": "f2806851069e9f8adf57734d43fbfd9c4cdc2a6794c386ebe7632af763db3dd6",
+    "10:hosts_held_back:meta": "19d4c93f0173711048b331d212af039515f41cfc52e663649655ce04cad0dfff",
     "11:existing_marks:full": "a4a1a3396c0a3bc8d2b9d2da7bba2e6942b013c8cfe0f9273d28c7d57b0bd446",
     "11:existing_marks:meta": "82f385eb792fbb9bc5c40745d80ebb8618e5b2842570987d214f36f90e81ad5f",
     "12:accepted_notes:full": "9bab255ca276ac6cf0a4286af4d5a4ad8b5a61677bf07de0f486f3fe5d7a0ca2",
@@ -285,10 +285,10 @@ GOLDEN_TOOLS = {
     "20:list_components:meta": "b08d4fb476046da7e8015bc38fa245c28a95da3fac1d5d70c85628f9b81e5d07",
 }
 GOLDEN_RUNS = {
-    "brief:prompts": "b332d533d1d1d80393517205506143c147be3c127c3ac076563c9de7819e8fb3",
-    "brief:stored": "83543ebf65f7b688cb15625468f6c3c17a683e09df0df121d9c578af50b7d6ee",
-    "chat:prompts": "f1afeb366b2145d5910f3e2c7d08de7a3c73f808eff264c2f04e4749d812d88a",
-    "chat:stored": "9e6bb98c5d347a407855f08f405fbb303a2892b04eb49613ac31ab626708452a",
+    "brief:prompts": "40f56575fa123383c5915abc97fe821f723d07543268ae6a9c5ff3885ca3dda0",
+    "brief:stored": "2a6ce453428fb65aaf1f7f3e5463c3327eae67ff13441f2d8b4e2cc327c6ed23",
+    "chat:prompts": "59ae0f4a455c0abef2fbb7466bb2f76309ad96334e4274afffd263525de85525",
+    "chat:stored": "063c8a2d25007ee56433155693803d01330a83832e7e657d7ce58e6c8473c5c5",
 }
 
 
@@ -324,8 +324,8 @@ GOLDEN_NESTED = {
     "8:diff_runs:meta": "9e90762970f6bbffd6504ea2a76b720b88caeae9ab3f8dcd8300ddcd528db030",
     "9:version_watch_status:full": "4362d60bfc9ed3d1118068d47b0b53bc9b9e7920850ca6f14685c29cb4bad1b1",
     "9:version_watch_status:meta": "1116c1072d77e481628c3f0b360b22fab1e10a117cf0d0c7027d9d17bdb698e9",
-    "10:hosts_held_back:full": "4d18984907e4b4f5c0f175edb7177329d5367421b0254f6ff0853ddb0ce9e107",
-    "10:hosts_held_back:meta": "d7246c86c729766bdef30b319d01d3a4914ef999565c802393863c203d115b5d",
+    "10:hosts_held_back:full": "f2806851069e9f8adf57734d43fbfd9c4cdc2a6794c386ebe7632af763db3dd6",
+    "10:hosts_held_back:meta": "19d4c93f0173711048b331d212af039515f41cfc52e663649655ce04cad0dfff",
     "11:existing_marks:full": "d7fe1081c6cea05d35b0414ee97e935107868b68b6141b323f58ac3129999f02",
     "11:existing_marks:meta": "dfddea00148b75d467e9ab64f92658f59cef132c626ac54af2091ba30e035ce9",
     "12:accepted_notes:full": "de71f0b752d7b33ffa5e0bdcd7ca4495166b8aff34a102a4c73e9a3b9372958b",
@@ -346,10 +346,10 @@ GOLDEN_NESTED = {
     "19:candidate_cves:meta": "5b3c0ba0ce713cca5682bf82156a7bbf90cbed155c656dbbadd5b0c198a998ef",
     "20:list_components:full": "94a7b7b7da3c923b3fd84e7f886adeca6c58453fc53c6f86747a200a51d793f7",
     "20:list_components:meta": "b08d4fb476046da7e8015bc38fa245c28a95da3fac1d5d70c85628f9b81e5d07",
-    "brief:prompts": "70c0b30d5b544c21f4c178dfaafdb76c00cd349f5363b795431b3396c27be196",
-    "brief:stored": "4ba53aac5f8dec1118ecc2049cbd466eef00ea94738fe3ea6f764ff2d6818462",
-    "chat:prompts": "6e6b75873f63b69f82cdc4c954d05129439b697739315a21b543e163fa499ae0",
-    "chat:stored": "21104e0689338f9e6107de68c2fe8d2cd4a85b8634e90c6a59ae342ce6db1d5a",
+    "brief:prompts": "bb97ad14bce2d2475e43f7168b228a6595abd41d0d54afc019b4ae4422a2d56e",
+    "brief:stored": "bdf42d7aea55ef5346b2ed2f8b575fe76a484b3cbc077afdb1f72b5ed222e17a",
+    "chat:prompts": "98962582628b563b45f03e4beb03dec8da5d6f0a4e05f2b7e8e825740b0f7b83",
+    "chat:stored": "2e829b0542c0e25eb9280a96e423d656ae71c8e375954469f4710f5b8d9e25d2",
 }
 
 
@@ -461,10 +461,11 @@ def test_what_each_tool_returns_under_a_scope(tmp_path):
     assert {x["hostname"] for x in vw["changes"]} == {"target.demo.test", "notice.demo.test"}
     assert all(w["headline"] == scoping.NOT_GIVEN for w in call(o, "version_watch_status")["watches"])
     hb = call(o, "hosts_held_back")
-    assert [h["hostname"] for h in hb["hosts"]] == ["new.other.test"] and hb["hosts_total"] == 1 and hb["domains"] == []
-    assert hb["hosts"][0]["current_ips"] == ["10.89.47.41"] and hb["hosts"][0]["approved_ips"] == [] and hb["inventory_run"] is None
+    assert [h["hostname"] for h in hb["hosts"]] == ["new.other.test"] and hb["hosts_total"] == 1
+    assert hb["hosts"][0]["current_ips"] == ["10.89.47.41"] and set(hb) == {"run_id", "hosts", "hosts_total"}
+    assert set(hb["hosts"][0]) == {"hostname", "reason", "current_ips"}           # no empty stand-in fields
     hb = call(d, "hosts_held_back")
-    assert [h["hostname"] for h in hb["hosts"]] == ["new.demo.test"] and hb["hosts_total"] == 1 and hb["domains"] == []
+    assert [h["hostname"] for h in hb["hosts"]] == ["new.demo.test"] and hb["hosts_total"] == 1
     # marks and notes: only those on the domain's findings
     m = call(o, "existing_marks")
     assert [x["finding_key"] for x in m["marks"]] == [OK["www"]] and m["total"] == 1
@@ -1004,8 +1005,6 @@ FIELD_CLASS = {
     "review": "candidate CVEs",
     "template": "candidate CVEs",
     "check": "candidate CVEs",
-    "inventory_run": "held-back hosts",
-    "approved_ips": "held-back hosts",
     "current_ips": "held-back hosts",
     "reason": "held-back hosts",
     "changes": "version-watch results",
