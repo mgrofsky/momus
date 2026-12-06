@@ -273,9 +273,10 @@ What a person with the brain can make the scanner do, and what not, with the tes
   `scanner/pipeline/test_runner.py::CheckValidation::test_cve_ids`, `scanner/pipeline/test_runner.py::CheckValidation::test_host_names`,
   `brain/tests/test_checks.py::test_options_are_accepted_exactly_when_the_scanner_accepts_them`.
 - Every host passes this job's DNS proof, the name gate, the CNAME gate, and the address gate, is in the newest
-  snapshot in a class a full run may send CVE templates to (`owned`, `cdn_fronted`, or `unverified`; never
-  `third_party`), and is not waiting for approval, judged from the job's own scope (an approved name or an address in
-  an owned range counts as `owned`; any other `owned` or `unverified` host waits); every CVE id must have a check in the
+  snapshot, is in a class a full run sends CVE templates to (`owned` or `cdn_fronted`; never `third_party`) as a full
+  run would class it now from the job's own lookup and scope (the snapshot's class decides nothing; with no HTTP probe
+  in the job, a host no owned range or provider rule matches counts only when it is an approved host), and is not
+  waiting for approval; every CVE id must have a check in the
   current set's index. A single failure rejects the whole job with a fixed reason before any request reaches a host.
   Before a refusal only DNS questions are sent: the DNS proof asks each scope domain's own name servers directly for
   the TXT record (and the local resolver for their names and addresses), and the hosts that passed the name gate are
@@ -288,7 +289,8 @@ What a person with the brain can make the scanner do, and what not, with the tes
   `scanner/pipeline/test_cve_check.py::Plan::test_a_host_waiting_for_approval_refuses_until_it_is_approved`,
   `scanner/pipeline/test_cve_check.py::Plan::test_an_approval_withdrawn_since_the_snapshot_holds_the_host_back`,
   `scanner/pipeline/test_cve_check.py::HostClass::test_a_third_party_host_is_refused_whole_with_no_target_list`,
-  `scanner/pipeline/test_cve_check.py::HostClass::test_other_classes_and_a_host_missing_from_the_snapshot_are_refused`,
+  `scanner/pipeline/test_cve_check.py::HostClass::test_the_snapshot_class_decides_nothing_but_the_host_must_be_in_the_snapshot`,
+  `scanner/pipeline/test_cve_check.py::HostClass::test_a_cdn_fronted_host_that_now_resolves_to_an_unowned_address_waits`,
   `scanner/pipeline/test_cve_check.py::Plan::test_an_id_outside_the_index_refuses_the_whole_job`,
   `scanner/pipeline/test_runner.py::CheckJob::test_every_refusal_is_a_rejection_with_its_fixed_reason_and_nothing_after_recon`.
 - nuclei gets only the indexed template files, each named with `-t`, with `-pt http`, the always-excluded tags (and,

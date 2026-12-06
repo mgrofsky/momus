@@ -317,30 +317,73 @@ class Result(Base):
 
 
 class HostClass(Base):
+    """The class that decides is the one a full run would give the host now, from this job's DNS answers and the scope
+    as it is now (classify.Rules); the newest snapshot must hold the host (its URLs are the targets), its class there
+    decides nothing."""
+    def reset(self):
+        for f in ("cve_targets_raw.txt", "cve_templates.txt", C.PLAN_FILE, C.RESULT_FILE):    # as recon.sh does at the start
+            if os.path.exists(os.path.join(self.run, f)):
+                os.remove(os.path.join(self.run, f))
+
     def test_a_third_party_host_is_refused_whole_with_no_target_list(self):
-        self.set_class("third_party")
+        wr(os.path.join(self.conf, "third_party_cnames.txt"), "vendor.example.net\n")
         self.approve(self.HOSTS)                               # on the approved list: still third_party, still refused
-        self.dns({h: ["94.140.14.14"] for h in self.HOSTS}, cnames={h: ["x.vendor.example.net"] for h in self.HOSTS})
+        self.dns({h: ["8.8.8.8"] for h in self.HOSTS}, cnames={h: ["x.vendor.example.net"] for h in self.HOSTS})
         self.assert_refused(self.plan("active"), "host-class")
 
-    def test_other_classes_and_a_host_missing_from_the_snapshot_are_refused(self):
-        for cls in ("dead", "internal", "third_party"):
-            self.set_class(cls)
-            self.assert_refused(self.plan("active"), "host-class")
-        for cls in ("owned", "cdn_fronted"):
-            self.set_class(cls)
-            self.assertEqual(self.plan("active"), 0, cls)
-            for f in ("cve_targets_raw.txt", "cve_templates.txt", C.PLAN_FILE):    # as recon.sh does at the start of the pass
-                os.remove(os.path.join(self.run, f))
-        self.set_class("unverified")                           # a class that gets CVE templates once approved
+    def test_an_approved_owned_host_that_now_points_at_a_provider_is_refused(self):
+        # owned (approved) in the snapshot; its name now CNAMEs to a third-party provider: a full run would class it
+        # third_party whatever the approved list says
+        wr(os.path.join(self.conf, "third_party_cnames.txt"), "vendor.example.net\n")
         wr(os.path.join(self.scope, "owned_ranges.txt"), "")
-        self.assert_refused(self.plan("active"), "held-back")
         self.approve(self.HOSTS)
+        self.dns({"app.example.test": ["8.8.8.8"], "www.example.test": ["8.8.4.4"]})
+        self.assertEqual(self.plan("active"), 0)               # control: approved, plain addresses: owned
+        self.reset()
+        self.dns({"app.example.test": ["8.8.8.8"], "www.example.test": ["8.8.4.4"]}, cnames={"www.example.test": ["shop.vendor.example.net"]})
+        self.assert_refused(self.plan("active"), "host-class")
+        with open(os.path.join(self.run, "scope_rejected.jsonl")) as fh:
+            self.assertIn("classed third_party now", fh.read())
+
+    def test_a_cdn_fronted_host_that_now_resolves_to_an_unowned_address_waits(self):
+        # cdn_fronted in the snapshot; this job finds no CDN CNAME and an address outside the owned ranges, and nobody
+        # approved the host: without an HTTP probe its class cannot be told, so it waits for approval
+        wr(os.path.join(self.conf, "cdn_cnames.txt"), "edge-cdn.example.net\n")
+        wr(os.path.join(self.scope, "owned_ranges.txt"), "")
+        self.set_class("cdn_fronted")
+        self.dns({h: ["1.1.1.1"] for h in self.HOSTS}, cnames={h: ["d1.edge-cdn.example.net"] for h in self.HOSTS})
+        self.assertEqual(self.plan("active"), 0)               # control: still behind the CDN by its CNAME
+        self.reset()
+        self.dns({h: ["8.8.8.8"] for h in self.HOSTS})
+        self.assert_refused(self.plan("active"), "held-back")
+        self.approve(self.HOSTS)                               # approved: owned, or cdn_fronted by an edge; either is checked
+        self.reset()
         self.assertEqual(self.plan("active"), 0)
-        for f in ("cve_targets_raw.txt", "cve_templates.txt", C.PLAN_FILE):
-            os.remove(os.path.join(self.run, f))
+
+    def test_the_snapshot_class_decides_nothing_but_the_host_must_be_in_the_snapshot(self):
+        for cls in ("dead", "internal", "third_party", "unverified", "owned", "cdn_fronted"):
+            self.set_class(cls)                                # this job's addresses are in an owned range: owned now
+            self.assertEqual(self.plan("active"), 0, cls)
+            self.reset()
         self.set_class(None, host="www.example.test")
         self.assert_refused(self.plan("active"), "host-class")
+
+    def test_the_targeted_check_and_a_full_run_class_alike(self):
+        """classify.Rules decides both: the inventory's classes equal the check's for the same answers, except where
+        only the HTTP probe can tell (a CDN edge)."""
+        import classify as CL
+        wr(os.path.join(self.conf, "cdn_cnames.txt"), "edge-cdn.example.net\n")
+        wr(os.path.join(self.conf, "third_party_cnames.txt"), "vendor.example.net\n")
+        wr(os.path.join(self.scope, "approved_hosts.txt"), "ok.example.test\n")
+        rules = CL.Rules(self.scope, self.conf, S.Scope(self.scope, self.run))
+        cases = {("r.example.test", ("94.140.14.14",), ()): "owned", ("c.example.test", ("1.1.1.1",), ("d.edge-cdn.example.net",)): "cdn_fronted",
+                 ("t.example.test", ("8.8.8.8",), ("s.vendor.example.net",)): "third_party", ("ok.example.test", ("8.8.4.4",), ()): "owned",
+                 ("u.example.test", ("8.8.4.4",), ()): "unverified", ("p.example.test", ("10.0.0.1",), ()): "internal"}
+        for (h, ips, cn), want in cases.items():
+            self.assertEqual(rules.classify(h, list(ips), list(cn), [])[0], want, h)
+            got = rules.classify(h, list(ips), list(cn), None)[0]
+            self.assertEqual(got, CL.UNKNOWN if want in ("owned", "unverified") and h != "r.example.test" else want, h)
+        self.assertEqual(rules.classify("e.example.test", ["8.8.4.4"], [], ["cloudflare"])[0], "cdn_fronted")
 
 
 class ReRead(Base):

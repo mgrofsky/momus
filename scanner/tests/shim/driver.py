@@ -889,8 +889,8 @@ KTPL_FILE = os.path.realpath(os.path.join(KTPL, "http", "cves", "CVE-2099-0101.y
 KURLS = ("www.example.test", "mixed.example.test", "alias.example.test", "moved.example.test", "www.badns.test")
 
 
-def kcase(label, hosts, cves=("CVE-2099-0101",), approved=APPROVED, classes=None, urls=KURLS):
-    k = Run(f"cve-{label}", approved=approved)
+def kcase(label, hosts, cves=("CVE-2099-0101",), approved=APPROVED, classes=None, urls=KURLS, scope_files=None):
+    k = Run(f"cve-{label}", approved=approved, scope_files=scope_files)
     os.makedirs(os.path.join(k.root, "data"))
     db = sqlite3.connect(os.path.join(k.root, "data", "scan.sqlite"))
     db.executescript("CREATE TABLE runs(seq INTEGER PRIMARY KEY, run_id TEXT, kind TEXT, snapshot INTEGER);"
@@ -940,7 +940,10 @@ for label, hosts, extra, code, before_lookup in (
         ("alias", ["alias.example.test"], {}, "host-gate", False),
         ("held", ["www.example.test", "moved.example.test"], {"classes": {"moved.example.test": "unverified"}}, "held-back", False),
         ("index", ["www.example.test"], {"cves": ("CVE-2099-0999",)}, "cve-not-in-index", False),
-        ("class", ["www.example.test", "cdn.example.test"], {"classes": {"cdn.example.test": "third_party"}}, "host-class", False)):
+        # the class a full run would give the host now, from this job's lookup: its CNAME is a third-party provider's
+        ("class", ["www.example.test", "cdn.example.test"], {"scope_files": {"third_party_cnames.txt": "edge-cdn.test\n"}}, "host-class", False),
+        # cdn_fronted in the snapshot, but this job sees no CDN CNAME (no CDN list here) and nobody approved it: it waits
+        ("cdnwait", ["www.example.test", "cdn.example.test"], {"classes": {"cdn.example.test": "cdn_fronted"}}, "held-back", False)):
     X = kcase(label, hosts, **extra)
     check(f"K {label}: refused whole with code {code} (exit 3)", X.rc == 3 and X.result == {"refused": code},
           f"rc {X.rc} {X.result} " + X.recon_log(f"r-cve-{label}")[-1500:])

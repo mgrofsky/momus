@@ -357,9 +357,12 @@ If a name is re-pointed at an address outside your control, the scanner scans it
 removes the name from the approved hosts.
 
 **Rechecks and targeted checks.** A recheck and a `cve-check` job need no approval beyond the approved hosts. A recheck applies the same
-hold-back as a full run. A `cve-check` job classes each named host again from the scope it carries: an approved name,
-or an address in an owned range, is `owned`; a host the snapshot classes `owned` or `unverified` that is neither
-waits for approval, and the whole job is refused before any request ([job format](reference/job-format.md)).
+hold-back as a full run, after resolving, probing, and classing its hosts again as a full run does. A `cve-check` job
+classes each named host again as a full run would now (the same rules in the same order, provider rules before the
+approved list), from its own lookup of the host's addresses and CNAME chain and the scope it carries; the snapshot's
+class decides nothing. Only `owned` and `cdn_fronted` hosts are checked. It sends no HTTP probe, so a host matching no
+owned range and no provider rule is checked only when it is an approved host, and otherwise waits for approval; the
+whole job is refused before any request ([job format](reference/job-format.md#options-of-a-cve-check-job)).
 
 **Jobs carry no approval field.** A job document carries the approved hosts in its scope and nothing else of the kind. The scanner refuses a job whose scope has one,
 with `scope: unknown field 'approval'`.
@@ -373,6 +376,9 @@ The tests that show it:
 `scanner/pipeline/test_cve_check.py::Plan::test_a_host_waiting_for_approval_refuses_until_it_is_approved`,
 `scanner/pipeline/test_cve_check.py::Plan::test_an_approval_withdrawn_since_the_snapshot_holds_the_host_back`,
 `scanner/pipeline/test_cve_check.py::Plan::test_an_address_in_an_owned_range_now_needs_no_approval`,
+`scanner/pipeline/test_cve_check.py::HostClass::test_an_approved_owned_host_that_now_points_at_a_provider_is_refused`,
+`scanner/pipeline/test_cve_check.py::HostClass::test_a_cdn_fronted_host_that_now_resolves_to_an_unowned_address_waits`,
+`scanner/pipeline/test_cve_check.py::HostClass::test_the_targeted_check_and_a_full_run_class_alike`,
 `brain/tests/test_one_approval.py::test_no_job_document_carries_an_approval_and_the_scanner_accepts_each`,
 `brain/tests/test_one_approval.py::test_each_waiting_host_has_its_own_approve_button`,
 `scanner/tests/shim/driver.py` check "5 www.example.test (approved by name) is scanned at the address it resolves to",

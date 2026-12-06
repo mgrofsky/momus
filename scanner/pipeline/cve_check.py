@@ -16,10 +16,13 @@ targets need none) and the name gate (scope.Scope.name_allowed) passes. Refusals
 cve_hosts.txt, which recon.sh resolves with dnsx into dns.jsonl (the resolver's answers, as in phase 2).
 
 plan (after the lookup): for every host, no name in its CNAME chain is excluded and every address passes the address
-gate (refusal host-gate); the newest snapshot holds the host in a class a full run sends CVE templates to, owned,
-cdn_fronted or unverified (refusal host-class); the hold-back (approve.py hold_back, from assets.jsonl built here from
-the lookup and those classes, a snapshot class unverified counting as owned when approved_hosts.txt now lists the host)
-holds none of them back: a host classed unverified that no admin approved is refused (refusal held-back). Then every CVE id must be declared by a check of the current set's index (and, for a lab job in
+gate (refusal host-gate); the newest snapshot holds the host (refusal host-class); the host's class now, as a full run
+would decide it (classify.Rules: owned range, CDN CNAME, third-party CNAME, third-party range, then the approved list)
+from this job's addresses and CNAME chain and the scope as it is now, is owned or cdn_fronted (third_party, internal or
+dead: refusal host-class). The job sends no HTTP probe, so a CDN edge cannot be seen: a host matching none of the DNS
+rules counts as owned when approved (owned or cdn_fronted by an edge, both get CVE templates) and as unverified when
+not. The hold-back (approve.py hold_back, from assets.jsonl built here from those classes) holds none of them back: a
+host classed unverified is refused (refusal held-back). Then every CVE id must be declared by a check of the current set's index (and, for a lab job in
 lab mode, of the lab folder) (refusal cve-not-in-index). The templates run for an id are those checks less any carrying
 an always-excluded tag and, under the safe profile, an active tag; each is read again, and the copy that runs must
 carry the same id and CVE id, still be a plain HTTP template, and pass the same tag rules on its own tags. The targets
@@ -42,6 +45,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import approve as A  # noqa: E402
+import classify as CL  # noqa: E402
 import scope as S  # noqa: E402
 import template_index as TI  # noqa: E402
 from ingest import hostname_of  # noqa: E402  the parser ingest reads nuclei's output with
@@ -51,7 +55,7 @@ REFUSED = 3
 CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,7}$")
 URL_RE = re.compile(r"^(https?)://([a-z0-9._-]+)(?::(\d{1,5}))?(?:[/?#].*)?$", re.I)
 SNAPSHOT_KINDS = ("full", "recheck", "cve-check")
-CHECK_CLASSES = ("owned", "cdn_fronted", "unverified")   # the classes a full run sends CVE templates to
+CHECK_CLASSES = ("owned", "cdn_fronted")   # the classes a full run sends CVE templates to (brain/app/services.py copy)
 
 
 class Refused(Exception):
@@ -181,25 +185,26 @@ def plan(a, job):
     classes, urls = snapshot_hosts(db, base_run, job["hosts"])
     if db is not None:
         db.close()
-    # CVE templates go only where a full run sends them: hosts the newest snapshot holds in one of CHECK_CLASSES
+    # the URLs come from the newest snapshot: a host it does not hold has nothing to check
     for h in job["hosts"]:
-        if classes.get(h) not in CHECK_CLASSES:
-            return refuse(run_dir, "host-class", sc, h, "not in the newest snapshot" if h not in classes
-                          else f"class {classes[h]} gets no CVE templates")
-    # the hold-back, exactly as for the active phases of a full run. A host the snapshot classed owned or unverified
-    # is classed again from the scope as it is now, as classify.py would: owned when its name is in approved_hosts.txt
-    # or one of this job's addresses is in an owned range, otherwise unverified (it waits for approval). So an approval
-    # given since the snapshot counts, and one withdrawn since does too.
-    def now_class(h):
-        if classes[h] not in ("owned", "unverified"):
-            return classes[h]
-        ips = [o for o in (S.parse_ip(x) for x in dmap.get(h, [])) if o is not None]
-        owned = any(o.version == n.version and o in n for o in ips for n in sc.owned_nets)
-        return "owned" if h in sc.approved_hosts or owned else "unverified"
+        if h not in classes:
+            return refuse(run_dir, "host-class", sc, h, "not in the newest snapshot")
+    # each host is classed again, as a full run would class it now (classify.Rules, provider rules before the approved
+    # list), from this job's own DNS answers. This job sends no HTTP probe, so a CDN edge cannot be seen: a host whose
+    # class turns on one is cdn_fronted or owned when approved (both get CVE templates) and waits when not.
+    rules = CL.Rules(a.scope, a.config, sc)
+    now = {}
+    for h in job["hosts"]:
+        klass, reason, _ = rules.classify(h, sorted(dmap.get(h, [])), chains.get(h, []), None)
+        if klass == CL.UNKNOWN:
+            klass = "owned" if h in sc.approved_hosts else "unverified"
+        if klass not in CHECK_CLASSES + S.WAITING_CLASSES:
+            return refuse(run_dir, "host-class", sc, h, f"classed {klass} now ({reason}): it gets no CVE templates")
+        now[h] = klass
+    # the hold-back, exactly as for the active phases of a full run: a host classed unverified now waits for approval
     with open(os.path.join(run_dir, "assets.jsonl"), "w") as fh:
         for h in job["hosts"]:
-            klass = now_class(h)
-            fh.write(json.dumps({"hostname": h, "ips": sorted(dmap.get(h, [])), "class": klass,
+            fh.write(json.dumps({"hostname": h, "ips": sorted(dmap.get(h, [])), "class": now[h],
                                  "cnames": chains.get(h, [])}) + "\n")
     try:
         A.hold_back(a.scope, run_dir)

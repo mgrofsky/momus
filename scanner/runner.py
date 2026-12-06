@@ -188,11 +188,12 @@ CHECK_REFUSALS = {
                   "sent to any host.",
     "host-gate": "cve-check: a host failed the CNAME or address gate; the job was refused whole and nothing was sent to "
                  "any host.",
-    "host-class": "cve-check: a host is not in the newest snapshot, or its class there gets no CVE templates in a full "
-                  "run (only owned, cdn_fronted and unverified hosts do); the job was refused whole and nothing was sent "
-                  "to any host.",
-    "held-back": "cve-check: a host is held back from active checks (not approved: no owned range covers it and it is not "
-                 "in the approved hosts); the job was refused whole and nothing was sent to any host.",
+    "host-class": "cve-check: a host is not in the newest snapshot, or a full run would class it now, from this job's "
+                  "DNS answers, in a class that gets no CVE templates (only owned and cdn_fronted hosts do); the job was "
+                  "refused whole and nothing was sent to any host.",
+    "held-back": "cve-check: a host is held back from active checks (not approved: no owned range covers it, no CDN "
+                 "CNAME fronts it, and it is not in the approved hosts); the job was refused whole and nothing was sent "
+                 "to any host.",
     "cve-not-in-index": "cve-check: a CVE id has no check in the current template set's index; the job was refused whole "
                         "and nothing was sent to any host.",
 }

@@ -45,6 +45,95 @@ def read_list(path):
             out.append(s)
     return out
 
+UNKNOWN = "unknown"     # Rules.classify: the class turns on a CDN edge that no HTTP probe of this job could show
+CNAME_REASON = "cname -> "   # the start of the reason of a host classed cdn_fronted or third_party by its CNAME
+
+
+def net_match(ips, nets):
+    """first network in nets that contains one of ips, else None"""
+    for ip in ips:
+        try:
+            ipo = ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        for n in nets:
+            if ipo.version == n.version and ipo in n:
+                return str(n)
+    return None
+
+
+def suffix_match(cnames, suffixes):
+    for c in cnames:
+        c = c.lower().rstrip(".")
+        for s in suffixes:
+            if c == s or c.endswith("." + s):
+                return s
+    return None
+
+
+class Rules:
+    """The class rules of a full run, in one place: classify.py's inventory and cve_check.py's targeted check both use
+    them. gate: the run's scope.Scope (address rules, lab mode, approved_hosts.txt); config: the shipped provider lists,
+    merged with the scope folder's own."""
+
+    def __init__(self, scope_dir, config, gate):
+        self.gate = gate
+
+        def merged(name):   # shipped list first, then the user's own; duplicates dropped
+            return list(dict.fromkeys(read_list(os.path.join(config, name)) + read_list(os.path.join(scope_dir, name))))
+
+        def read_nets(name, lst):
+            nets = []
+            for c in lst:
+                try:
+                    nets.append(ipaddress.ip_network(c, strict=False))
+                except ValueError:
+                    print(f"warn: bad CIDR in {name}: {c}", file=sys.stderr)
+            return nets
+        self.tp_suffixes = [x.lstrip(".") for x in merged("third_party_cnames.txt")]
+        self.cdn_suffixes = [x.lstrip(".") for x in merged("cdn_cnames.txt")]
+        self.owned_nets = read_nets("owned_ranges.txt", read_list(os.path.join(scope_dir, "owned_ranges.txt")))
+        self.tp_nets = read_nets("third_party_ranges.txt", merged("third_party_ranges.txt"))
+
+    def blocked(self, h, ips):
+        """addresses that may never be scanned (scope.ip_allowed: private, CGNAT, link-local, metadata, ...)"""
+        return [ip for ip in ips if not self.gate.ip_allowed(ip, h)[0]]
+
+    def classify(self, h, ips, cnames, edge):
+        """(class, reason, via_cname or None) of a host that is not excluded, as a full run decides it. ips and cnames:
+        its DNS answers; edge: the CDN/WAF edge names an HTTP probe saw for it, or None when no probe was made (a
+        targeted check): if the class then turns on the edge, the class is UNKNOWN (cdn_fronted by an edge, or else
+        owned when approved and unverified when not)."""
+        if not ips:
+            return "dead", "no A/AAAA", None
+        bad = self.blocked(h, ips)
+        if len(bad) == len(ips):
+            return "internal", "private/internal IP in public DNS", None
+        if bad:
+            # a host is carried forward only if every address may be scanned
+            return "internal", "private/internal IP next to public ones: " + ",".join(bad), None
+        if net_match(ips, self.owned_nets) is not None:
+            return "owned", "ip in owned_ranges", None
+        m = suffix_match(cnames, self.cdn_suffixes)
+        if m:
+            return "cdn_fronted", CNAME_REASON + m, m
+        m = suffix_match(cnames, self.tp_suffixes)
+        if m:
+            return "third_party", CNAME_REASON + m, m
+        m = net_match(ips, self.tp_nets)
+        if m:
+            return "third_party", f"ip in third_party_ranges ({m})", None
+        if edge is None:
+            return UNKNOWN, "a CDN edge shows only to an HTTP probe, and this job made none", None
+        if edge:
+            return "cdn_fronted", "cdn/waf edge: " + ",".join(edge), None
+        if h in self.gate.approved_hosts:
+            # after the provider checks: a CDN or third-party host keeps its class whatever approved_hosts.txt says
+            return "owned", "host in approved_hosts", None
+        # unknown is not owned: inventory only (held back as not-approved) until an admin approves the name
+        return "unverified", "no owned range or provider match: " + ("direct A record" if not cnames else "cname -> " + cnames[-1]), None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run-dir", required=True)
@@ -53,22 +142,9 @@ def main():
     a = ap.parse_args()
     rd, sc = a.run_dir, a.scope
     gate = SC.Scope(sc, rd, require_domains=False)   # exclusions, address rules and lab mode come from scope.py
+    rules = Rules(sc, a.config, gate)
 
     apexes = sorted(read_list(os.path.join(rd, "apexes.txt")), key=len, reverse=True)
-    def merged(name):   # shipped list first, then the user's own; duplicates dropped
-        return list(dict.fromkeys(read_list(os.path.join(a.config, name)) + read_list(os.path.join(sc, name))))
-    tp_suffixes = [s.lstrip(".") for s in merged("third_party_cnames.txt")]
-    cdn_suffixes = [s.lstrip(".") for s in merged("cdn_cnames.txt")]
-    def read_nets(name, lst=None):
-        nets = []
-        for c in (lst if lst is not None else read_list(os.path.join(sc, name))):
-            try:
-                nets.append(ipaddress.ip_network(c, strict=False))
-            except ValueError:
-                print(f"warn: bad CIDR in {name}: {c}", file=sys.stderr)
-        return nets
-    owned_nets = read_nets("owned_ranges.txt")
-    tp_nets = read_nets("third_party_ranges.txt", merged("third_party_ranges.txt"))
 
     def apex_of(h):
         for ax in apexes:
@@ -81,35 +157,8 @@ def main():
             return True
         return any(not gate.ip_allowed(ip, h)[0] and "exclude.txt" in gate.ip_allowed(ip, h)[1] for ip in ips)
 
-    def net_match(ips, nets):
-        """first network in nets that contains one of ips, else None"""
-        for ip in ips:
-            try:
-                ipo = ipaddress.ip_address(ip)
-            except ValueError:
-                continue
-            for n in nets:
-                if ipo in n:
-                    return str(n)
-        return None
-
-    def in_owned_ranges(ips):
-        return net_match(ips, owned_nets) is not None
-
     def scannable(h, ip):
         return gate.ip_allowed(ip, h)[0]
-
-    def suffix_match(cnames, suffixes):
-        for c in cnames:
-            c = c.lower().rstrip(".")
-            for s in suffixes:
-                if c == s or c.endswith("." + s):
-                    return s
-        return None
-
-    def blocked(h, ips):
-        """addresses that may never be scanned (scope.ip_allowed: private, CGNAT, link-local, metadata, ...)"""
-        return [ip for ip in ips if not scannable(h, ip)]
 
     # ---- DNS
     hosts = {}
@@ -169,29 +218,9 @@ def main():
             r["class"] = "excluded"; out["excluded"].append(h); continue
         # httpx tags every AWS/GCP/Azure IP as cdn_type "cloud"; only real CDN/WAF edges count as fronted
         edge = sorted({e["cdn_name"] for e in r["endpoints"] if e["cdn"] and (e.get("cdn_type") or "") in ("cdn", "waf") and e["cdn_name"]})
-        if not r["ips"]:
-            r["class"] = "dead"; r["reason"] = "no A/AAAA"
-        elif len(blocked(h, r["ips"])) == len(r["ips"]):
-            r["class"] = "internal"; r["reason"] = "private/internal IP in public DNS"
-        elif blocked(h, r["ips"]):
-            # a host is carried forward only if every address may be scanned
-            r["class"] = "internal"; r["reason"] = "private/internal IP next to public ones: " + ",".join(blocked(h, r["ips"]))
-        elif in_owned_ranges(r["ips"]):
-            r["class"] = "owned"; r["reason"] = "ip in owned_ranges"
-        elif (m := suffix_match(r["cnames"], cdn_suffixes)):
-            r["class"] = "cdn_fronted"; r["reason"] = f"cname -> {m}"; r["via_cname"] = m
-        elif (m := suffix_match(r["cnames"], tp_suffixes)):
-            r["class"] = "third_party"; r["reason"] = f"cname -> {m}"; r["via_cname"] = m
-        elif (m := net_match(r["ips"], tp_nets)):
-            r["class"] = "third_party"; r["reason"] = f"ip in third_party_ranges ({m})"
-        elif edge:
-            r["class"] = "cdn_fronted"; r["reason"] = "cdn/waf edge: " + ",".join(edge)
-        elif h in gate.approved_hosts:
-            # after the provider checks: a CDN or third-party host keeps its class whatever approved_hosts.txt says
-            r["class"] = "owned"; r["reason"] = "host in approved_hosts"
-        else:
-            # unknown is not owned: inventory only (held back as not-approved) until an admin approves the name
-            r["class"] = "unverified"; r["reason"] = "no owned range or provider match: " + ("direct A record" if not r["cnames"] else "cname -> " + r["cnames"][-1])
+        r["class"], r["reason"], via = rules.classify(h, r["ips"], r["cnames"], edge)
+        if via:
+            r["via_cname"] = via
         out[r["class"]].append(h)
         assets.append(r)
 

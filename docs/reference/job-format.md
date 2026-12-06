@@ -218,9 +218,19 @@ reasons:
 | 1 | the DNS proof of every host's domain, checked again in this job (as recon's phase 0 does; lab targets need none) | `cve-check: the domain of a host did not pass the DNS proof in this job; the job was refused whole and nothing was sent to any host.` |
 | 2 | every host passes the name gate | `cve-check: a host is outside the approved scope (name gate); the job was refused whole and nothing was sent to any host.` |
 | 2 | every host passes the CNAME gate and the address gate (after a lookup through the resolver) | `cve-check: a host failed the CNAME or address gate; the job was refused whole and nothing was sent to any host.` |
-| 2 | every host is in the newest snapshot in a class a full run sends CVE templates to: `owned`, `cdn_fronted`, or `unverified` | `cve-check: a host is not in the newest snapshot, or its class there gets no CVE templates in a full run (only owned, cdn_fronted and unverified hosts do); the job was refused whole and nothing was sent to any host.` |
-| 2 | no host waits for approval: a host the snapshot classes `owned` or `unverified` counts as `owned` when this job's `approved_hosts` lists it or one of its addresses is in `owned_ranges`, and waits otherwise | `cve-check: a host is held back from active checks (not approved: no owned range covers it and it is not in the approved hosts); the job was refused whole and nothing was sent to any host.` |
+| 2 | every host is in the newest snapshot, and the class a full run would give it now is one that gets CVE templates, `owned` or `cdn_fronted` (below) | `cve-check: a host is not in the newest snapshot, or a full run would class it now, from this job's DNS answers, in a class that gets no CVE templates (only owned and cdn_fronted hosts do); the job was refused whole and nothing was sent to any host.` |
+| 2 | no host waits for approval: a host the class rules leave `unverified` (below) waits | `cve-check: a host is held back from active checks (not approved: no owned range covers it, no CDN CNAME fronts it, and it is not in the approved hosts); the job was refused whole and nothing was sent to any host.` |
 | 3 | every CVE id is declared by a check of the current template set's index | `cve-check: a CVE id has no check in the current template set's index; the job was refused whole and nothing was sent to any host.` |
+
+**The class a host has now.** The job looks each host up through the resolver once, after the name gate and before
+any other check: its A, AAAA, and CNAME records (dnsx, as a scan's phase 2 does). It sends no HTTP probe. From those
+answers and the scope the job carries, it classes each host as a full run would now, with the same rules in the same
+order (`scanner/pipeline/classify.py`, `Rules`): an address in `owned_ranges` is `owned`; a CNAME under a CDN suffix is
+`cdn_fronted`; a CNAME under a third-party suffix, or an address in a third-party range, is `third_party`; the newest
+snapshot's class decides nothing. A CDN or WAF edge shows only to an HTTP probe, so a host that none of these rules
+matches is `owned` or `cdn_fronted` (both get CVE templates) when `approved_hosts` lists it, and waits when not, even if
+the snapshot classed it `cdn_fronted` by its edge. A recheck needs no such rule: it resolves and probes its hosts
+again (phases 2 and 3) and classes them in phase 4 exactly as a full run does.
 
 A check is a plain HTTP template under `http/` of its set (top-level keys `id`, `info`, `http`, and at most
 `variables`) that declares the id (`info.classification.cve-id`). The templates run for an id are those checks less
