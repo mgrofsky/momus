@@ -2,7 +2,7 @@
 #   docker build -f brain/Dockerfile -t momus-brain .
 # It runs as uid 10001 (the same uid as the scanner, so both can use the shared "jobs" volume whichever container
 # creates it first), with a read-only root filesystem; /data (app database) and /tmp are the only writable places.
-FROM python:3.13-slim@sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50 AS base
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore
 # Debian security fixes newer than the pinned base, at exact versions (docs/base-image.md); remove once the base has them
 RUN apt-get update \
