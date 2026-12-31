@@ -4,7 +4,7 @@
 # The same Python base image as the brain and the seeder (by digest). Each tool is installed with --require-hashes,
 # --no-deps and --only-binary=:all: from its own pinned file into its own folder, so the two never share a package.
 # The build needs the network (PyPI) once; the checks then run in a container started from this image.
-FROM python:3.13-slim@sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50 AS base
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS base
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1
